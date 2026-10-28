@@ -4,13 +4,13 @@
 # 模型问题会掩盖检索问题，检索问题也会被模型的胡说掩盖。这里直接算命中率。
 #
 # 用法（在项目根目录执行，默认用内嵌 Qdrant，无需 Docker）：
-#   python scripts/eval_retrieval.py                  # 全量 318 题
-#   python scripts/eval_retrieval.py --limit 60       # 抽样快速看
-#   python scripts/eval_retrieval.py --rerank         # 叠加 bge-reranker 精排
-#   python scripts/eval_retrieval.py --top-k 8
-#   python scripts/eval_retrieval.py --audit          # 分块体检（不跑检索）
-#   python scripts/eval_retrieval.py --save base.json # 存基线
-#   python scripts/eval_retrieval.py --compare base.json   # 改完对比基线
+#   python scripts/evaluation/eval_retrieval.py                  # 全量 318 题
+#   python scripts/evaluation/eval_retrieval.py --limit 60       # 抽样快速看
+#   python scripts/evaluation/eval_retrieval.py --rerank         # 叠加 bge-reranker 精排
+#   python scripts/evaluation/eval_retrieval.py --top-k 8
+#   python scripts/evaluation/eval_retrieval.py --audit          # 分块体检（不跑检索）
+#   python scripts/evaluation/eval_retrieval.py --save base.json # 存基线
+#   python scripts/evaluation/eval_retrieval.py --compare base.json   # 改完对比基线
 #
 # 指标：
 #   Recall@k —— 期望文档出现在前 k 条里的比例（本题唯一的客观指标）
@@ -31,7 +31,7 @@ try:
 except Exception:
     pass
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BACKEND_DIR = os.path.join(ROOT, "backend")
 sys.path.insert(0, BACKEND_DIR)
 
@@ -134,7 +134,7 @@ def audit(vector):
     client = vector.client()
     payloads = scroll_all(client, settings.qdrant_collection)
     if not payloads:
-        print("❌ 向量库是空的，先跑 scripts/ingest_local.py 灌数据")
+        print("❌ 向量库是空的，先跑 scripts/knowledge/ingest_local.py 灌数据")
         return
 
     per_doc = collections.defaultdict(lambda: {"smalls": 0, "parents": set(), "chars": 0})
@@ -196,7 +196,7 @@ def evaluate(rag, args):
         print(f"\n⚠️  以下 {len(miss_docs)} 个文档不在知识库里，这 {len(missing)} 题永远不可能命中：")
         for n, c in miss_docs.most_common():
             print(f"      {c:3d} 题  《{n[:56]}》")
-        print("   → 先补录这些文档（scripts/pdf2md.py），再回来看命中率\n")
+        print("   → 先补录这些文档（scripts/documents/pdf2md.py），再回来看命中率\n")
 
     ranks, results = [], []
     by_diff = collections.defaultdict(lambda: {"n": 0, "hit": 0})

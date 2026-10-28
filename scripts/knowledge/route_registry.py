@@ -12,8 +12,8 @@
   · 它给的是**词面线索**：标题里的候选专名、与既有族的词面重合度、建议的模板写法。
 
 用法（项目根目录）：
-  python scripts/route_registry.py --suggest              # 扫语料标题，出候选
-  python scripts/route_registry.py --check                # 自检：既有登记表里
+  python scripts/knowledge/route_registry.py --suggest              # 扫语料标题，出候选
+  python scripts/knowledge/route_registry.py --check                # 自检：既有登记表里
                                                           # 有没有指向不存在的文档/空模板
 """
 import argparse
@@ -24,7 +24,7 @@ import re
 import sys
 
 sys.stdout.reconfigure(encoding="utf-8")
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
 REG = os.path.join(ROOT, "backend", "data", "route_templates.json")

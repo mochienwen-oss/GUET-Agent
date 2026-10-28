@@ -5,13 +5,13 @@
 #
 # 用法（在项目根目录执行）：
 #   # 只体检、不写盘：看每个文件的字数 / 建出来的「第X章」「第X条」数量
-#   python scripts/pdf2md.py guet数据文件/规章制度
+#   python scripts/documents/pdf2md.py guet数据文件/规章制度
 #
 #   # 真正转换（保留子目录结构，子目录名会成为知识库分类）
-#   python scripts/pdf2md.py guet数据文件/规章制度 _md/规章制度
+#   python scripts/documents/pdf2md.py guet数据文件/规章制度 _md/规章制度
 #
 #   # 只转部分子目录
-#   python scripts/pdf2md.py guet数据文件/规章制度 _md/规章制度 --only 人事制度 科研制度
+#   python scripts/documents/pdf2md.py guet数据文件/规章制度 _md/规章制度 --only 人事制度 科研制度
 #
 # 判断标准：
 #   ✅ 正文字数 ≥ 200   → 转换成功，可以入库
@@ -27,7 +27,7 @@ try:
 except Exception:
     pass
 
-BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend")
+BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "backend")
 sys.path.insert(0, BACKEND_DIR)
 
 from documents import mdify  # noqa: E402
@@ -151,9 +151,9 @@ def main():
         print(f"\n⛔ 以下 {len(rejects)} 份被判不合格、**没有写盘**（会汇总在下面）")
     if bad:
         print("\n⚠️  上面标 ⚠️ 的是**没有文字层**的扫描件，抽不出内容，需要整页 OCR。")
-        print("    走 scripts/ocr2md.py（本地 CPU，无需外网）：")
-        print("      PYTHONIOENCODING=utf-8 python scripts/ocr2md.py --check <文件>   # 先逐页体检")
-        print("      PYTHONIOENCODING=utf-8 python scripts/ocr2md.py --dir guet数据文件 _md")
+        print("    走 scripts/documents/ocr2md.py（本地 CPU，无需外网）：")
+        print("      PYTHONIOENCODING=utf-8 python scripts/documents/ocr2md.py --check <文件>   # 先逐页体检")
+        print("      PYTHONIOENCODING=utf-8 python scripts/documents/ocr2md.py --dir guet数据文件 _md")
 
 
 if __name__ == "__main__":

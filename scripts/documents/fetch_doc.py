@@ -9,13 +9,13 @@
 #
 # 用法（在项目根目录执行）：
 #   # 从坏掉的 PDF 里读出网页地址，批量重抓（推荐）
-#   python scripts/fetch_doc.py --from-pdf "guet数据文件/规章制度/本科生管理制度" "_md/规章制度/本科生管理制度"
+#   python scripts/documents/fetch_doc.py --from-pdf "guet数据文件/规章制度/本科生管理制度" "_md/规章制度/本科生管理制度"
 #
 #   # 单个网页
-#   python scripts/fetch_doc.py --url https://www.guet.edu.cn/pubinfo/.../page.htm "_md/规章制度/本科生管理制度"
+#   python scripts/documents/fetch_doc.py --url https://www.guet.edu.cn/pubinfo/.../page.htm "_md/规章制度/本科生管理制度"
 #
 #   # 只看会下载什么，不写盘
-#   python scripts/fetch_doc.py --from-pdf "guet数据文件/规章制度/本科生管理制度" --check
+#   python scripts/documents/fetch_doc.py --from-pdf "guet数据文件/规章制度/本科生管理制度" --check
 
 import argparse
 import os
@@ -29,7 +29,7 @@ try:
 except Exception:
     pass
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
 from documents import mdify  # noqa: E402

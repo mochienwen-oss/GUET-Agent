@@ -13,8 +13,8 @@
 # 比文件名相似度、比内容哈希都可靠。
 #
 # 用法（在项目根目录执行）：
-#   python scripts/dedupe_corpus.py                # 只列清单，不动任何文件
-#   python scripts/dedupe_corpus.py --apply        # 把重复的移到 _backup/dedupe/（可回滚）
+#   python scripts/documents/dedupe_corpus.py                # 只列清单，不动任何文件
+#   python scripts/documents/dedupe_corpus.py --apply        # 把重复的移到 _backup/dedupe/（可回滚）
 #
 # 保留规则：① 正文更全的优先（实测差异组里，大者是「多了发文通知外壳」的超集，
 #            小的被覆盖 96~100%）；② 一样全时，文件名无多余空格的优先。
@@ -32,7 +32,7 @@ try:
 except Exception:
     pass
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # 默认只扫「真正会被灌库」的三个目录（与部署 SOP 装配 _kb 的来源一致）。
 # 注意不要把 _md/培养方案 和 _md_fixed/培养方案 一起传进来——它们是新旧两条
@@ -151,7 +151,7 @@ def main():
             moved += 1
     print(f"✅ 已移走 {moved} 份重复文件 → {os.path.relpath(dest_root, ROOT)}")
     print("   回滚：把 _backup/dedupe/ 下的文件按原路径移回即可。")
-    print("   下一步：重新灌库（scripts/ingest_local.py --sync ...）让向量库与语料一致。")
+    print("   下一步：重新灌库（scripts/knowledge/ingest_local.py --sync ...）让向量库与语料一致。")
 
 
 if __name__ == "__main__":

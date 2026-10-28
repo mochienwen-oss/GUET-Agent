@@ -18,15 +18,15 @@ _md（91 份）                                    → source_tree_sha256
 
 Run:
   QDRANT_URL=http://127.0.0.1:6333 QDRANT_COLLECTION=school_docs_phase5 \
-  python scripts/corpus_identity.py            # 需要活索引
-  python scripts/corpus_identity.py --no-index # 只算文件侧两个值
+  python scripts/diagnostics/corpus_identity.py            # 需要活索引
+  python scripts/diagnostics/corpus_identity.py --no-index # 只算文件侧两个值
 """
 import argparse
 import json
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 for _extra in (REPO / "backend", REPO / "训练集"):
     if str(_extra) not in sys.path:
         sys.path.insert(0, str(_extra))

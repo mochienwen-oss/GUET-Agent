@@ -2,9 +2,9 @@
 #
 # 用法（服务器，backend 容器内，复用容器依赖 + 已挂载的本地模型）：
 #   docker compose exec -e MD_DIR=/kb -e BACKEND_DIR=/app \
-#     backend python /scripts/seed_knowledge.py
+#     backend python /scripts/knowledge/seed_knowledge.py
 # 用法（本地，需 QDRANT_URL / MYSQL_URL 指向目标库）：
-#   cd backend && python ../scripts/seed_knowledge.py
+#   cd backend && python ../scripts/knowledge/seed_knowledge.py
 #
 # 目录约定：<MD_DIR>/<大类>/<子类>/xxx.md —— 相对 MD_DIR 的目录路径会作为文档分类写入，
 # 与后台「知识库」页面的分类分组一致。
@@ -13,7 +13,7 @@ import sys
 
 # backend 代码目录（容器里是 /app，本地是仓库下的 backend/），可用 BACKEND_DIR 覆盖
 BACKEND_DIR = os.environ.get("BACKEND_DIR") or os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend"
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "backend"
 )
 sys.path.insert(0, BACKEND_DIR)
 

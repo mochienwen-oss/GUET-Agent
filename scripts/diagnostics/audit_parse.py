@@ -18,7 +18,7 @@
 #      · 超长行（>1200 字）= 表格/正文被粘成一段（_join 失去边界）
 #      · 段落里混入 `|` = 表格没被识别出来，被当正文吞掉
 #      · 表格块缺表头 = 碎片变孤儿，_split_table 的表头锚点失效
-#      · 疑似扫描页 = 必须走 scripts/ocr2md.py，否则整份文档等于没进库
+#      · 疑似扫描页 = 必须走 scripts/documents/ocr2md.py，否则整份文档等于没进库
 #   ③ 乱码指标（2026-09-28 加）—— 详见 garbled_stats / column_stats / fragment_stats
 #      · **字符级乱码**（替换符/私有区/控制符）：本语料实测 0，留作回归守卫
 #      · **结构级乱码**：表格被拍平成连排文字。分轻重——重（表值丢失，FAIL）/
@@ -27,12 +27,12 @@
 #      · **<100 字碎片块定位**（`--fragments`）：跨页表格续接的输入清单
 #
 # 用法（在**项目根目录**执行）：
-#   PYTHONIOENCODING=utf-8 python scripts/audit_parse.py
-#   PYTHONIOENCODING=utf-8 python scripts/audit_parse.py --src guet数据文件 --all
-#   PYTHONIOENCODING=utf-8 python scripts/audit_parse.py --json base_parse.json   # 存基线
-#   PYTHONIOENCODING=utf-8 python scripts/audit_parse.py --ocr                     # 打开插图 OCR（慢）
-#   PYTHONIOENCODING=utf-8 python scripts/audit_parse.py --md-dir _md --all        # 改判已生成的 md
-#   PYTHONIOENCODING=utf-8 python scripts/audit_parse.py --md-dir _md --fragments  # 加跑碎片块定位（慢）
+#   PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py
+#   PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py --src guet数据文件 --all
+#   PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py --json base_parse.json   # 存基线
+#   PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py --ocr                     # 打开插图 OCR（慢）
+#   PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py --md-dir _md --all        # 改判已生成的 md
+#   PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py --md-dir _md --fragments  # 加跑碎片块定位（慢）
 #
 # 退出码：存在 FAIL 文档时为 1（可直接当 CI/回归门用）。
 
@@ -44,7 +44,7 @@ import re
 import sys
 import unicodedata
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BACKEND_DIR = os.path.join(ROOT, "backend")
 sys.path.insert(0, BACKEND_DIR)
 
@@ -387,7 +387,7 @@ def audit_one(path: str, ocr: bool, md_override: str | None = None) -> dict:
     if src["scan_pages"]:
         if md_per_page < MIN_MD_PER_PAGE:
             reasons.append(f"扫描页未处理：{len(src['scan_pages'])}/{pages} 页无文字层"
-                           f" → 需 scripts/ocr2md.py")
+                           f" → 需 scripts/documents/ocr2md.py")
         else:
             warns.append(f"源含 {len(src['scan_pages'])}/{pages} 页扫描页，已由 ocr2md 补入"
                          f"（md {md_per_page:.0f} 字/页）")

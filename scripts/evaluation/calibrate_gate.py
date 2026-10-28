@@ -12,7 +12,7 @@
 #   换到表格/专有名词题上就出现了假拒答（1/30）。所以 --testset 可以给多个文件。
 #
 # 用法（项目根目录）：
-#   PYTHONIOENCODING=utf-8 python scripts/calibrate_gate.py --rerank \
+#   PYTHONIOENCODING=utf-8 python scripts/evaluation/calibrate_gate.py --rerank \
 #       --testset 测试集/factual_qa_test.json 测试集/factual_qa_test_ext.json \
 #       --oos 测试集/out_of_scope_test.json
 #   ... --limit 80                # 抽样快跑
@@ -26,9 +26,9 @@ import json
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, os.path.join(ROOT, "scripts", "evaluation"))
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

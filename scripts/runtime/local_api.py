@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():
@@ -17,7 +17,7 @@ def main():
     parser.add_argument('--port', default=8080, type=int)
     args = parser.parse_args()
     # The server runtime profile contains server filesystem paths; local startup
-    # uses backend/.env and the same API profile, not those deployment paths.
+    # uses .env and the same API profile, not those deployment paths.
     os.environ.pop('SAI_RUNTIME_PROFILE', None)
     sys.path.insert(0, str(ROOT / 'backend'))
     from llm.llm_api_config import get_api_config

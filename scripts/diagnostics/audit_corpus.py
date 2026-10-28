@@ -4,8 +4,8 @@
 # 而且一旦灌进向量库，切分和标题的毛病会伪装成「检索不准」或者「模型胡说」。
 #
 # 用法（在项目根目录执行）：
-#   python scripts/audit_corpus.py                       # 默认：guet数据文件 → _md + _md_fixed
-#   python scripts/audit_corpus.py --src guet数据文件 --md _md _md_fixed
+#   python scripts/diagnostics/audit_corpus.py                       # 默认：guet数据文件 → _md + _md_fixed
+#   python scripts/diagnostics/audit_corpus.py --src guet数据文件 --md _md _md_fixed
 #
 # 四段体检：
 #   ① 覆盖检查 —— 原始文件里哪些还没转成 md（= 内容根本没进知识库）
@@ -26,7 +26,7 @@ try:
 except Exception:
     pass
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 _EXTS = (".pdf", ".docx", ".html", ".htm", ".txt", ".md")
 _RE_CHAP = re.compile(r"^\s*#{0,6}\s*第[一二三四五六七八九十百零]+[章篇部分]", re.M)

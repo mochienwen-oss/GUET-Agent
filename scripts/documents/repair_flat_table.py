@@ -2,8 +2,8 @@
 """修复「扫描页表格被拍平」的 md 产物 —— 从原 PDF 按坐标重建表格。
 
 用法（**项目根目录**执行）：
-    PYTHONIOENCODING=utf-8 python scripts/repair_flat_table.py            # 只看结果，不改文件
-    PYTHONIOENCODING=utf-8 python scripts/repair_flat_table.py --apply    # 落盘
+    PYTHONIOENCODING=utf-8 python scripts/documents/repair_flat_table.py            # 只看结果，不改文件
+    PYTHONIOENCODING=utf-8 python scripts/documents/repair_flat_table.py --apply    # 落盘
 
 做法：
   1. 把目标页按 SCALE 渲染 → OCR（**带坐标**）
@@ -21,7 +21,7 @@ import argparse
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -41,7 +41,7 @@ TARGET_MD = ("_md/规章制度/培养方案管理制度/"
 TARGET_PAGE = 3                     # 1-based（表在第 3 页）
 TARGET_REGION = (45, 275, 560, 592)  # PDF 点：(x0, y0, x1, y1)
 
-# ★ 验收真值：对渲染图的**目视读值**（`scripts/_table_crop.png`）。
+# ★ 验收真值：对渲染图的**目视读值**（`run/script-assets/_table_crop.png`）。
 #   按**列**给，不按行给 —— 行的归属受「合并单元格垂直居中」影响（`雅思` 会落在
 #   它 4 行里的第 2 行），那是排版事实不是缺陷；**要验的是「哪些折算分丢了」**，
 #   也就是列里的值集合，与几何无关。

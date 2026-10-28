@@ -10,9 +10,9 @@
 #   首次会下载 bge 模型（约 1.3GB，走 hf-mirror）；--rerank 还需下载 bge-reranker-base。
 #
 # 用法（在项目根目录执行）：
-#   python scripts/rag_test.py "转专业需要哪些条件"
-#   python scripts/rag_test.py --rerank "转专业需要哪些条件"
-#   python scripts/rag_test.py                      # 交互模式
+#   python scripts/evaluation/rag_test.py "转专业需要哪些条件"
+#   python scripts/evaluation/rag_test.py --rerank "转专业需要哪些条件"
+#   python scripts/evaluation/rag_test.py                      # 交互模式
 
 import argparse
 import os
@@ -47,7 +47,7 @@ def main():
     if args.collection:
         os.environ["QDRANT_COLLECTION"] = args.collection
 
-    BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend")
+    BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "backend")
     sys.path.insert(0, BACKEND_DIR)
     from agent.tools.search_regulations import tool as rag  # noqa: E402
     from agent.tools.search_regulations import tool as vector  # noqa: E402

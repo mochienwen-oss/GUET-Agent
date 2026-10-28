@@ -9,7 +9,7 @@ import os
 import re
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -19,7 +19,7 @@ BEFORE = os.path.join(ROOT, "_work", "before")
 AFTER = os.path.join(ROOT, "_md", "规章制度", "培养方案管理制度")
 
 # 修复**前**的指标：拿 `_work/before/` 的重跑产物**现算**（可复现，不靠记忆里的数字）
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, os.path.join(ROOT, "scripts", "diagnostics"))
 from audit_parse import garbled_stats  # noqa: E402
 from agent.tools.search_regulations import tool as vector  # noqa: E402
 
@@ -63,10 +63,10 @@ assert not lost or True
 
 L = []
 L.append("# 乱码率报告（解析层，2026-09-28）\n")
-L.append("> 指标实现在 `scripts/audit_parse.py`（`garbled_stats` / `column_stats` / `fragment_stats`）；")
-L.append("> 可复算：`PYTHONIOENCODING=utf-8 python scripts/audit_parse.py --md-dir _md --all`")
-L.append("> `PYTHONIOENCODING=utf-8 python scripts/audit_parse.py --md-dir _md --json base_parse_garbled.json`")
-L.append("> `PYTHONIOENCODING=utf-8 python scripts/audit_parse.py --md-dir _md --fragments --fragments-out fragments.json`\n")
+L.append("> 指标实现在 `scripts/diagnostics/audit_parse.py`（`garbled_stats` / `column_stats` / `fragment_stats`）；")
+L.append("> 可复算：`PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py --md-dir _md --all`")
+L.append("> `PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py --md-dir _md --json base_parse_garbled.json`")
+L.append("> `PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_parse.py --md-dir _md --fragments --fragments-out fragments.json`\n")
 
 L.append("## 一、指标定义与阈值依据\n")
 L.append("### 1.1 「乱码」必须分两类数（这是本报告最重要的结论）\n")
@@ -114,7 +114,7 @@ L.append("> 加指标后立刻报出 1 份（《大学英语》）——**这就
 L.append("> 修完之后回到 FAIL 0，且这份文档从「无表格」变成「1 个好表格块」。\n")
 
 L.append("## 三、《大学英语》认定标准表：修复前后\n")
-L.append("**做法**：`scripts/repair_flat_table.py` —— 从原 PDF 按坐标重建（`backend/tablebuild.py`），")
+L.append("**做法**：`scripts/documents/repair_flat_table.py` —— 从原 PDF 按坐标重建（`backend/tablebuild.py`），")
 L.append("空单元格再放大 8× 重 OCR，最后与「目视读值」真值**逐行逐格**比对。\n")
 L.append("| 项 | 修复前 | 修复后 |")
 L.append("|---|---|---|")
@@ -161,7 +161,7 @@ L.append("   （整页扫描件现在只做「整页 OCR → 逐行文本」，�
 L.append("3. **`<100` 字碎片块的成因**（跨页表格续接）**未动**——本报告只交付「定位清单」，")
 L.append("   修复属待办 #8 的解析改造。")
 L.append("4. **语料已变，索引未重建**：`_md` 里这份文档的内容变了（+111 字、多一个表块），")
-L.append("   本地 Qdrant 仍是旧的 → 检索前需 `python scripts/ingest_local.py --sync _md/培养方案 _md/规章制度`。")
+L.append("   本地 Qdrant 仍是旧的 → 检索前需 `python scripts/knowledge/ingest_local.py --sync _md/培养方案 _md/规章制度`。")
 
 out = os.path.join(ROOT, "乱码率报告.md")
 open(out, "w", encoding="utf-8").write("\n".join(L) + "\n")

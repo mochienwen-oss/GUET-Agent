@@ -10,13 +10,13 @@ import pymysql
 from dotenv import dotenv_values
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'backend'))
 from documents.source_metadata import document_catalog, extract_metadata
 
 
 def main():
-    config = dotenv_values(ROOT / 'backend' / '.env')
+    config = dotenv_values(ROOT / '.env')
     url = urlsplit(os.environ.get('MYSQL_URL') or config.get('MYSQL_URL') or '')
     if url.hostname not in {'127.0.0.1', 'localhost', '::1'}:
         raise SystemExit('只允许更新本地知识库的文档元数据。')

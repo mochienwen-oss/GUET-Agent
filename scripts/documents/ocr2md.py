@@ -10,13 +10,13 @@
 #
 # 用法（在项目根目录执行）：
 #   # 单个文件
-#   python scripts/ocr2md.py "guet数据文件/规章制度/学校章程/桂林电子科技大学章程（2023年核准稿）_01.pdf" _md/规章制度
+#   python scripts/documents/ocr2md.py "guet数据文件/规章制度/学校章程/桂林电子科技大学章程（2023年核准稿）_01.pdf" _md/规章制度
 #
 #   # 只体检：逐页报告「文字层有多少字 / 需要 OCR 多少行」，不写盘
-#   python scripts/ocr2md.py --check "guet数据文件/规章制度/学校章程/桂林电子科技大学章程（2023年核准稿）_01.pdf"
+#   python scripts/documents/ocr2md.py --check "guet数据文件/规章制度/学校章程/桂林电子科技大学章程（2023年核准稿）_01.pdf"
 #
 #   # 递归扫描整个目录，找出所有需要 OCR 的 PDF 并全部处理
-#   python scripts/ocr2md.py --dir "guet数据文件/规章制度" _md/规章制度
+#   python scripts/documents/ocr2md.py --dir "guet数据文件/规章制度" _md/规章制度
 #
 # 关键实现细节：
 #   · 每行 OCR 结果单独输出一行（不合并成一段）——因为公文把「第一条」放在行首，
@@ -35,7 +35,7 @@ try:
 except Exception:
     pass
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
 from documents import mdify  # noqa: E402

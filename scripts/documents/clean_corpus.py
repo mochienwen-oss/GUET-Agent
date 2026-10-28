@@ -25,14 +25,14 @@
 
 ## 门
 
-    python scripts/audit_parse.py --md-dir _md_clean
+    python scripts/diagnostics/audit_parse.py --md-dir _md_clean
 
 FAIL/WARN 不得劣于 `_md` 的基线（`_work/audit/parse_baseline.json`）。
 另有一条本模块自己的断言：`_md_clean` 里「课程先修后修关系图」残留必须为 0。
 
 用法（项目根目录）：
-    PYTHONIOENCODING=utf-8 python scripts/clean_corpus.py            # 只看报告，不落盘
-    PYTHONIOENCODING=utf-8 python scripts/clean_corpus.py --apply    # 落盘到 _md_clean/
+    PYTHONIOENCODING=utf-8 python scripts/documents/clean_corpus.py            # 只看报告，不落盘
+    PYTHONIOENCODING=utf-8 python scripts/documents/clean_corpus.py --apply    # 落盘到 _md_clean/
 """
 import argparse
 import json
@@ -42,7 +42,7 @@ import sys
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # ---------------------------------------------------------------- 通用
 

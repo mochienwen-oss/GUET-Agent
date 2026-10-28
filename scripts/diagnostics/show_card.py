@@ -2,8 +2,8 @@
 """show_card.py —— 直接打印一张「课程定位卡」，**不经过对话链路**。
 
 用法：
-    python scripts/show_card.py <专业关键词> <课程关键词>
-    python scripts/show_card.py 计算机科学与技术 数据库系统原理
+    python scripts/diagnostics/show_card.py <专业关键词> <课程关键词>
+    python scripts/diagnostics/show_card.py 计算机科学与技术 数据库系统原理
 
 这是阶段 2 的检查点：底座抽出来了、卡片长什么样，先在这里看。
 匹配是简化版（子串 + join_key）；正式匹配策略在阶段 3 的 `backend/tools/plan.py`。
@@ -14,9 +14,9 @@ import sys
 
 sys.stdout.reconfigure(encoding="utf-8")      # Windows 控制台默认 GBK，装不下 ⚠️/中文标点
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from build_plan_db import join_key                                       # noqa: E402
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "backend"))
+from documents.plan_data.normalize import join_key                                       # noqa: E402
 
 DB = os.path.join(ROOT, "backend", "data", "plan_db.json")
 

@@ -7,8 +7,8 @@
 #   docker run -d --name qdrant-local -p 6333:6333 -p 6334:6334 qdrant/qdrant
 #
 # 用法：
-#   python scripts/ingest_local.py 你的文件.md
-#   python scripts/ingest_local.py _md            # 或整个目录
+#   python scripts/knowledge/ingest_local.py 你的文件.md
+#   python scripts/knowledge/ingest_local.py _md            # 或整个目录
 
 import argparse
 import os
@@ -49,7 +49,7 @@ def main():
     if args.qdrant not in ("local", "memory", ":memory:"):
         os.environ["QDRANT_URL"] = args.qdrant
 
-    BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend")
+    BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "backend")
     sys.path.insert(0, BACKEND_DIR)
     from agent.tools.search_regulations import tool as vector  # noqa: E402
 

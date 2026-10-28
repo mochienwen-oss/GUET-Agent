@@ -8,8 +8,8 @@
 同时反向查**幽灵条目**：向量库里有、磁盘上没有的 source（改过文件名/删过文件会留下）。
 
 用法：
-    PYTHONIOENCODING=utf-8 python scripts/audit_index.py            # 全量对账
-    PYTHONIOENCODING=utf-8 python scripts/audit_index.py --brief    # 只打汇总
+    PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_index.py            # 全量对账
+    PYTHONIOENCODING=utf-8 python scripts/diagnostics/audit_index.py --brief    # 只打汇总
 退出码：不一致 → 1（与 audit_parse.py 同风格，可挂进流水线）
 """
 import argparse
@@ -18,7 +18,7 @@ import os
 import sys
 import zlib
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 sys.stdout.reconfigure(encoding="utf-8")
 

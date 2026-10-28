@@ -4,10 +4,10 @@
 # 所以这个工具可以直接跑，不需要起任何服务——正好用来验「切分效果」。
 #
 # 用法（在项目根目录执行）：
-#   python scripts/preview_chunks.py <md 文件>                 # 概览：父子块数量 + 每块长度
-#   python scripts/preview_chunks.py <md 文件> --tables        # 只看表格块，检查是否都带表头
-#   python scripts/preview_chunks.py <md 文件> --full          # 打印每块内容（会很长）
-#   python scripts/preview_chunks.py <目录>                    # 批量概览
+#   python scripts/diagnostics/preview_chunks.py <md 文件>                 # 概览：父子块数量 + 每块长度
+#   python scripts/diagnostics/preview_chunks.py <md 文件> --tables        # 只看表格块，检查是否都带表头
+#   python scripts/diagnostics/preview_chunks.py <md 文件> --full          # 打印每块内容（会很长）
+#   python scripts/diagnostics/preview_chunks.py <目录>                    # 批量概览
 #
 # 人工校验时重点看：
 #   ① 表格块是否**都带表头**（第一行是列名、第二行是 | --- |）
@@ -25,7 +25,7 @@ try:
 except Exception:
     pass
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 # 不设 EMBED_MODEL：本工具只读配置、不加载 embedding，模型由 backend/config.py 决定。
 # （原先这里 setdefault 成 bge-large-zh-v1.5，换模型后会**覆盖** config 的新默认值——

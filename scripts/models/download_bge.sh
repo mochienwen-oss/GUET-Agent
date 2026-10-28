@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 下载当前检索所需的 embedding 与 reranker；在激活项目虚拟环境后执行。
-# 用法：bash scripts/download_bge.sh
+# 用法：bash scripts/models/download_bge.sh
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 python - <<'PY'
