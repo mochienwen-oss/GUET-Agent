@@ -50,13 +50,6 @@
       </div>
       <div class="qhead">
         <h2>待审 {{ items.length }} 项</h2>
-        <button
-          v-if="activeDocId || activePlanId"
-          class="chip chip-danger"
-          :disabled="removing"
-          title="从知识库移除该文档（含全部向量），其待审项一并消失"
-          @click="removeActiveDoc"
-        >移除该文档</button>
         <div class="kind-filter">
           <button class="chip" :class="{ on: !filterKind }" @click="filterKind = ''">全部</button>
           <button
@@ -107,7 +100,6 @@
         <span v-if="scope === 'plan'"><kbd>2</kbd> 纠正</span>
         <span><kbd>3</kbd> 剔除</span>
         <span v-if="scope === 'plan'"><kbd>Enter</kbd> 提交纠正</span>
-        <span><kbd>u</kbd> 添加待审文件</span>
       </footer>
     </section>
 
@@ -121,10 +113,6 @@
       :anchor-code="String(currentItem?.extracted?.course_code ?? '')"
       :report="corpusReport"
     />
-
-    <!-- 添加待审文件：复用 知识库 的 解析→入库 管线，入库即自动进入待审队列 -->
-    <input ref="fileInput" type="file" accept=".md,.txt,.pdf,.docx,.html" hidden @change="onFile" />
-    <p v-if="uploadMsg" class="upload-msg">{{ uploadMsg }}</p>
   </div>
 </template>
 
@@ -170,9 +158,6 @@ const sourceTitle = ref('')
 const corpusReport = ref<CorpusReport | null>(null)
 
 const tableCard = ref<InstanceType<typeof ReviewCardTable> | null>(null)
-const fileInput = ref<HTMLInputElement | null>(null)
-const uploadMsg = ref('')
-const removing = ref(false)
 
 /** 上传入库成功 → 刷新徽章/列表（新文档出现在左栏，待审信号自动入队） */
 function onUploaded() {
@@ -180,43 +165,6 @@ function onUploaded() {
   if (scope.value === 'corpus') loadQueue()
 }
 
-/**
- * 移除当前选择。两种数据来源的删除语义不同（审核台 404 教训）：
- * - corpus（规章制度）：上传入库的文档 → DELETE /admin/documents/{id}（文档+向量）
- * - plan（培养方案）：离线管道灌库、documents 表无对应行 → DELETE /admin/review/plan/{id}
- *   （级联删 7 表数据 + 清理规则向量点）
- */
-async function removeActiveDoc() {
-  if (scope.value === 'corpus') {
-    if (!activeDocId.value) return
-    if (!window.confirm('移除该文档？将同步删除其全部向量，其待审项一并消失。')) return
-    removing.value = true
-    try {
-      await api.delete(`/admin/documents/${activeDocId.value}`)
-    } catch (e) {
-      uploadMsg.value = e instanceof Error ? e.message : '移除失败'
-      return
-    } finally {
-      removing.value = false
-    }
-  } else {
-    if (!activePlanId.value) return
-    if (!window.confirm('移除该培养方案？将级联删除其全部结构化数据与规则向量。')) return
-    removing.value = true
-    try {
-      await api.delete(`/admin/review/plan/${activePlanId.value}`)
-    } catch (e) {
-      uploadMsg.value = e instanceof Error ? e.message : '移除失败'
-      return
-    } finally {
-      removing.value = false
-    }
-  }
-  items.value = []
-  activeDocId.value = null
-  activePlanId.value = null
-  await loadOverview()
-}
 
 const currentItem = computed<QueueItem | undefined>(() => filteredItems.value[idx.value])
 const upNext = computed(() => filteredItems.value.slice(idx.value + 1))
@@ -318,7 +266,7 @@ async function onDecide(
       by_content_hash: payload.byContentHash,
     })
   } catch (e) {
-    uploadMsg.value = e instanceof Error ? e.message : '裁决失败'
+    window.alert(e instanceof Error ? e.message : '裁决失败')
     return
   }
   // 成功：滑出当前项，聚焦下一张；刷新徽章
@@ -330,7 +278,7 @@ async function submitCorrect() {
   const card = tableCard.value
   if (!card || !card.correctOpen) return
   if (!card.newValue && card.newValue !== '0') {
-    uploadMsg.value = '纠正需要人工键入新值（程序不预填）'
+    window.alert('纠正需要人工键入新值（程序不预填）')
     return
   }
   await onDecide('correct', {
@@ -351,7 +299,6 @@ function onKey(e: KeyboardEvent) {
   else if (e.key === '3') onDecide('reject', { reason: '' })
   else if (e.key === '2' || e.key === 'e') tableCard.value?.toggleCorrect()
   else if (e.key === 'Enter') submitCorrect()
-  else if (e.key === 'u') fileInput.value?.click()
   else return
   e.preventDefault()
 }
@@ -368,29 +315,6 @@ watch(idx, () => {
   if (scope.value === 'plan') loadContext()
 })
 
-async function onFile(ev: Event) {
-  const file = (ev.target as HTMLInputElement).files?.[0]
-  if (!file) return
-  uploadMsg.value = '解析中…'
-  try {
-    const form = new FormData()
-    form.append('file', file)
-    const parsed = await api.post('/admin/documents/parse', form).then((r) => r.data)
-    await api.post('/admin/documents', {
-      title: parsed.filename.replace(/\.[^.]+$/, ''),
-      content: parsed.markdown,
-      source_type: parsed.source_type,
-      source_filename: parsed.filename,
-      category: scope.value === 'corpus' ? '规章制度' : '培养方案',
-    })
-    uploadMsg.value = `「${parsed.filename}」已入库并进入待审队列`
-    loadOverview()
-  } catch (e) {
-    uploadMsg.value = e instanceof Error ? e.message : '上传失败'
-  } finally {
-    if (fileInput.value) fileInput.value.value = ''
-  }
-}
 </script>
 
 <style scoped>
@@ -437,5 +361,4 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 .kbd-bar { display: flex; align-items: center; gap: 14px; padding: 9px 20px; border-top: 1px solid var(--border); background: var(--surface); font-size: 11px; color: var(--text-faint); }
 .kbd-bar span { display: inline-flex; gap: 5px; align-items: center; }
 
-.upload-msg { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--brand-navy); color: #fff; font-size: 13px; padding: 8px 16px; border-radius: 8px; box-shadow: var(--shadow-lg); z-index: 10; }
 </style>

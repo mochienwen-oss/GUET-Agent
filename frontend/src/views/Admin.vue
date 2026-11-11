@@ -62,7 +62,7 @@ function goReview(asset: { kind: string; id: number }) {
 
 const nav = [
   { key: 'overview', label: '总览', icon: 'overview', desc: '知识库规模与最近入库情况' },
-  { key: 'docs', label: '知识库', icon: 'docs', desc: '上传、分类与维护校规制度文件' },
+  { key: 'docs', label: '知识库', icon: 'docs', desc: '维护已入库文档（添加文件在「数据审核」）' },
   { key: 'review', label: '数据审核', icon: 'check', desc: '培养方案与文本切块的人工裁决' },
   { key: 'retrieval', label: '检索调试', icon: 'search', desc: '查看某个问题实际召回了哪些内容' },
 ] as const
