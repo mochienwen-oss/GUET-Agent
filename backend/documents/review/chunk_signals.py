@@ -170,3 +170,16 @@ def document_units(text: str) -> list[tuple[str, tuple[str, ...]]]:
     if not text or not text.strip():
         return []
     return [list(u) for u in _split_units(text)]
+
+
+def filter_rejected_units(items, rejects: dict[str, dict], text_of=lambda u: u[0]):
+    """按 chunk-rulings 过滤：keep 入库，excluded 是已剔除块。
+
+    items 是任意序列，`text_of(item)` 提取块文本算指纹（chunk_sha256）。
+    建库侧传入 `text_of=lambda k: k["unit"]["text"]` 复用同一份实现。
+    """
+    keep, excluded = [], []
+    for item in items:
+        sha = hashlib.sha256(text_of(item).encode("utf-8")).hexdigest()
+        (excluded if sha in rejects else keep).append(item)
+    return keep, excluded

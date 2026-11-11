@@ -3,6 +3,7 @@
 
 全部离线（sqlite 内存库 + 假数据），不调模型、不连 Qdrant/pgvector。
 """
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -493,3 +494,23 @@ def test_page_image_404_without_pdf(review_db, review_client):
     resp = review_client.get(f"/plan/{plan.id}/page-image", params={"page": 1})
     assert resp.status_code == 404
     assert "PDF" in resp.json()["detail"]
+
+
+# ---------------------------------------------------------------- Task 7
+def test_filter_rejected_units(tmp_path, monkeypatch):
+    from documents.review import chunk_signals as CS
+    from documents.review import rulings_store as RS
+
+    units = [("甲块" * 30, ()), ("乙块" * 30, ()), ("丙块" * 30, ())]
+    bad_sha = hashlib.sha256(("乙块" * 30).encode()).hexdigest()
+    ruling = {"document_id": 1, "title": "t", "source_sha256": "a" * 64,
+              "chunk_sha256": bad_sha, "chunk_index": 1, "action": "reject",
+              "reason": "页眉", "reviewed_by": "human:admin:1",
+              "decision_date": "2026-11-11"}
+    p = tmp_path / "chunk.json"
+    p.write_text(_json.dumps({"version": "chunk-rulings/1", "decisions": [ruling]}),
+                 encoding="utf-8")
+    monkeypatch.setattr(RS, "CHUNK_RULINGS_PATH", p)
+    keep, excluded = CS.filter_rejected_units(units, RS.chunk_rejects())
+    assert [u[0] for u in keep] == ["甲块" * 30, "丙块" * 30]
+    assert len(excluded) == 1 and excluded[0][0] == "乙块" * 30
