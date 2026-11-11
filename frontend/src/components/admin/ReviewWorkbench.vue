@@ -45,8 +45,18 @@
 
     <!-- 中栏：待审卡流 -->
     <section class="queue">
+      <div class="upload-strip">
+        <UploadFlow @changed="onUploaded" />
+      </div>
       <div class="qhead">
         <h2>待审 {{ items.length }} 项</h2>
+        <button
+          v-if="activeDocId || activePlanId"
+          class="chip chip-danger"
+          :disabled="removing"
+          title="从知识库移除该文档（含全部向量），其待审项一并消失"
+          @click="removeActiveDoc"
+        >移除该文档</button>
         <div class="kind-filter">
           <button class="chip" :class="{ on: !filterKind }" @click="filterKind = ''">全部</button>
           <button
@@ -87,12 +97,12 @@
         <button v-for="(it, i) in upNext.slice(0, 4)" :key="i" class="urow" @click="goto(idx + 1 + i)">
           <span class="kind" :class="{ mid: it.severity === 'mid' }">{{ kindLabel(it) }}</span>
           <span class="uq">{{ it.human_reason.slice(0, 42) }}…</span>
-          <kbd>j</kbd>
+          <kbd>k</kbd>
         </button>
       </div>
 
       <footer class="kbd-bar">
-        <span><kbd>j</kbd><kbd>k</kbd> 上/下一张</span>
+        <span><kbd>j</kbd> 上一张 · <kbd>k</kbd> 下一张</span>
         <span><kbd>1</kbd> 确认</span>
         <span v-if="scope === 'plan'"><kbd>2</kbd> 纠正</span>
         <span><kbd>3</kbd> 剔除</span>
@@ -140,6 +150,7 @@ import {
   type ReviewScope,
 } from '../../api/review'
 import api from '../../api'
+import UploadFlow from './UploadFlow.vue'
 
 const scope = ref<ReviewScope>('plan')
 const overview = ref<ReviewOverview | null>(null)
@@ -160,6 +171,33 @@ const corpusReport = ref<CorpusReport | null>(null)
 const tableCard = ref<InstanceType<typeof ReviewCardTable> | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploadMsg = ref('')
+const removing = ref(false)
+
+/** 上传入库成功 → 刷新徽章/列表（新文档出现在左栏，待审信号自动入队） */
+function onUploaded() {
+  loadOverview()
+  if (scope.value === 'corpus') loadQueue()
+}
+
+/** 移除当前文档（含其全部向量与待审项） */
+async function removeActiveDoc() {
+  const documentId = scope.value === 'corpus' ? activeDocId.value
+    : overview.value?.plans.find((p) => p.plan_id === activePlanId.value)?.document_id
+  if (!documentId) return
+  if (!window.confirm('移除该文档？将同步删除其全部向量，其待审项一并消失。')) return
+  removing.value = true
+  try {
+    await api.delete(`/admin/documents/${documentId}`)
+    items.value = []
+    activeDocId.value = null
+    activePlanId.value = null
+    await loadOverview()
+  } catch (e) {
+    uploadMsg.value = e instanceof Error ? e.message : '移除失败'
+  } finally {
+    removing.value = false
+  }
+}
 
 const currentItem = computed<QueueItem | undefined>(() => filteredItems.value[idx.value])
 const upNext = computed(() => filteredItems.value.slice(idx.value + 1))
@@ -287,8 +325,8 @@ async function submitCorrect() {
 function onKey(e: KeyboardEvent) {
   const tag = (document.activeElement?.tagName ?? '').toLowerCase()
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return
-  if (e.key === 'j') goto(idx.value + 1)
-  else if (e.key === 'k') goto(idx.value - 1)
+  if (e.key === 'j') goto(idx.value - 1)
+  else if (e.key === 'k') goto(idx.value + 1)
   else if (e.key === '1') onDecide('verify', {})
   else if (e.key === '3') onDecide('reject', { reason: '' })
   else if (e.key === '2' || e.key === 'e') tableCard.value?.toggleCorrect()
@@ -350,6 +388,9 @@ async function onFile(ev: Event) {
 .legend { margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border-strong); font-size: 11px; color: var(--text-faint); line-height: 1.9; }
 
 .queue { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--border); }
+.upload-strip { border-bottom: 1px solid var(--border); background: var(--surface); padding: 10px 20px 0; }
+.chip-danger { color: var(--seal); border-color: var(--seal); background: var(--surface); }
+.chip-danger:hover:not(:disabled) { background: var(--seal-soft); }
 .qhead { display: flex; align-items: center; gap: 8px; padding: 14px 20px 10px; }
 .qhead h2 { font-size: 15px; font-weight: 600; }
 .kind-filter { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; }

@@ -5,18 +5,7 @@
     </datalist>
 
     <div class="toolbar">
-      <label class="btn btn-accent upload-btn">
-        <Icon name="upload" :size="15" /> 上传文档
-        <input
-          type="file"
-          ref="fileInput"
-          accept=".txt,.md,.pdf,.docx,.html,.htm"
-          multiple
-          @change="onUpload"
-          hidden
-        />
-      </label>
-      <span class="hint">支持 .pdf / .docx / .md / .txt / .html，可一次选多份；解析后确认再入库</span>
+      <span class="hint">文档在「数据审核」中添加入库；这里维护已入库文档（分类 / 删除 / 重索引）</span>
       <div class="actions">
         <button class="btn btn-line" :disabled="syncing" @click="onSync">
           <Icon name="refresh" :size="14" /> {{ syncing ? '对账中…' : '同步文档列表' }}
@@ -27,48 +16,10 @@
 
     <p v-if="msg" class="msg">{{ msg }}</p>
 
-    <!-- ★ bug② 的落地：多选 → 队列 → 逐条可编辑 → 批量入库。
-         原来 `files?.[0]` 只取第一份、input 也没有 multiple，所以一次只能传一个文件。 -->
-    <section v-if="queue.length" class="panel queue">
-      <div class="panel-head">
-        <div>
-          <h2>待入库 · {{ queue.length }} 份</h2>
-          <p>解析完成后可逐条改标题与分类，也可以一起入库</p>
-        </div>
-        <span class="chip chip-accent">{{ parsingCount }} 份解析中</span>
-      </div>
-
-      <div v-for="(it, idx) in queue" :key="it.key" class="qrow">
-        <span class="dot" :class="dotClass(it.status)"></span>
-        <span class="qn" :title="it.filename">{{ it.title || it.filename }}</span>
-        <span class="qs" :class="statusClass(it.status)">{{ statusText(it) }}</span>
-        <span class="qacts">
-          <button
-            class="btn btn-quiet btn-sm"
-            :disabled="it.status !== 'ready'"
-            @click="editing = idx"
-          >
-            编辑
-          </button>
-          <button class="btn btn-quiet btn-sm" @click="removeItem(idx)">移除</button>
-        </span>
-      </div>
-
-      <div class="queue-foot">
-        <span class="qsum">{{ readyCount }} 份已就绪 · {{ parsingCount }} 份解析中</span>
-        <div class="qfoot-acts">
-          <button class="btn btn-line" @click="clearQueue">全部取消</button>
-          <button class="btn btn-accent" :disabled="!readyCount || savingAll" @click="saveAll">
-            {{ savingAll ? '入库中…' : `全部入库（${readyCount}）` }}
-          </button>
-        </div>
-      </div>
-    </section>
-
     <!-- 按分类分组 -->
     <div v-if="docs.length === 0" class="empty-state">
       <strong>知识库还是空的</strong>
-      上传校规、制度或培养方案文件，即可作为问答依据
+      到「数据审核」添加待审文件并确认入库，文档会出现在这里
     </div>
 
     <div v-for="g in groups" :key="g.name" class="panel cat-group">
@@ -121,37 +72,6 @@
           <button class="modal-btn cancel" @click="cancelRenameCategory">取消</button>
           <button class="modal-btn ok" :disabled="!renamingCat.to.trim()" @click="confirmRenameCategory">
             确定
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 处理预览／编辑弹窗 -->
-    <div v-if="editing !== null && queue[editing]" class="modal-mask" @click.self="editing = null">
-      <div class="modal modal-editor">
-        <div class="modal-title">处理预览 · {{ queue[editing].filename }}</div>
-        <div class="editor-fields">
-          <label class="editor-field">
-            <span>标题</span>
-            <input v-model="queue[editing].title" placeholder="文档标题" />
-          </label>
-          <label class="editor-field">
-            <span>分类</span>
-            <input v-model="queue[editing].category" list="cat-list" placeholder="未分类（可输入新分类）" />
-          </label>
-        </div>
-        <div class="editor-preview-label">提取结果（Markdown，可编辑后入库）</div>
-        <textarea v-model="queue[editing].markdown" class="editor-textarea" spellcheck="false"></textarea>
-        <p v-if="queue[editing].message" class="hint" role="status">{{ queue[editing].message }}</p>
-        <div class="modal-actions">
-          <button class="modal-btn cancel" @click="previewPending(editing)">预览实际切块</button>
-          <button class="modal-btn cancel" @click="editing = null">取消</button>
-          <button
-            class="modal-btn ok"
-            :disabled="queue[editing].status === 'saving'"
-            @click="saveItem(editing)"
-          >
-            {{ queue[editing].status === 'saving' ? '入库中…' : '确认入库' }}
           </button>
         </div>
       </div>
@@ -229,20 +149,6 @@ interface Doc {
   source_metadata?: SourceMetadata
 }
 
-type QStatus = 'parsing' | 'ready' | 'saving' | 'error'
-
-interface QItem {
-  key: number
-  file: File
-  filename: string
-  source_type: string
-  title: string
-  category: string
-  markdown: string
-  status: QStatus
-  message: string
-}
-
 interface ConfirmState {
   title: string
   desc: string
@@ -255,14 +161,8 @@ const docs = ref<Doc[]>([])
 const metadataEditing = ref<Doc | null>(null)
 async function metadataSaved() { metadataEditing.value = null; await load() }
 const msg = ref('')
-const fileInput = ref<HTMLInputElement>()
 const syncing = ref(false)
 
-const queue = ref<QItem[]>([])
-const savingAll = ref(false)
-let keySeq = 0
-
-const editing = ref<number | null>(null)
 const moving = ref<{ doc: Doc; category: string } | null>(null)
 const previewing = ref<Doc | null>(null)
 const chunks = ref<Array<{ chunk_idx: number; parent_id?: string | number; heading_path?: string[]; text: string }>>([])
@@ -290,22 +190,6 @@ const groups = computed(() => {
       return a.name.localeCompare(b.name, 'zh')
     })
 })
-
-const parsingCount = computed(() => queue.value.filter((q) => q.status === 'parsing').length)
-const readyCount = computed(() => queue.value.filter((q) => q.status === 'ready').length)
-
-function dotClass(s: QStatus) {
-  return s === 'error' ? 'dot-bad' : s === 'ready' ? 'dot-ok' : 'dot-warn'
-}
-function statusClass(s: QStatus) {
-  return s === 'error' ? 'bad' : s === 'parsing' || s === 'saving' ? 'run' : 'wait'
-}
-function statusText(it: QItem) {
-  if (it.status === 'parsing') return '解析中…'
-  if (it.status === 'saving') return '入库中…'
-  if (it.status === 'error') return it.message || '失败'
-  return '待入库'
-}
 
 function toggle(name: string) {
   collapsed.value = { ...collapsed.value, [name]: !collapsed.value[name] }
@@ -337,143 +221,6 @@ async function onSync() {
   } finally {
     syncing.value = false
   }
-}
-
-// ★ 一次可以选多份；解析**串行**执行（解析 PDF 是 CPU 密集的，并发会把后端打满）
-async function onUpload(e: Event) {
-  const input = e.target as HTMLInputElement
-  const files = Array.from(input.files || [])
-  input.value = ''
-  if (!files.length) return
-
-  const start = queue.value.length
-  queue.value.push(
-    ...files.map((f) => ({
-      key: ++keySeq,
-      file: f,
-      filename: f.name,
-      source_type: '',
-      title: f.name.replace(/\.[^.]+$/, ''),
-      category: '',
-      markdown: '',
-      status: 'parsing' as QStatus,
-      message: '',
-    }))
-  )
-
-  for (let i = 0; i < files.length; i++) {
-    const idx = start + i
-    try {
-      const form = new FormData()
-      form.append('file', files[i])
-      const res = await api.post('/admin/documents/parse', form)
-      const it = queue.value[idx]
-      if (!it) continue
-      it.source_type = res.data.source_type || 'txt'
-      it.markdown = res.data.markdown || ''
-      it.title = String(res.data.filename || it.filename).replace(/\.[^.]+$/, '')
-      it.message = (res.data.warnings || []).join('；')
-      it.status = 'ready'
-    } catch (err: any) {
-      const it = queue.value[idx]
-      if (it) {
-        it.status = 'error'
-        it.message = err.message || '解析失败'
-      }
-    }
-  }
-}
-
-function removeItem(idx: number) {
-  queue.value.splice(idx, 1)
-  if (editing.value !== null) {
-    if (editing.value === idx) editing.value = null
-    else if (editing.value > idx) editing.value -= 1
-  }
-}
-
-function clearQueue() {
-  queue.value = []
-  editing.value = null
-}
-
-async function saveOne(idx: number): Promise<boolean> {
-  const it = queue.value[idx]
-  if (!it) return false
-  if (!it.title.trim() || !it.markdown.trim()) {
-    it.status = 'error'
-    it.message = '标题和内容不能为空'
-    return false
-  }
-  it.status = 'saving'
-  try {
-    await api.post('/admin/documents', {
-      title: it.title.trim(),
-      source_filename: it.filename,
-      source_type: it.source_type,
-      category: it.category.trim(),
-      content: it.markdown,
-    })
-    return true
-  } catch (e: any) {
-    it.status = 'error'
-    it.message = e.message || '入库失败'
-    return false
-  }
-}
-
-async function previewPending(idx: number) {
-  const it = queue.value[idx]
-  if (!it) return
-  chunks.value = []
-  previewing.value = { id: 0, title: it.title, source_type: it.source_type,
-    category: it.category, status: 'preview', chunk_count: 0 }
-  chunksLoading.value = true
-  try {
-    const res = await api.post('/admin/documents/preview', {
-      title: it.title, content: it.markdown, category: it.category, source_type: it.source_type,
-    })
-    chunks.value = res.data.chunks
-  } catch (err: any) {
-    previewing.value = null
-    it.message = err.message || '切块预览失败，请检查表格结构'
-  } finally {
-    chunksLoading.value = false
-  }
-}
-
-async function saveItem(idx: number) {
-  const ok = await saveOne(idx)
-  if (!ok) return
-  const title = queue.value[idx]?.title || ''
-  removeItem(idx)
-  msg.value = `「${title}」已提交后台入库，请刷新查看处理结果`
-  await load()
-  emit('changed')
-}
-
-async function saveAll() {
-  savingAll.value = true
-  msg.value = ''
-  let ok = 0
-  const failed: string[] = []
-  // 倒序走：成功即从队列里摘掉，不会影响还没处理的那些下标
-  for (let i = queue.value.length - 1; i >= 0; i--) {
-    if (queue.value[i].status !== 'ready') continue
-    const title = queue.value[i].title
-    if (await saveOne(i)) {
-      removeItem(i)
-      ok += 1
-    } else {
-      failed.push(title)
-    }
-  }
-  msg.value = failed.length
-    ? `已提交 ${ok} 篇后台入库；${failed.length} 篇提交失败：${failed.join('、')}`
-    : `已提交 ${ok} 篇后台入库，请刷新查看处理结果`
-  savingAll.value = false
-  await load()
-  emit('changed')
 }
 
 function openMove(d: Doc) {
@@ -1053,6 +800,19 @@ onMounted(load)
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+.modal-editor .modal-actions {
+  flex-wrap: wrap;
+}
+.review-picker {
+  min-width: 0;
+  max-width: 100%;
+  height: 38px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--surface);
+  color: var(--text);
 }
 .modal-btn {
   height: 38px;
