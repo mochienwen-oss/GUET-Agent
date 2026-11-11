@@ -503,27 +503,6 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 .kbd-bar { display: flex; align-items: center; gap: 14px; padding: 9px 20px; border-top: 1px solid var(--border); background: var(--surface); font-size: 11px; color: var(--text-faint); }
 .kbd-bar span { display: inline-flex; gap: 5px; align-items: center; }
 
-</style>
-
-
-.tab-body { flex: 1; min-height: 0; padding: 14px 20px 20px; overflow-y: auto; }
-.tab-hint { font-size: 12px; color: var(--text-faint); margin-top: 10px; }
-.empty { font-size: 13px; color: var(--text-faint); padding: 24px; text-align: center; }
-.staging-wrap { display: flex; flex-direction: column; gap: 10px; }
-.staging-picker { display: flex; gap: 6px; flex-wrap: wrap; }
-.staging-picker .chip.on { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-ink); font-weight: 500; }
-.ing-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
-.ing-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.ing-head b { font-size: 14px; }
-.chip.ok { color: var(--text-faint); background: var(--surface-2); }
-.chip.warn { color: var(--data); background: var(--data-soft); border-color: var(--data-fill); }
-.chip.ready-ing { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-border); }
-.ing-nums { font-size: 12px; color: var(--text-muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
-.ing-hint { font-size: 12px; color: var(--text-faint); margin-top: 4px; }
-.btn-ing { margin-top: 10px; height: 34px; padding: 0 16px; border-radius: 8px; background: var(--brand-navy); color: #fff; font-size: 13px; font-family: var(--font); border: none; }
-.btn-ing:hover:not(:disabled) { background: var(--brand-navy-hover); }
-.btn-ing:disabled { opacity: 0.5; }
-
 /* ── 顶部跳转区块按钮：图形化入口（大图标 + 居中标题），当前步骤 navy 实底 ── */
 .steps {
   flex-shrink: 0;
@@ -572,3 +551,24 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
   background: var(--success); color: #fff;
 }
 .step.on .step-badge { background: var(--surface); }
+
+</style>
+
+
+.tab-body { flex: 1; min-height: 0; padding: 14px 20px 20px; overflow-y: auto; }
+.tab-hint { font-size: 12px; color: var(--text-faint); margin-top: 10px; }
+.empty { font-size: 13px; color: var(--text-faint); padding: 24px; text-align: center; }
+.staging-wrap { display: flex; flex-direction: column; gap: 10px; }
+.staging-picker { display: flex; gap: 6px; flex-wrap: wrap; }
+.staging-picker .chip.on { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-ink); font-weight: 500; }
+.ing-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+.ing-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ing-head b { font-size: 14px; }
+.chip.ok { color: var(--text-faint); background: var(--surface-2); }
+.chip.warn { color: var(--data); background: var(--data-soft); border-color: var(--data-fill); }
+.chip.ready-ing { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-border); }
+.ing-nums { font-size: 12px; color: var(--text-muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.ing-hint { font-size: 12px; color: var(--text-faint); margin-top: 4px; }
+.btn-ing { margin-top: 10px; height: 34px; padding: 0 16px; border-radius: 8px; background: var(--brand-navy); color: #fff; font-size: 13px; font-family: var(--font); border: none; }
+.btn-ing:hover:not(:disabled) { background: var(--brand-navy-hover); }
+.btn-ing:disabled { opacity: 0.5; }
