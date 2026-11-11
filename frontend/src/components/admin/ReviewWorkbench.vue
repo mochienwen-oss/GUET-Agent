@@ -528,42 +528,42 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 .btn-ing:hover:not(:disabled) { background: var(--brand-navy-hover); }
 .btn-ing:disabled { opacity: 0.5; }
 
-/* ── EasyDataset 式顶部步骤 tab：大块均分、圆圈序号、完成勾、当前高亮 ── */
+/* ── 顶部跳转区块按钮：卡片式大块，当前步骤高亮填充 ── */
 .steps {
   flex-shrink: 0;
-  display: flex; align-items: stretch;
-  background: var(--surface);
+  display: flex; gap: 10px;
+  padding: 12px 20px;
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
-  padding: 0 12px;
 }
 .step {
-  position: relative;
   flex: 1;
   display: flex; align-items: center; gap: 10px;
-  padding: 12px 14px;
-  background: transparent; border: none; cursor: pointer;
-  text-align: left; font-family: var(--font);
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer; text-align: left; font-family: var(--font);
   color: var(--text-muted);
+  transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease),
+              box-shadow var(--fast) var(--ease);
 }
-.step + .step::before {
-  content: ''; position: absolute; left: 0; top: 14px; bottom: 14px;
-  width: 1px; background: var(--border);
-}
-.step:hover { background: var(--surface-2); }
-.step.on { color: var(--accent-ink); }
-.step.on::after {
-  content: ''; position: absolute; left: 0; right: 0; bottom: -1px;
-  height: 2px; background: var(--accent);
+.step:hover { border-color: var(--accent-border); background: var(--surface-2); }
+.step.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: var(--shadow-md);
+  color: var(--accent-ink);
 }
 .step-circle {
   flex-shrink: 0;
-  width: 28px; height: 28px; border-radius: 50%;
+  width: 30px; height: 30px; border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
   border: 1px solid var(--border-strong); color: var(--text-faint);
   background: var(--surface);
 }
-.step-circle.on { background: var(--brand-navy); border-color: var(--brand-navy); color: #fff; }
+.step.on .step-circle { background: var(--brand-navy); border-color: var(--brand-navy); color: #fff; }
 .step-circle.done { background: var(--success); border-color: var(--success); color: #fff; }
 .step-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .step-title { font-size: 13.5px; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
@@ -572,7 +572,8 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 .step-badge {
   min-width: 17px; height: 17px; line-height: 15px;
   font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
-  color: var(--data); background: var(--data-soft);
+  color: var(--data); background: var(--surface);
   border: 1px solid var(--data-fill); border-radius: 9px; padding: 0 4px;
   text-align: center;
 }
+.step.on .step-badge { background: var(--surface); }
