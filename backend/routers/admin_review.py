@@ -19,7 +19,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import Integer, func, select, cast as sa_cast
+from sqlalchemy import Integer, func, select, text, cast as sa_cast
 from sqlalchemy.orm import Session
 
 from database.db import Document, User, get_db
@@ -449,15 +449,21 @@ def _plan_document(db: Session, plan_id: int) -> Document:
 
 
 def _delete_plan_rule_points(db: Session, plan_id: int) -> int:
-    """删除该 plan 的规则向量点（RULE_COLLECTION）。测试打桩点。"""
-    from documents.curriculum.rule_index import _get_index, _point_id, RULE_COLLECTION
+    """删除该 plan 的规则向量点（RULE_COLLECTION）。测试打桩点。
+
+    ★ 直接按 point_id 原生 SQL 删：index.delete 只收 qdrant 风格 selector，
+      而这里是精确 id 列表；knowledge_bm25 对 chunks 有 ON DELETE CASCADE。
+    """
+    from documents.curriculum.rule_index import _point_id, RULE_COLLECTION
     rule_ids = db.scalars(select(CurriculumRule.rule_id).where(
         CurriculumRule.plan_id == plan_id)).all()
     if not rule_ids:
         return 0
-    index = _get_index(db)
-    index.delete(RULE_COLLECTION, [_point_id(r) for r in rule_ids])
-    return len(rule_ids)
+    point_ids = [_point_id(r) for r in rule_ids]
+    db.execute(text("DELETE FROM knowledge_chunks "
+                    "WHERE collection = :collection AND point_id = ANY(:ids)"),
+              {"collection": RULE_COLLECTION, "ids": point_ids})
+    return len(point_ids)
 
 
 @router.delete("/plan/{plan_id}")
