@@ -71,10 +71,14 @@ def test_chunk_rulings_artifact_exists():
 def review_db():
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
     from database import db as dbmod
     import database.curriculum_models  # noqa: F401 — 先注册表再 create_all
 
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    # ★ StaticPool：内存库全测试共享同一连接（TestClient 请求会重新 checkout，
+    #   默认池每个新连接都是一个空库——test_runtime_multiturn_context 同款写法）
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
+                           poolclass=StaticPool)
     dbmod.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
     try:
@@ -205,3 +209,86 @@ def test_chunk_signals_clean_text_no_false_positive():
         f"学生对自己的成绩有异议的，可以在成绩公布后规定期限内申请核查。\n"
         for n in ("一", "二", "三", "四", "五"))
     assert _kind_set(text) == set()
+
+
+# ---------------------------------------------------------------- Task 4/5/6
+@pytest.fixture()
+def review_client(review_db):
+    """TestClient + 依赖覆盖（require_admin / get_db），仿 test_unified_api 既有写法。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database import db as dbmod
+    from security import auth
+    from routers import admin_review
+
+    app = FastAPI()
+    app.include_router(admin_review.router)  # 测试内无 prefix，直接打 /overview 等相对路径
+    app.dependency_overrides[auth.require_admin] = lambda: dbmod.User(id=1)
+    app.dependency_overrides[admin_review.get_db] = lambda: review_db
+    with TestClient(app) as client:
+        yield client
+
+
+def test_overview_counts_pending_by_plan(review_db, review_client):
+    from database.curriculum_models import CurriculumStatistic
+    db, plan = review_db, None
+    plan = _mk_plan(db)
+    _mk_course(db, plan, code="000001", name="空学分课", credits=None)
+    db.add(CurriculumStatistic(plan_id=plan.id, category_path=["实践教学"]))
+    db.commit()
+    resp = review_client.get("/overview")
+    assert resp.status_code == 200
+    rows = [r for r in resp.json()["plans"] if r["plan_id"] == plan.id]
+    assert rows and rows[0]["pending"] == 2
+    assert rows[0]["major_name"] == "软件工程"
+
+
+def test_queue_filters_by_kind_and_limit(review_db, review_client):
+    db = review_db
+    plan = _mk_plan(db)
+    _mk_course(db, plan, code="000001", name="空学分课", credits=None)
+    _mk_course(db, plan, code="000002", name="零学分课", credits=0)
+    db.commit()
+    resp = review_client.get("/queue", params={"scope": "plan", "plan_id": plan.id,
+                                               "kind": "course_zero_credit"})
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    assert {it["kind"] for it in items} == {"course_zero_credit"}
+
+    resp = review_client.get("/queue", params={"scope": "plan", "plan_id": plan.id,
+                                               "limit": 1})
+    assert len(resp.json()["items"]) == 1
+
+    resp = review_client.get("/queue", params={"scope": "plan", "plan_id": plan.id,
+                                               "limit": 999})
+    assert resp.status_code == 422
+
+
+def test_corpus_queue_scans_document_content(review_db, review_client):
+    from database.db import Document
+    db = review_db
+    text = "第一条　学生应当遵守考试纪律。" + "长句内容。" * 40 + "重修手续按学校有关规"
+    db.add(Document(id=7, title="考试管理规定", source_type="md",
+                    category="规章制度", content=text))
+    db.commit()
+    resp = review_client.get("/queue", params={"scope": "corpus", "document_id": 7})
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    assert items and all(it["scope"] == "corpus" for it in items)
+    assert "mid_sentence_cut" in {it["kind"] for it in items}
+
+
+def test_corpus_report_aggregates_signals(review_db, review_client):
+    from database.db import Document
+    db = review_db
+    text = "第一条　学生应当遵守考试纪律。" + "长句内容。" * 40 + "重修手续按学校有关规"
+    db.add(Document(id=8, title="考试管理规定", source_type="md",
+                    category="规章制度", content=text))
+    db.commit()
+    resp = review_client.get("/corpus/8/report")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["signals"]["mid_sentence_cut"] >= 1
+    assert body["chunk_count"] >= 1
+    assert body["length_stats"]["max"] >= body["length_stats"]["min"]
+

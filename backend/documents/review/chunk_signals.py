@@ -163,3 +163,10 @@ def scan_document_text(text: str) -> list[dict]:
         items.append(dup)
     items.sort(key=lambda it: (it["chunk_index"], it["kind"]))
     return items
+
+
+def document_units(text: str) -> list[tuple[str, tuple[str, ...]]]:
+    """一篇文档的切分单元（text, heading_path）——质量报告的块长统计用。"""
+    if not text or not text.strip():
+        return []
+    return [list(u) for u in _split_units(text)]
