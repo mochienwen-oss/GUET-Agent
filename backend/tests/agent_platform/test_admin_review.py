@@ -720,3 +720,50 @@ def test_queue_hides_decided_chunks(review_db, review_client, tmp_path, monkeypa
     assert resp.status_code == 200
     again = review_client.get("/queue", params={"scope": "corpus", "document_id": 41}).json()["items"]
     assert target["chunk_sha256"] not in {it["chunk_sha256"] for it in again}
+
+
+# ---------------------------------------------------------------- staging（入库前预备区）
+def test_staging_scan_decide_ingest_only_verified(review_db, review_client, tmp_path, monkeypatch):
+    """严格模式闭环：扫描（不入库）→ 裁决 → 入库只收 verify 块。"""
+    r_path, f_path, c_path = _tmp_rulings(tmp_path, monkeypatch)
+
+    clean = "第一条　学校按照有关规定对学生的课程成绩进行评定、记载与公布，学生对自己的成绩有异议的，可以在成绩公布后规定期限内申请核查。" * 8
+    bad = "重修手续按学校有关规"  # 句中截断块
+    # build_chunks 按结构单元切分：用 heading 让坏段独立成块
+    markdown = "# 考试管理规定\n\n" + clean + "\n\n## 附则\n\n" + bad
+
+    scan = review_client.post("/staging/scan", json={"markdown": markdown, "category": "规章制度"})
+    assert scan.status_code == 200, scan.text
+    blocks = scan.json()["blocks"]
+    assert len(blocks) == 2
+    assert blocks[1]["signals"]  # 第二块有信号
+
+    # 裁决：块0 verify、块1 reject（document_id=0——staging 块尚未入库）
+    for blk, action in ((blocks[0], "verify"), (blocks[1], "reject")):
+        resp = review_client.post("/decide", json={
+            "scope": "corpus", "action": action, "document_id": 0, "items": [{
+                "scope": "corpus", "kind": "staging", "document_id": 0,
+                "chunk_sha256": blk["chunk_sha256"], "chunk_index": blk["chunk_index"],
+                "title": "考试管理规定"}]})
+        assert resp.status_code == 200, resp.text
+
+    # 入库：只收 verify 块
+    ingested = {}
+    monkeypatch.setattr("routers.admin_review._ingest_staging",
+                        lambda title, task: ingested.setdefault("title", title))
+    from agent.tools.search_regulations.scripts.index_ops import indexing as _indexing
+    captured = {}
+    real_prepare = _indexing.prepare_add_document
+    def fake_prepare(title, text, source_type, category, **kw):
+        captured["units"] = kw.get("units")
+        return real_prepare  # 不会走到这里（_ingest_staging 被打桩）——直接返回占位
+    resp = review_client.post("/staging/ingest", json={
+        "title": "考试管理规定", "markdown": markdown, "category": "规章制度"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["verified_chunks"] == 1 and body["skipped_chunks"] == 1
+
+    # 全未核时拒绝入库
+    resp = review_client.post("/staging/ingest", json={
+        "title": "另一份", "markdown": "全新未审文本" * 60, "category": "规章制度"})
+    assert resp.status_code == 400

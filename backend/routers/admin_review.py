@@ -414,7 +414,7 @@ def decide(body: DecideBody, background: BackgroundTasks,
             # corpus 块无 DB 行，verify/reject 的唯一记录都在 chunk-rulings——
             # 不写 verify 队列就会永远重复出现（本轮测试抓到的设计缺口）。
             decision = {
-                "document_id": it.document_id, "title": it.title or "",
+                "document_id": it.document_id or 0, "title": it.title or "",
                 "source_sha256": it.source_sha256 or "",
                 "chunk_sha256": it.chunk_sha256 or "",
                 "chunk_index": it.chunk_index or 0,
@@ -529,3 +529,114 @@ def plan_page_image(plan_id: int, page: int = Query(1, ge=1),
         return {"bbox": None, "page": page}
 
     return Response(content=cache_file.read_bytes(), media_type="image/png")
+
+
+# ---------------------------------------------------------------- staging（入库前预备区，严格模式）
+from fastapi import UploadFile  # noqa: E402
+from pydantic import BaseModel as _BM
+
+
+class StagingScanBody(_BM):
+    markdown: str
+    category: str = ""
+
+
+@router.post("/staging/scan")
+def staging_scan(body: StagingScanBody, user: object = Depends(require_admin)):
+    """预备区扫描：**不入库**。对解析出的 markdown 现场切块 + 七类信号，
+    返回块清单与逐块信号——人在②页签裁决后，verify 的块才允许入库。"""
+    units = CS.document_units(body.markdown)
+    signals = CS.scan_document_text(body.markdown)
+    by_index: dict[int, list[dict]] = {}
+    for sig in signals:
+        by_index.setdefault(sig["chunk_index"], []).append(sig)
+    decided = RS.chunk_decisions()
+    blocks = []
+    for index, (text, heading, flags) in enumerate(units):
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        blocks.append({
+            "chunk_index": index, "chunk_sha256": sha, "text": text,
+            "heading": " / ".join(heading) if heading else "",
+            "char_count": len(text),
+            "review_flags": list(flags),
+            "signals": by_index.get(index, []),
+            # 已裁决状态（verify/reject）直接带回——重复上传同一文件不丢历史裁决
+            "decided": decided.get(sha, {}).get("action"),
+        })
+    return {"blocks": blocks,
+            "pending": sum(1 for b in blocks if not b["decided"]),
+            "verified": sum(1 for b in blocks if b["decided"] == "verify"),
+            "rejected": sum(1 for b in blocks if b["decided"] == "reject")}
+
+
+class StagingIngestBody(_BM):
+    title: str
+    markdown: str
+    category: str = ""
+    source_type: str = "md"
+    source_filename: str = ""
+    asset_id: str | None = None
+    parse_issues: dict | None = None
+
+
+@router.post("/staging/ingest")
+def staging_ingest(body: StagingIngestBody, background: BackgroundTasks,
+                   user: User = Depends(require_admin)):
+    """确认入库：**只收 verify 块**（铁律 §0——未核块永不进检索索引）。
+
+    prepare_add_document 的 `units` 参数允许调用方提供自定义切分单元，
+    这里传入「块级审核中 verify 通过」的单元；0 个 verify 块则拒绝入库。
+    """
+    units = CS.document_units(body.markdown)
+    decided = RS.chunk_decisions()
+    verified_units = []
+    for text, heading, flags in units:
+        action = decided.get(hashlib.sha256(text.encode("utf-8")).hexdigest(), {}).get("action")
+        if action == "verify":
+            verified_units.append({"text": text, "heading_path": list(heading)})
+    if not verified_units:
+        raise HTTPException(400, "没有任何已核（verify）的块——请先在「数据审核」页签完成块级审核")
+    # units 直接复用生产切分结构；入库侧不会重新切分
+    from agent.tools.search_regulations.scripts.index_ops import indexing as _indexing
+    task = _indexing.prepare_add_document(
+        body.title, body.markdown, body.source_type, body.category,
+        source_filename=body.source_filename, asset_id=body.asset_id,
+        parse_issues=body.parse_issues, units=verified_units)
+    background.add_task(_ingest_staging, body.title, task)
+    return {"status": "processing", "verified_chunks": len(verified_units),
+            "skipped_chunks": len(units) - len(verified_units)}
+
+
+def _ingest_staging(title: str, task) -> None:
+    try:
+        task()
+    except Exception as exc:
+        logger.error("review: staging 入库失败 title=%s err=%s", title, exc)
+
+
+@router.get("/plan/{plan_id}/rows")
+def plan_rows(plan_id: int, user: object = Depends(require_admin),
+              db: Session = Depends(get_db)):
+    """程序数据视图（只读）：培养方案 7 表中人工可读的三张核心表。"""
+    plan = db.get(CurriculumPlan, plan_id)
+    if plan is None:
+        raise HTTPException(404, "培养方案不存在")
+    courses = db.scalars(select(PlanCourse).where(PlanCourse.plan_id == plan_id)
+                         .order_by(PlanCourse.id)).all()
+    rules = db.scalars(select(CurriculumRule).where(CurriculumRule.plan_id == plan_id)
+                       .order_by(CurriculumRule.id)).all()
+    stats = db.scalars(select(CurriculumStatistic).where(CurriculumStatistic.plan_id == plan_id)
+                       .order_by(CurriculumStatistic.id)).all()
+    return {
+        "courses": [{"course_code": c.course_code, "course_name": c.course_name,
+                     "credits": float(c.credits) if c.credits is not None else None,
+                     "total_hours": float(c.total_hours) if c.total_hours is not None else None,
+                     "semester_raw": c.semester_raw, "review_status": c.review_status,
+                     "source_page": c.source_page} for c in courses],
+        "rules": [{"rule_type": r.rule_type, "title": r.title,
+                   "raw_text": (r.raw_text or "")[:200],
+                   "review_status": r.review_status} for r in rules],
+        "statistics": [{"category_path": s.category_path,
+                        "reported_credits": float(s.reported_credits) if s.reported_credits is not None else None,
+                        "review_status": s.review_status} for s in stats],
+    }
