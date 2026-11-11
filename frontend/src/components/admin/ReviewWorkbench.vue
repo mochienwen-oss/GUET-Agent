@@ -1,12 +1,20 @@
 <template>
   <div class="wb">
     <nav class="steps">
-        <button v-for="st in STEPS" :key="st.key" class="step"
-                :class="{ on: tab === st.key, done: stepDone(st.key) }"
-                @click="tab = st.key">
-          <span class="step-no">{{ st.key === tab ? '' : st.no }}</span>{{ st.label }}
-          <span v-if="stepBadge(st.key)" class="step-badge num">{{ stepBadge(st.key) }}</span>
-        </button>
+      <button v-for="(st, i) in STEPS" :key="st.key" class="step"
+              :class="{ on: tab === st.key, done: stepDone(st.key) && tab !== st.key }"
+              @click="tab = st.key">
+        <span class="step-circle" :class="{ on: tab === st.key, done: stepDone(st.key) && tab !== st.key }">
+          <template v-if="stepDone(st.key) && tab !== st.key">✓</template>
+          <template v-else>{{ i + 1 }}</template>
+        </span>
+        <span class="step-text">
+          <span class="step-title">{{ st.label }}
+            <span v-if="stepBadge(st.key)" class="step-badge num">{{ stepBadge(st.key) }}</span>
+          </span>
+          <span class="step-desc">{{ st.desc }}</span>
+        </span>
+      </button>
     </nav>
 
     <div class="page-body">
@@ -211,11 +219,11 @@ const scope = ref<ReviewScope>('plan')
 const tab = ref<'upload' | 'audit' | 'ingest' | 'data' | 'progress'>('upload')
 
 const STEPS = [
-  { key: 'upload', no: '①', label: '上传解析' },
-  { key: 'audit', no: '②', label: '数据审核' },
-  { key: 'ingest', no: '③', label: '确认入库' },
-  { key: 'data', no: '④', label: '程序数据视图' },
-  { key: 'progress', no: '⑤', label: '处理进度' },
+  { key: 'upload', no: '1', label: '上传解析', desc: '文件解析为可编辑文本' },
+  { key: 'audit', no: '2', label: '数据审核', desc: '逐块 / 逐行人工裁决' },
+  { key: 'ingest', no: '3', label: '确认入库', desc: '已核内容写入检索索引' },
+  { key: 'data', no: '4', label: '程序数据视图', desc: '程序读取的最终数据形态' },
+  { key: 'progress', no: '5', label: '处理进度', desc: '全库审核进度总览' },
 ] as const
 
 /** corpus 预备区文档（解析完成、待块级裁决与确认入库） */
@@ -451,7 +459,7 @@ watch(idx, () => {
 
 <style scoped>
 .wb { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.steps { flex-shrink: 0; display: flex; gap: 4px; padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+
 .page-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .page-full { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 24px 24px; }
 .audit-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(430px, 1fr) minmax(300px, 380px); }
@@ -501,29 +509,7 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 
 </style>
 
-.step {
-  position: relative;
-  display: inline-flex; align-items: center; gap: 7px;
-  height: 46px; padding: 0 14px;
-  border-radius: 0; background: transparent; border: none;
-  color: var(--text-muted); font-size: 13.5px;
-}
-.step:hover { color: var(--text); background: var(--surface-2); }
-.step.on { color: var(--accent-ink); font-weight: 600; }
-.step.on::after {
-  content: ''; position: absolute; left: 12px; right: 12px; bottom: -1px;
-  height: 2px; background: var(--accent); border-radius: 1px 1px 0 0;
-}
-.step.done:not(.on) { color: var(--text-muted); }
-.step.done:not(.on) .step-no::before { content: '✓ '; color: var(--success); }
-.step-no { font-size: 11px; font-variant-numeric: tabular-nums; }
-.step-badge {
-  min-width: 18px; height: 18px; line-height: 16px;
-  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
-  color: var(--data); background: var(--data-soft);
-  border: 1px solid var(--data-fill); border-radius: 9px; padding: 0 5px;
-  text-align: center;
-}
+
 .tab-body { flex: 1; min-height: 0; padding: 14px 20px 20px; overflow-y: auto; }
 .tab-hint { font-size: 12px; color: var(--text-faint); margin-top: 10px; }
 .empty { font-size: 13px; color: var(--text-faint); padding: 24px; text-align: center; }
@@ -541,3 +527,52 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 .btn-ing { margin-top: 10px; height: 34px; padding: 0 16px; border-radius: 8px; background: var(--brand-navy); color: #fff; font-size: 13px; font-family: var(--font); border: none; }
 .btn-ing:hover:not(:disabled) { background: var(--brand-navy-hover); }
 .btn-ing:disabled { opacity: 0.5; }
+
+/* ── EasyDataset 式顶部步骤 tab：大块均分、圆圈序号、完成勾、当前高亮 ── */
+.steps {
+  flex-shrink: 0;
+  display: flex; align-items: stretch;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0 12px;
+}
+.step {
+  position: relative;
+  flex: 1;
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px;
+  background: transparent; border: none; cursor: pointer;
+  text-align: left; font-family: var(--font);
+  color: var(--text-muted);
+}
+.step + .step::before {
+  content: ''; position: absolute; left: 0; top: 14px; bottom: 14px;
+  width: 1px; background: var(--border);
+}
+.step:hover { background: var(--surface-2); }
+.step.on { color: var(--accent-ink); }
+.step.on::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: -1px;
+  height: 2px; background: var(--accent);
+}
+.step-circle {
+  flex-shrink: 0;
+  width: 28px; height: 28px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border-strong); color: var(--text-faint);
+  background: var(--surface);
+}
+.step-circle.on { background: var(--brand-navy); border-color: var(--brand-navy); color: #fff; }
+.step-circle.done { background: var(--success); border-color: var(--success); color: #fff; }
+.step-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.step-title { font-size: 13.5px; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
+.step.on .step-title { color: var(--accent-ink); }
+.step-desc { font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step-badge {
+  min-width: 17px; height: 17px; line-height: 15px;
+  font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--data); background: var(--data-soft);
+  border: 1px solid var(--data-fill); border-radius: 9px; padding: 0 4px;
+  text-align: center;
+}
