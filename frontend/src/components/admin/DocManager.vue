@@ -40,15 +40,19 @@
         </button>
       </div>
       <div v-if="!isCollapsed(g.name)" class="cat-body">
-        <div v-for="d in g.items" :key="d.id" class="doc-row">
+        <div v-for="d in g.items" :key="d.kind + d.id" class="doc-row">
           <Icon name="file" :size="15" class="doc-ic" />
           <span class="doc-title" :title="d.title">{{ d.title }}</span>
-          <span class="doc-meta">{{ d.source_type }} · <b class="num">{{ d.chunk_count }}</b> 块</span>
-          <span class="doc-time num">{{ (d.uploaded_at || '').slice(0, 10) }}</span>
+          <span v-if="d.pending" class="mini badge-pending num" :title="'有 ' + d.pending + ' 项待人工审核'"
+                @click="emit('review', d)">待审 {{ d.pending }}</span>
+          <span v-else-if="d.kind === 'corpus' && d.verified" class="mini badge-ok num">已核 {{ d.verified }}</span>
           <div class="row-actions">
-            <button class="mini" @click="onPreview(d)">预览</button>
-            <button class="mini" @click="metadataEditing = d">来源信息</button>
-            <button class="mini" @click="openMove(d)">移动</button>
+            <template v-if="d.kind === 'corpus'">
+              <button class="mini" @click="onPreview(d)">预览</button>
+              <button class="mini" @click="metadataEditing = d as any">来源信息</button>
+              <button class="mini" @click="openMove(d)">移动</button>
+            </template>
+            <button v-else class="mini" @click="emit('review', d)">去审核</button>
             <button class="mini danger" @click="confirmDelete(d)">删除</button>
           </div>
         </div>
@@ -134,6 +138,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import api from '../../api'
+import { fetchAssets, type AssetRow } from '../../api/review'
 import Icon from '../common/Icon.vue'
 import SourceMetadataEditor from './SourceMetadataEditor.vue'
 import type { SourceMetadata } from '../../types/chat'
@@ -156,15 +161,15 @@ interface ConfirmState {
   run: () => Promise<void>
 }
 
-const emit = defineEmits<{ (e: 'changed'): void }>()
-const docs = ref<Doc[]>([])
+const emit = defineEmits<{ (e: 'changed'): void; (e: 'review', asset: AssetRow): void }>()
+const docs = ref<AssetRow[]>([])
 const metadataEditing = ref<Doc | null>(null)
 async function metadataSaved() { metadataEditing.value = null; await load() }
 const msg = ref('')
 const syncing = ref(false)
 
-const moving = ref<{ doc: Doc; category: string } | null>(null)
-const previewing = ref<Doc | null>(null)
+const moving = ref<{ doc: AssetRow; category: string } | null>(null)
+const previewing = ref<Record<string, unknown> | null>(null)
 const chunks = ref<Array<{ chunk_idx: number; parent_id?: string | number; heading_path?: string[]; text: string }>>([])
 const chunksLoading = ref(false)
 const confirmBox = ref<ConfirmState | null>(null)
@@ -176,14 +181,14 @@ const categories = computed(() =>
 )
 
 const groups = computed(() => {
-  const map = new Map<string, Doc[]>()
+  const map = new Map<string, AssetRow[]>()
   for (const d of docs.value) {
     const cat = d.category || ''
     if (!map.has(cat)) map.set(cat, [])
     map.get(cat)!.push(d)
   }
   return [...map.entries()]
-    .map(([name, items]) => ({ name, items }))
+    .map(([name, items]) => ({ name, items: items as AssetRow[] }))
     .sort((a, b) => {
       if (a.name === '') return 1
       if (b.name === '') return -1
@@ -200,8 +205,7 @@ function isCollapsed(name: string) {
 }
 
 async function load() {
-  const res = await api.get('/admin/documents')
-  docs.value = res.data
+  docs.value = (await fetchAssets()).assets
 }
 
 /** bug③ 的入口：把灌库脚本写进 Qdrant、却没进 MySQL 的文档补出来。 */
@@ -223,7 +227,7 @@ async function onSync() {
   }
 }
 
-function openMove(d: Doc) {
+function openMove(d: AssetRow) {
   moving.value = { doc: d, category: d.category }
 }
 
@@ -244,8 +248,9 @@ async function confirmMove() {
   }
 }
 
-async function onPreview(d: Doc) {
-  previewing.value = d
+async function onPreview(d: AssetRow) {
+  previewing.value = { id: d.id, title: d.title, source_type: 'md', category: d.category,
+                       status: 'ready', chunk_count: 0 }
   chunks.value = []
   chunksLoading.value = true
   try {
@@ -288,14 +293,19 @@ async function confirmRenameCategory() {
   }
 }
 
-function confirmDelete(d: Doc) {
+function confirmDelete(d: AssetRow) {
+  // 删除语义按数据来源分发（培养方案不在 documents 表里，走专用级联端点）
+  const isPlan = d.kind === 'plan'
   confirmBox.value = {
-    title: '删除文档',
-    desc: `删除文档「${d.title}」？将同步删除其全部向量。`,
+    title: isPlan ? '删除培养方案' : '删除文档',
+    desc: isPlan
+      ? `删除培养方案「${d.title}」？将级联删除其全部结构化数据与规则向量。`
+      : `删除文档「${d.title}」？将同步删除其全部向量。`,
     running: false,
     run: async () => {
       try {
-        await api.delete(`/admin/documents/${d.id}`)
+        if (isPlan) await api.delete(`/admin/review/plan/${d.id}`)
+        else await api.delete(`/admin/documents/${d.id}`)
         msg.value = '删除成功'
         await load()
         emit('changed')
@@ -846,3 +856,26 @@ onMounted(load)
   opacity: 0.6;
 }
 </style>
+
+.badge-pending {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--data);
+  background: var(--data-soft);
+  border: 1px solid var(--data-fill);
+  border-radius: 5px;
+  padding: 0 6px;
+  line-height: 18px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.badge-ok {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  background: var(--surface-2);
+  border-radius: 5px;
+  padding: 0 6px;
+  line-height: 18px;
+  flex-shrink: 0;
+}

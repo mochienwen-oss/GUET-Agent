@@ -4,10 +4,10 @@
     <aside class="plans">
       <div class="seg">
         <button :class="{ on: scope === 'plan' }" @click="switchScope('plan')">
-          培养方案 {{ overview?.plans.length ?? '' }}
+          培养方案 {{ filteredPlans.length }}
         </button>
         <button :class="{ on: scope === 'corpus' }" @click="switchScope('corpus')">
-          规章制度 {{ overview?.corpus.length ?? '' }}
+          规章制度 {{ filteredCorpus.length }}
         </button>
       </div>
       <div class="search"><Icon name="search" :size="14" /><input v-model="keyword" placeholder="搜索…" /></div>
@@ -15,22 +15,22 @@
       <template v-if="scope === 'plan'">
         <button
           v-for="row in filteredPlans"
-          :key="row.plan_id"
+          :key="row.id"
           class="plan-row"
-          :class="{ active: row.plan_id === activePlanId }"
-          @click="activatePlan(row.plan_id)"
+          :class="{ active: row.id === activePlanId }"
+          @click="activatePlan(row.id)"
         >
-          <span class="pname">{{ row.major_name }}({{ row.admission_year }})</span>
+          <span class="pname">{{ row.title }}</span>
           <span class="cnt" :class="{ zero: !row.pending }">{{ row.pending }}</span>
         </button>
       </template>
       <template v-else>
         <button
           v-for="row in filteredCorpus"
-          :key="row.document_id"
+          :key="row.id"
           class="plan-row"
-          :class="{ active: row.document_id === activeDocId }"
-          @click="activateDoc(row.document_id)"
+          :class="{ active: row.id === activeDocId }"
+          @click="activateDoc(row.id)"
         >
           <span class="pname">{{ row.title }}</span>
           <span class="cnt" :class="{ zero: !row.pending }">{{ row.pending }}</span>
@@ -138,22 +138,23 @@ import {
   CORPUS_KIND_LABELS,
   PLAN_KIND_LABELS,
   decide as apiDecide,
+  fetchAssets,
   fetchCorpusReport,
-  fetchOverview,
   fetchPlanSource,
   fetchQueue,
   kindLabel,
+  type AssetRow,
   type CorpusReport,
   type QueueItem,
   type ReviewAction,
-  type ReviewOverview,
   type ReviewScope,
 } from '../../api/review'
 import api from '../../api'
 import UploadFlow from './UploadFlow.vue'
 
+const props = defineProps<{ initialPlanId?: number | null }>()
 const scope = ref<ReviewScope>('plan')
-const overview = ref<ReviewOverview | null>(null)
+const assets = ref<AssetRow[]>([])
 const keyword = ref('')
 const activePlanId = ref<number | null>(null)
 const activeDocId = ref<number | null>(null)
@@ -222,12 +223,12 @@ const upNext = computed(() => filteredItems.value.slice(idx.value + 1))
 
 const filteredPlans = computed(() => {
   const kw = keyword.value.trim()
-  const rows = overview.value?.plans ?? []
-  return kw ? rows.filter((r) => r.major_name.includes(kw)) : rows
+  const rows = assets.value.filter((a) => a.kind === 'plan')
+  return kw ? rows.filter((r) => r.title.includes(kw)) : rows
 })
 const filteredCorpus = computed(() => {
   const kw = keyword.value.trim()
-  const rows = overview.value?.corpus ?? []
+  const rows = assets.value.filter((a) => a.kind === 'corpus')
   return kw ? rows.filter((r) => r.title.includes(kw)) : rows
 })
 
@@ -237,15 +238,16 @@ const filteredItems = computed(() =>
 )
 
 async function loadOverview() {
-  overview.value = await fetchOverview()
+  const { assets: rows } = await fetchAssets()
+  assets.value = rows
   // 首次自动聚焦待审数最多的选择
-  if (scope.value === 'plan' && !activePlanId.value && overview.value.plans.length) {
-    const top = [...overview.value.plans].sort((a, b) => b.pending - a.pending)[0]
-    if (top.pending) activePlanId.value = top.plan_id
+  if (scope.value === 'plan' && !activePlanId.value) {
+    const top = rows.filter((r) => r.kind === 'plan').sort((a, b) => b.pending - a.pending)[0]
+    if (top?.pending) activePlanId.value = top.id
   }
-  if (scope.value === 'corpus' && !activeDocId.value && overview.value.corpus.length) {
-    const top = [...overview.value.corpus].sort((a, b) => b.pending - a.pending)[0]
-    if (top.pending) activeDocId.value = top.document_id
+  if (scope.value === 'corpus' && !activeDocId.value) {
+    const top = rows.filter((r) => r.kind === 'corpus').sort((a, b) => b.pending - a.pending)[0]
+    if (top?.pending) activeDocId.value = top.id
   }
 }
 
@@ -276,7 +278,7 @@ async function loadContext() {
     sourceTitle.value = src.title
   } else if (scope.value === 'corpus' && activeDocId.value) {
     corpusReport.value = await fetchCorpusReport(activeDocId.value)
-    sourceTitle.value = overview.value?.corpus.find((r) => r.document_id === activeDocId.value)?.title ?? ''
+    sourceTitle.value = assets.value.find((r) => r.kind === 'corpus' && r.id === activeDocId.value)?.title ?? ''
   }
 }
 
@@ -355,7 +357,10 @@ function onKey(e: KeyboardEvent) {
 }
 onMounted(() => {
   window.addEventListener('keydown', onKey)
-  loadOverview().then(loadQueue).then(loadContext)
+  loadOverview().then(() => {
+    if (props.initialPlanId) activatePlan(props.initialPlanId)
+    else { loadQueue(); loadContext() }
+  })
 })
 onUnmounted(() => window.removeEventListener('keydown', onKey))
 

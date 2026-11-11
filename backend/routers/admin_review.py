@@ -117,7 +117,7 @@ def _overview_data(db: Session) -> dict:
     for document in docs:
         pending = len(_scan_corpus_document(db, document))
         corpus.append({"document_id": document.id, "title": document.title,
-                       "pending": pending})
+                       "category": document.category or "", "pending": pending})
     return {"plans": plans, "corpus": corpus}
 
 
@@ -156,7 +156,7 @@ def assets(user: object = Depends(require_admin), db: Session = Depends(get_db))
         per = decided_by_doc.get(document["document_id"], {"verified": 0, "rejected": 0})
         rows.append({
             "kind": "corpus", "id": document["document_id"], "document_id": document["document_id"],
-            "title": document["title"], "category": "规章制度",
+            "title": document["title"], "category": document["category"] or "规章制度",
             "pending": document["pending"],
             "verified": per["verified"], "rejected": per["rejected"],
         })

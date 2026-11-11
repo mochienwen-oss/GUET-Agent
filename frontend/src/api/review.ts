@@ -112,6 +112,22 @@ export function fetchOverview(): Promise<ReviewOverview> {
   return api.get('/admin/review/overview').then((r) => r.data)
 }
 
+/** 统一资产行（方案 B）：培养方案与规章文档共用一份身份 */
+export interface AssetRow {
+  kind: 'plan' | 'corpus'
+  id: number
+  document_id: number
+  title: string
+  category: string
+  pending: number
+  verified: number | null
+  rejected: number | null
+}
+
+export function fetchAssets(): Promise<{ assets: AssetRow[] }> {
+  return api.get('/admin/review/assets').then((r) => r.data)
+}
+
 export function fetchQueue(params: {
   scope: ReviewScope
   plan_id?: number

@@ -33,8 +33,8 @@
 
       <section class="pane">
         <Overview v-if="active === 'overview'" @navigate="active = $event" />
-        <DocManager v-else-if="active === 'docs'" />
-        <ReviewWorkbench v-else-if="active === 'review'" />
+        <DocManager v-else-if="active === 'docs'" @review="goReview" />
+        <ReviewWorkbench v-else-if="active === 'review'" :initial-plan-id="reviewTargetPlanId" />
         <RetrievalPlayground v-else />
       </section>
     </main>
@@ -53,6 +53,12 @@ import Icon from '../components/common/Icon.vue'
 
 const router = useRouter()
 const active = ref<'overview' | 'docs' | 'review' | 'retrieval'>('overview')
+const reviewTargetPlanId = ref<number | null>(null)
+
+function goReview(asset: { kind: string; id: number }) {
+  reviewTargetPlanId.value = asset.kind === 'plan' ? asset.id : null
+  active.value = 'review'
+}
 
 const nav = [
   { key: 'overview', label: '总览', icon: 'overview', desc: '知识库规模与最近入库情况' },
