@@ -47,8 +47,10 @@
     <section class="queue">
       <nav class="steps">
         <button v-for="st in STEPS" :key="st.key" class="step"
-                :class="{ on: tab === st.key }" @click="tab = st.key">
-          <span class="step-no">{{ st.no }}</span>{{ st.label }}
+                :class="{ on: tab === st.key, done: stepDone(st.key) }"
+                @click="tab = st.key">
+          <span class="step-no">{{ st.key === tab ? '' : st.no }}</span>{{ st.label }}
+          <span v-if="stepBadge(st.key)" class="step-badge num">{{ stepBadge(st.key) }}</span>
         </button>
       </nav>
 
@@ -227,6 +229,26 @@ const selectedAsset = computed<AssetRow | null>(() => {
   return assets.value.find((a) => a.kind === 'corpus' && a.id === id) ?? null
 })
 const showSidePanel = computed(() => tab.value === 'audit' || tab.value === 'data')
+
+const auditPendingCount = computed(() =>
+  stagingDocs.value.reduce((n, d) => n + d.pending, 0)
+  + assets.value.filter((a) => a.kind === 'plan').reduce((n, a) => n + a.pending, 0))
+const ingestReadyCount = computed(() =>
+  stagingDocs.value.filter((d) => !d.ingested && d.pending === 0).length)
+
+function stepBadge(key: string): number | null {
+  if (key === 'audit') return auditPendingCount.value || null
+  if (key === 'ingest') return ingestReadyCount.value || null
+  if (key === 'upload') return stagingDocs.value.length || null
+  return null
+}
+function stepDone(key: string): boolean {
+  if (key === 'upload') return stagingDocs.value.length > 0
+  if (key === 'ingest') return stagingDocs.value.some((d) => d.ingested)
+  if (key === 'data') return !!selectedAsset.value
+  if (key === 'progress') return false
+  return auditPendingCount.value === 0 && stagingDocs.value.length > 0
+}
 
 /** UploadFlow 人工核对完成 → 进预备区，切到②开始块级裁决 */
 function onStagingReady(item: UploadQItem) {
@@ -476,12 +498,36 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 
 </style>
 
-.steps { display: flex; gap: 4px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
-.step { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; color: var(--text-muted); background: transparent; border: 1px solid transparent; }
-.step:hover { background: var(--surface-2); color: var(--text); }
-.step.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; border-color: var(--accent-border); }
-.step-no { font-size: 11px; font-variant-numeric: tabular-nums; opacity: 0.75; }
-.tab-body { padding: 12px 20px 20px; overflow-y: auto; }
+.steps {
+  flex-shrink: 0;              /* 固定行：不浮动、不随内容滚动 */
+  display: flex; gap: 4px; padding: 0 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.step {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 46px; padding: 0 14px;
+  border-radius: 0; background: transparent; border: none;
+  color: var(--text-muted); font-size: 13.5px;
+}
+.step:hover { color: var(--text); background: var(--surface-2); }
+.step.on { color: var(--accent-ink); font-weight: 600; }
+.step.on::after {
+  content: ''; position: absolute; left: 12px; right: 12px; bottom: -1px;
+  height: 2px; background: var(--accent); border-radius: 1px 1px 0 0;
+}
+.step.done:not(.on) { color: var(--text-muted); }
+.step.done:not(.on) .step-no::before { content: '✓ '; color: var(--success); }
+.step-no { font-size: 11px; font-variant-numeric: tabular-nums; }
+.step-badge {
+  min-width: 18px; height: 18px; line-height: 16px;
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--data); background: var(--data-soft);
+  border: 1px solid var(--data-fill); border-radius: 9px; padding: 0 5px;
+  text-align: center;
+}
+.tab-body { flex: 1; min-height: 0; padding: 14px 20px 20px; overflow-y: auto; }
 .tab-hint { font-size: 12px; color: var(--text-faint); margin-top: 10px; }
 .empty { font-size: 13px; color: var(--text-faint); padding: 24px; text-align: center; }
 .staging-wrap { display: flex; flex-direction: column; gap: 10px; }
