@@ -401,6 +401,36 @@ def _plan_document(db: Session, plan_id: int) -> Document:
     return document
 
 
+def _delete_plan_rule_points(db: Session, plan_id: int) -> int:
+    """删除该 plan 的规则向量点（RULE_COLLECTION）。测试打桩点。"""
+    from documents.curriculum.rule_index import _get_index, _point_id, RULE_COLLECTION
+    rule_ids = db.scalars(select(CurriculumRule.rule_id).where(
+        CurriculumRule.plan_id == plan_id)).all()
+    if not rule_ids:
+        return 0
+    index = _get_index(db)
+    index.delete(RULE_COLLECTION, [_point_id(r) for r in rule_ids])
+    return len(rule_ids)
+
+
+@router.delete("/plan/{plan_id}")
+def delete_plan(plan_id: int, user: object = Depends(require_admin),
+                db: Session = Depends(get_db)):
+    """移除一份培养方案：级联删 7 表数据 + 清理规则向量点。
+
+    ★ 培养方案是离线管道灌库的，`curriculum_plans.document_id` 只是引用编号，
+      documents 表里不一定有对应行——不能走 DELETE /admin/documents/{id}（404）。
+    """
+    plan = db.get(CurriculumPlan, plan_id)
+    if plan is None:
+        raise HTTPException(404, "培养方案不存在")
+    rules_removed = _delete_plan_rule_points(db, plan_id)
+    db.delete(plan)   # FK ondelete=CASCADE 带走 modules/courses/terms/requirements/statistics/rules
+    db.commit()
+    _corpus_cache.clear()
+    return {"ok": True, "rules_removed": rules_removed}
+
+
 @router.get("/plan/{plan_id}/source")
 def plan_source(plan_id: int, anchor: str = "",
                 user: object = Depends(require_admin), db: Session = Depends(get_db)):

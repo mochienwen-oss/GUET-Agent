@@ -652,3 +652,31 @@ def test_full_loop_entry_preprocess_review_build_filter(
     assert len(excluded) == 1 and len(keep) == 1 and not unmatched
     assert excluded[0][0] == target["chunk_text"]
     assert target["chunk_text"] not in keep[0][0]
+
+
+# ---------------------------------------------------------------- plan 删除
+def test_delete_plan_cascades_and_cleans_rule_points(review_db, review_client, tmp_path, monkeypatch):
+    db = review_db
+    plan = _mk_plan(db)
+    _mk_course(db, plan, code="000001", name="空学分课", credits=None)
+    from database.curriculum_models import CurriculumRule
+    db.add(CurriculumRule(plan_id=plan.id, rule_id=f"rule-{plan.id}-1",
+                          document_id=plan.document_id, version_id=plan.version_id,
+                          rule_type="cet4_course_recognition", raw_text="x"))
+    db.commit()
+
+    removed = {}
+    monkeypatch.setattr("routers.admin_review._delete_plan_rule_points",
+                        lambda session, pid: removed.setdefault("plan", pid) or 1)
+    resp = review_client.delete(f"/plan/{plan.id}")
+    assert resp.status_code == 200, resp.text
+    assert removed["plan"] == plan.id
+    assert db.get(type(plan), plan.id) is None  # plan 行已删（PG 端 FK 级联子表）
+
+    # overview 不再出现该 plan
+    resp = review_client.get("/overview")
+    assert all(r["plan_id"] != plan.id for r in resp.json()["plans"])
+
+
+def test_delete_plan_404(review_client):
+    assert review_client.delete("/plan/9999").status_code == 404

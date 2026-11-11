@@ -179,24 +179,42 @@ function onUploaded() {
   if (scope.value === 'corpus') loadQueue()
 }
 
-/** 移除当前文档（含其全部向量与待审项） */
+/**
+ * 移除当前选择。两种数据来源的删除语义不同（审核台 404 教训）：
+ * - corpus（规章制度）：上传入库的文档 → DELETE /admin/documents/{id}（文档+向量）
+ * - plan（培养方案）：离线管道灌库、documents 表无对应行 → DELETE /admin/review/plan/{id}
+ *   （级联删 7 表数据 + 清理规则向量点）
+ */
 async function removeActiveDoc() {
-  const documentId = scope.value === 'corpus' ? activeDocId.value
-    : overview.value?.plans.find((p) => p.plan_id === activePlanId.value)?.document_id
-  if (!documentId) return
-  if (!window.confirm('移除该文档？将同步删除其全部向量，其待审项一并消失。')) return
-  removing.value = true
-  try {
-    await api.delete(`/admin/documents/${documentId}`)
-    items.value = []
-    activeDocId.value = null
-    activePlanId.value = null
-    await loadOverview()
-  } catch (e) {
-    uploadMsg.value = e instanceof Error ? e.message : '移除失败'
-  } finally {
-    removing.value = false
+  if (scope.value === 'corpus') {
+    if (!activeDocId.value) return
+    if (!window.confirm('移除该文档？将同步删除其全部向量，其待审项一并消失。')) return
+    removing.value = true
+    try {
+      await api.delete(`/admin/documents/${activeDocId.value}`)
+    } catch (e) {
+      uploadMsg.value = e instanceof Error ? e.message : '移除失败'
+      return
+    } finally {
+      removing.value = false
+    }
+  } else {
+    if (!activePlanId.value) return
+    if (!window.confirm('移除该培养方案？将级联删除其全部结构化数据与规则向量。')) return
+    removing.value = true
+    try {
+      await api.delete(`/admin/review/plan/${activePlanId.value}`)
+    } catch (e) {
+      uploadMsg.value = e instanceof Error ? e.message : '移除失败'
+      return
+    } finally {
+      removing.value = false
+    }
   }
+  items.value = []
+  activeDocId.value = null
+  activePlanId.value = null
+  await loadOverview()
 }
 
 const currentItem = computed<QueueItem | undefined>(() => filteredItems.value[idx.value])
