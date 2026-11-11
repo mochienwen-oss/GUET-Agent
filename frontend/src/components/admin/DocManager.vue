@@ -636,6 +636,9 @@ onMounted(load)
   gap: 2px;
 }
 .mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 32px;
   padding: 0 11px;
   border: 1px solid var(--border);
@@ -858,24 +861,31 @@ onMounted(load)
 </style>
 
 .badge-pending {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--data);
   background: var(--data-soft);
   border: 1px solid var(--data-fill);
-  border-radius: 5px;
-  padding: 0 6px;
-  line-height: 18px;
+  border-radius: 7px;
   cursor: pointer;
   flex-shrink: 0;
 }
 .badge-ok {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
   background: var(--surface-2);
-  border-radius: 5px;
-  padding: 0 6px;
-  line-height: 18px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
   flex-shrink: 0;
 }
