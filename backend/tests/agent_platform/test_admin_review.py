@@ -432,3 +432,64 @@ def test_decide_corpus_reject_writes_chunk_ruling(review_db, review_client, tmp_
     row = _json.loads(c.read_text(encoding="utf-8"))["decisions"][-1]
     assert row["chunk_sha256"] == item["chunk_sha256"] and row["action"] == "reject"
     assert called.get("doc") == 9
+
+
+# ---------------------------------------------------------------- Task 6
+def test_source_locates_anchor(review_db, review_client):
+    from database.db import Document
+    db = review_db
+    content = "第一章 总则\n\n学校规定如下。\n\n030246　软件安全　2　32　考查　第5学期\n\n第二章 附则"
+    plan = _mk_plan(db, document_id=21)
+    db.add(Document(id=21, title="培养方案A", source_type="md", content=content))
+    db.commit()
+    resp = review_client.get("/plan/21/source".replace("21", str(plan.id)),
+                             params={"anchor": "030246"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["content"] == content
+    assert body["offset"] == content.index("030246")
+    assert body["title"] == "培养方案A"
+
+
+def _make_pdf(tmp_path):
+    import fitz
+    doc = fitz.open()
+    page1 = doc.new_page()
+    page1.insert_text((72, 72), "第一章 总则")
+    page2 = doc.new_page()
+    page2.insert_text((72, 100), "030246  软件安全  2  32")
+    path = tmp_path / "plan.pdf"
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def test_page_image_renders_and_locates_bbox(review_db, review_client, tmp_path):
+    from database.db import Document
+    pdf = _make_pdf(tmp_path)
+    db = review_db
+    plan = _mk_plan(db, document_id=22)
+    db.add(Document(id=22, title="培养方案B", source_type="pdf", content="转写文本",
+                    source_metadata={"pdf_path": str(pdf)}))
+    db.commit()
+    resp = review_client.get(f"/plan/{plan.id}/page-image", params={"page": 2})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/png"
+    assert resp.content[:4] == b"\x89PNG"
+
+    resp = review_client.get(f"/plan/{plan.id}/page-image", params={"page": 2,
+                                                                    "code": "030246"})
+    assert resp.status_code == 200
+    bbox = resp.json()["bbox"]
+    assert bbox and bbox[2] > bbox[0] and bbox[3] > bbox[1]  # x1>x0, y1>y0
+
+
+def test_page_image_404_without_pdf(review_db, review_client):
+    from database.db import Document
+    db = review_db
+    plan = _mk_plan(db, document_id=23)
+    db.add(Document(id=23, title="培养方案C", source_type="md", content="x"))
+    db.commit()
+    resp = review_client.get(f"/plan/{plan.id}/page-image", params={"page": 1})
+    assert resp.status_code == 404
+    assert "PDF" in resp.json()["detail"]

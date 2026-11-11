@@ -8,11 +8,14 @@
 #
 # ★ 铁律（spec §0）：信号只报事实；verify/correct/reject 全部由人触发，
 #   correct 的新值必须来自请求体，程序不预填不猜测。
+import hashlib
 import logging
 import time
 from datetime import date as _date
 from functools import lru_cache
 import json
+import os
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -374,3 +377,66 @@ def decide(body: DecideBody, background: BackgroundTasks,
     db.commit()
     return {"ok": True, "applied": len(applied)}
 
+
+
+# ---------------------------------------------------------------- source / page-image
+from fastapi import Response  # noqa: E402
+
+_PAGE_CACHE_DIR = RS.BACKEND_DATA / "document_assets" / "page_cache"
+
+
+def _plan_document(db: Session, plan_id: int) -> Document:
+    plan = db.get(CurriculumPlan, plan_id)
+    if plan is None:
+        raise HTTPException(404, "培养方案不存在")
+    document = db.get(Document, plan.document_id)
+    if document is None:
+        raise HTTPException(404, "方案文档不存在")
+    return document
+
+
+@router.get("/plan/{plan_id}/source")
+def plan_source(plan_id: int, anchor: str = "",
+                user: object = Depends(require_admin), db: Session = Depends(get_db)):
+    """md 转写全文 + anchor 偏移（前端滚动定位/高亮）。"""
+    document = _plan_document(db, plan_id)
+    content = document.content or ""
+    offset = content.find(anchor) if anchor else 0
+    return {"content": content, "offset": max(offset, 0), "title": document.title}
+
+
+@router.get("/plan/{plan_id}/page-image")
+def plan_page_image(plan_id: int, page: int = Query(1, ge=1),
+                    code: str | None = None,
+                    user: object = Depends(require_admin), db: Session = Depends(get_db)):
+    """PDF 原页渲染（pymupdf，磁盘缓存）；`code` 给出时用词级坐标定位行 bbox
+    （复用 curriculum.validate 的同源实现），供前端叠加高亮框。"""
+    document = _plan_document(db, plan_id)
+    pdf_path = (document.source_metadata or {}).get("pdf_path")
+    if not pdf_path or not Path(pdf_path).exists():
+        raise HTTPException(404, "该方案未关联 PDF 原件，无法渲染原页")
+
+    import fitz
+    from documents.curriculum.validate import _locate_code, page_words as _page_words
+
+    cache_key = f"{hashlib.sha256(str(pdf_path).encode()).hexdigest()[:16]}_p{page}.png"
+    _PAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_file = _PAGE_CACHE_DIR / cache_key
+    if not cache_file.exists():
+        with fitz.open(pdf_path) as doc:
+            if page > doc.page_count:
+                raise HTTPException(404, f"页码超界：共 {doc.page_count} 页")
+            pix = doc[page - 1].get_pixmap(matrix=fitz.Matrix(2, 2))
+            tmp = cache_file.with_suffix(".png.tmp")  # pymupdf 按后缀识别格式
+            tmp.write_bytes(pix.tobytes("png"))
+            os.replace(tmp, cache_file)
+
+    if code:
+        words = (_page_words(pdf_path) or {}).get(page, [])
+        window = _locate_code(words, code)
+        if window:
+            xs0, ys0, xs1, ys1 = zip(*[(w[0], w[1], w[2], w[3]) for w in window])
+            return {"bbox": [min(xs0), min(ys0), max(xs1), max(ys1)], "page": page}
+        return {"bbox": None, "page": page}
+
+    return Response(content=cache_file.read_bytes(), media_type="image/png")
