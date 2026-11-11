@@ -64,3 +64,14 @@ def chunk_rejects() -> dict[str, dict]:
         raise ValueError(f"chunk-rulings version 不符：{data.get('version')!r}")
     return {row["chunk_sha256"]: row
             for row in data.get("decisions", []) if row.get("action") == "reject"}
+
+
+def chunk_decisions() -> dict[str, dict]:
+    """chunk_sha256 → 裁决行（verify 与 reject 全量）。审核队列用它过滤已裁决块。"""
+    if not CHUNK_RULINGS_PATH.exists():
+        return {}
+    data = json.loads(CHUNK_RULINGS_PATH.read_text(encoding="utf-8"))
+    if data.get("version") != CHUNK_VERSION:
+        raise ValueError(f"chunk-rulings version 不符：{data.get('version')!r}")
+    return {row["chunk_sha256"]: row for row in data.get("decisions", [])
+            if row.get("action") in ("verify", "reject")}

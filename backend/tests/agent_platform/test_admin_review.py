@@ -680,3 +680,43 @@ def test_delete_plan_cascades_and_cleans_rule_points(review_db, review_client, t
 
 def test_delete_plan_404(review_client):
     assert review_client.delete("/plan/9999").status_code == 404
+
+
+# ---------------------------------------------------------------- assets（方案 B）
+def test_assets_unifies_plan_and_corpus(review_db, review_client, tmp_path, monkeypatch):
+    _tmp_rulings(tmp_path, monkeypatch)
+    db = review_db
+    plan = _mk_plan(db)
+    _mk_course(db, plan, code="000001", name="空学分课", credits=None)
+    from database.db import Document
+    text = "第一条　学生应当遵守考试纪律。" + "长句内容。" * 40 + "重修手续按学校有关规"
+    db.add(Document(id=31, title="考试管理规定", source_type="md",
+                    category="规章制度", content=text))
+    db.commit()
+    resp = review_client.get("/assets")
+    assert resp.status_code == 200
+    rows = resp.json()["assets"]
+    plan_row = next(r for r in rows if r["kind"] == "plan")
+    corpus_row = next(r for r in rows if r["kind"] == "corpus")
+    assert plan_row["id"] == plan.id and plan_row["pending"] >= 1
+    assert corpus_row["id"] == 31 and corpus_row["pending"] >= 1
+    assert corpus_row["verified"] == 0 and corpus_row["rejected"] == 0
+
+
+def test_queue_hides_decided_chunks(review_db, review_client, tmp_path, monkeypatch):
+    """verify/reject 过的块不再回到队列（否则审核永远做不完）。"""
+    r_path, f_path, c_path = _tmp_rulings(tmp_path, monkeypatch)
+    from database.db import Document
+    db = review_db
+    text = "第一条　学生应当遵守考试纪律。" + "长句内容。" * 40 + "重修手续按学校有关规"
+    db.add(Document(id=41, title="考试管理规定", source_type="md",
+                    category="规章制度", content=text))
+    db.commit()
+    first = review_client.get("/queue", params={"scope": "corpus", "document_id": 41}).json()["items"]
+    assert first
+    target = first[0]
+    resp = review_client.post("/decide", json={
+        "scope": "corpus", "action": "verify", "items": [target]})
+    assert resp.status_code == 200
+    again = review_client.get("/queue", params={"scope": "corpus", "document_id": 41}).json()["items"]
+    assert target["chunk_sha256"] not in {it["chunk_sha256"] for it in again}

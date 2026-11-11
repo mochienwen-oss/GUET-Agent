@@ -51,6 +51,10 @@ def _scan_corpus_document(db: Session, document: Document) -> list[dict]:
     if hit and time.monotonic() - hit[0] < _CORPUS_TTL:
         return hit[1]
     items = CS.scan_document_text(document.content or "")
+    # ★ 已裁决块（verify=已核放行 / reject=已剔除）不再进队列——否则人核一遍
+    #   之后每次刷新都原样回来，审核永远做不完。
+    decided = RS.chunk_decisions()
+    items = [it for it in items if decided.get(it.get("chunk_sha256"), {}).get("action") is None]
     # 块全文 + heading 上移进队列项（铁律 §0.3：审核卡必须显示原文）
     units = CS.document_units(document.content or "")
     for it in items:
@@ -65,9 +69,8 @@ def _scan_corpus_document(db: Session, document: Document) -> list[dict]:
 
 
 # ---------------------------------------------------------------- overview
-@router.get("/overview")
-def overview(user: object = Depends(require_admin), db: Session = Depends(get_db)):
-    """左栏列表徽章：培养方案按 plan、规章制度按文档。"""
+def _overview_data(db: Session) -> dict:
+    """培养方案（按 plan）+ 规章制度（按文档）的待审统计。overview 与 /assets 共用。"""
     # —— 培养方案：聚合各查一次，GROUP BY plan_id（63 份规模毫秒级）
     credit_rows = db.execute(
         select(PlanCourse.plan_id,
@@ -116,6 +119,48 @@ def overview(user: object = Depends(require_admin), db: Session = Depends(get_db
         corpus.append({"document_id": document.id, "title": document.title,
                        "pending": pending})
     return {"plans": plans, "corpus": corpus}
+
+
+@router.get("/overview")
+def overview(user: object = Depends(require_admin), db: Session = Depends(get_db)):
+    """左栏列表徽章：培养方案按 plan、规章制度按文档。"""
+    return _overview_data(db)
+
+
+# ---------------------------------------------------------------- assets
+@router.get("/assets")
+def assets(user: object = Depends(require_admin), db: Session = Depends(get_db)):
+    """★ 统一资产清单（方案 B）：培养方案与规章文档共用一份身份。
+
+    知识库（资产视图）与审核台（工作视图）都从这里取数——
+    两边显示、删除、跳转基于同一个 kind/id，不再有「这边删了那边还在」。
+    """
+    data = _overview_data(db)
+    decisions = RS.chunk_decisions()
+
+    # corpus：verify/reject 按 document_id 计数（verify 落 JSON 不落 DB）
+    decided_by_doc: dict[int, dict[str, int]] = {}
+    for row in decisions.values():
+        per = decided_by_doc.setdefault(row.get("document_id") or 0, {"verified": 0, "rejected": 0})
+        per[row["action"]] += 1
+
+    rows = []
+    for plan in data["plans"]:
+        rows.append({
+            "kind": "plan", "id": plan["plan_id"], "document_id": plan["document_id"],
+            "title": f"{plan['major_name']}（{plan['admission_year']}级）",
+            "category": "培养方案", "pending": plan["pending"],
+            "verified": None, "rejected": None,
+        })
+    for document in data["corpus"]:
+        per = decided_by_doc.get(document["document_id"], {"verified": 0, "rejected": 0})
+        rows.append({
+            "kind": "corpus", "id": document["document_id"], "document_id": document["document_id"],
+            "title": document["title"], "category": "规章制度",
+            "pending": document["pending"],
+            "verified": per["verified"], "rejected": per["rejected"],
+        })
+    return {"assets": rows}
 
 
 # ---------------------------------------------------------------- queue
@@ -364,21 +409,23 @@ def decide(body: DecideBody, background: BackgroundTasks,
             else:
                 _reject_row(db, it, who, body.reason or "")
     if corpus_items:
+        _corpus_cache.clear()  # 裁决（含 verify）后信号缓存必须失效
         for it in corpus_items:
+            # corpus 块无 DB 行，verify/reject 的唯一记录都在 chunk-rulings——
+            # 不写 verify 队列就会永远重复出现（本轮测试抓到的设计缺口）。
+            decision = {
+                "document_id": it.document_id, "title": it.title or "",
+                "source_sha256": it.source_sha256 or "",
+                "chunk_sha256": it.chunk_sha256 or "",
+                "chunk_index": it.chunk_index or 0,
+                "action": body.action, "reason": body.reason or "",
+                "reviewed_by": who, "decision_date": _date.today().isoformat(),
+            }
+            _append(RS.CHUNK_RULINGS_PATH, decision, list_key="decisions",
+                    version=RS.CHUNK_VERSION, require_fields=RS.CHUNK_FIELDS)
+            applied.append(decision)
             if body.action == "reject":
-                decision = {
-                    "document_id": it.document_id, "title": it.title or "",
-                    "source_sha256": it.source_sha256 or "",
-                    "chunk_sha256": it.chunk_sha256 or "",
-                    "chunk_index": it.chunk_index or 0,
-                    "action": "reject", "reason": body.reason or "",
-                    "reviewed_by": who, "decision_date": _date.today().isoformat(),
-                }
-                _append(RS.CHUNK_RULINGS_PATH, decision, list_key="decisions",
-                        version=RS.CHUNK_VERSION, require_fields=RS.CHUNK_FIELDS)
-                applied.append(decision)
                 background.add_task(_reindex_document_later, it.document_id)
-            # corpus/verify 无 DB 行、无新事实：JSON 也不写（spec §4）
 
     db.commit()
     return {"ok": True, "applied": len(applied)}
