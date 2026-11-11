@@ -1,19 +1,15 @@
 <template>
   <div class="wb">
     <nav class="steps">
-      <button v-for="(st, i) in STEPS" :key="st.key" class="step"
-              :class="{ on: tab === st.key, done: stepDone(st.key) && tab !== st.key }"
+      <button v-for="st in STEPS" :key="st.key" class="step-btn"
+              :class="{ on: tab === st.key }"
               @click="tab = st.key">
-        <span class="step-circle" :class="{ on: tab === st.key, done: stepDone(st.key) && tab !== st.key }">
-          <template v-if="stepDone(st.key) && tab !== st.key">✓</template>
-          <template v-else>{{ i + 1 }}</template>
+        <span class="step-ic">
+          <Icon :name="st.icon" :size="26" />
+          <span v-if="stepDone(st.key) && tab !== st.key" class="ic-check">✓</span>
+          <span v-else-if="stepBadge(st.key)" class="step-badge num">{{ stepBadge(st.key) }}</span>
         </span>
-        <span class="step-text">
-          <span class="step-title">{{ st.label }}
-            <span v-if="stepBadge(st.key)" class="step-badge num">{{ stepBadge(st.key) }}</span>
-          </span>
-          <span class="step-desc">{{ st.desc }}</span>
-        </span>
+        <span class="step-name">{{ st.label }}</span>
       </button>
     </nav>
 
@@ -219,11 +215,11 @@ const scope = ref<ReviewScope>('plan')
 const tab = ref<'upload' | 'audit' | 'ingest' | 'data' | 'progress'>('upload')
 
 const STEPS = [
-  { key: 'upload', no: '1', label: '上传解析', desc: '文件解析为可编辑文本' },
-  { key: 'audit', no: '2', label: '数据审核', desc: '逐块 / 逐行人工裁决' },
-  { key: 'ingest', no: '3', label: '确认入库', desc: '已核内容写入检索索引' },
-  { key: 'data', no: '4', label: '程序数据视图', desc: '程序读取的最终数据形态' },
-  { key: 'progress', no: '5', label: '处理进度', desc: '全库审核进度总览' },
+  { key: 'upload', icon: 'upload', label: '上传解析' },
+  { key: 'audit', icon: 'check', label: '数据审核' },
+  { key: 'ingest', icon: 'download', label: '确认入库' },
+  { key: 'data', icon: 'table', label: '程序数据视图' },
+  { key: 'progress', icon: 'overview', label: '处理进度' },
 ] as const
 
 /** corpus 预备区文档（解析完成、待块级裁决与确认入库） */
@@ -528,52 +524,51 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 .btn-ing:hover:not(:disabled) { background: var(--brand-navy-hover); }
 .btn-ing:disabled { opacity: 0.5; }
 
-/* ── 顶部跳转区块按钮：卡片式大块，当前步骤高亮填充 ── */
+/* ── 顶部跳转区块按钮：图形化入口（大图标 + 居中标题），当前步骤 navy 实底 ── */
 .steps {
   flex-shrink: 0;
-  display: flex; gap: 10px;
-  padding: 12px 20px;
+  display: flex; gap: 12px;
+  padding: 14px 24px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
-.step {
+.step-btn {
+  position: relative;
   flex: 1;
-  display: flex; align-items: center; gap: 10px;
-  padding: 11px 14px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px;
+  padding: 16px 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
-  cursor: pointer; text-align: left; font-family: var(--font);
+  cursor: pointer; font-family: var(--font);
   color: var(--text-muted);
   transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease),
-              box-shadow var(--fast) var(--ease);
+              box-shadow var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.step:hover { border-color: var(--accent-border); background: var(--surface-2); }
-.step.on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.step-btn:hover { border-color: var(--accent-border); background: var(--surface-2); color: var(--text); }
+.step-btn.on {
+  background: var(--brand-navy);
+  border-color: var(--brand-navy);
+  color: #fff;
   box-shadow: var(--shadow-md);
-  color: var(--accent-ink);
 }
-.step-circle {
-  flex-shrink: 0;
-  width: 30px; height: 30px; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
-  border: 1px solid var(--border-strong); color: var(--text-faint);
-  background: var(--surface);
-}
-.step.on .step-circle { background: var(--brand-navy); border-color: var(--brand-navy); color: #fff; }
-.step-circle.done { background: var(--success); border-color: var(--success); color: #fff; }
-.step-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.step-title { font-size: 13.5px; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
-.step.on .step-title { color: var(--accent-ink); }
-.step-desc { font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step-ic { position: relative; display: inline-flex; color: currentColor; }
+.step-name { font-size: 14.5px; font-weight: 600; letter-spacing: 0.01em; }
 .step-badge {
-  min-width: 17px; height: 17px; line-height: 15px;
-  font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  position: absolute; top: -7px; right: -9px;
+  min-width: 18px; height: 18px; line-height: 16px;
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
   color: var(--data); background: var(--surface);
   border: 1px solid var(--data-fill); border-radius: 9px; padding: 0 4px;
   text-align: center;
+}
+.step-btn.on .step-badge { color: #fff; background: var(--data-fill); border-color: var(--data-fill); }
+.ic-check {
+  position: absolute; top: -6px; right: -8px;
+  width: 18px; height: 18px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700;
+  background: var(--success); color: #fff;
 }
 .step.on .step-badge { background: var(--surface); }
