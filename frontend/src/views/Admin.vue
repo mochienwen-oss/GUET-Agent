@@ -34,6 +34,7 @@
       <section class="pane">
         <Overview v-if="active === 'overview'" @navigate="active = $event" />
         <DocManager v-else-if="active === 'docs'" />
+        <ReviewWorkbench v-else-if="active === 'review'" />
         <RetrievalPlayground v-else />
       </section>
     </main>
@@ -45,16 +46,18 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import DocManager from '../components/admin/DocManager.vue'
 import Overview from '../components/admin/Overview.vue'
+import ReviewWorkbench from '../components/admin/ReviewWorkbench.vue'
 import RetrievalPlayground from '../components/admin/RetrievalPlayground.vue'
 import BrandLogo from '../components/common/BrandLogo.vue'
 import Icon from '../components/common/Icon.vue'
 
 const router = useRouter()
-const active = ref<'overview' | 'docs' | 'retrieval'>('overview')
+const active = ref<'overview' | 'docs' | 'review' | 'retrieval'>('overview')
 
 const nav = [
   { key: 'overview', label: '总览', icon: 'overview', desc: '知识库规模与最近入库情况' },
   { key: 'docs', label: '知识库', icon: 'docs', desc: '上传、分类与维护校规制度文件' },
+  { key: 'review', label: '数据审核', icon: 'check', desc: '培养方案与文本切块的人工裁决' },
   { key: 'retrieval', label: '检索调试', icon: 'search', desc: '查看某个问题实际召回了哪些内容' },
 ] as const
 
