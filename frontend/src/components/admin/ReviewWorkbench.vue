@@ -243,7 +243,7 @@ function stepBadge(key: string): number | null {
 function stepDone(key: string): boolean {
   if (key === 'upload') return stagingDocs.value.length > 0
   if (key === 'ingest') return stagingDocs.value.some((d) => d.ingested)
-  if (key === 'data') return !!selectedAsset.value
+  if (key === 'data') return !!dataAsset.value
   if (key === 'progress') return false
   return auditPendingCount.value === 0 && stagingDocs.value.length > 0
 }
