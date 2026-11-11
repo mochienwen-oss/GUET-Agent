@@ -195,9 +195,13 @@ def build(collection=DEFAULT_COLLECTION, vocab_path=DEFAULT_VOCAB, root=DEFAULT_
         return report
     if rejects:
         before = len(plan["kept"])
-        plan["kept"], excluded_chunks = CS.filter_rejected_units(
-            plan["kept"], rejects, text_of=lambda k: k["unit"]["text"])
+        plan["kept"], excluded_chunks, unmatched = CS.filter_rejected_units(
+            plan["kept"], rejects, text_of=lambda k: k["unit"]["text"],
+            with_unmatched=True)
         report["chunk_rulings_excluded"] = before - len(plan["kept"])
+        # ★ 未命中必须可见：裁决指向的 sha 在本语料里不存在（文档重传后指纹漂移）
+        #   = 过滤静默失效。有未命中时如实报告，由人决定是否重审。
+        report["chunk_rulings_unmatched"] = unmatched
 
     if dry_run:
         report["ok"] = True

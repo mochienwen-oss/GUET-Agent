@@ -77,6 +77,7 @@ export const PLAN_KIND_LABELS: Record<string, string> = {
 }
 
 export const CORPUS_KIND_LABELS: Record<string, string> = {
+  ocr_unverified: 'OCR 未核验',
   fragment_block: '碎片块',
   mid_sentence_cut: '句中截断',
   table_orphan: '孤表行',

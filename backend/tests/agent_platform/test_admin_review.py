@@ -514,3 +514,141 @@ def test_filter_rejected_units(tmp_path, monkeypatch):
     keep, excluded = CS.filter_rejected_units(units, RS.chunk_rejects())
     assert [u[0] for u in keep] == ["甲块" * 30, "丙块" * 30]
     assert len(excluded) == 1 and excluded[0][0] == "乙块" * 30
+
+
+# ---------------------------------------------------------------- ocr_unverified
+def test_chunk_signal_ocr_unverified_flagged_blocks_enter_queue():
+    """铁律 §0.2：预处理打标的未核验块必须进审核队列（闭环缺口修复）。"""
+    marked = ("<!-- page 1 kind=scan unverified -->\n"
+              + "第一条　学生考试成绩按百分制评定。" * 40)
+    kinds = _kind_set(marked)
+    assert "ocr_unverified" in kinds
+
+    # 人工核验后（verified= 指纹匹配）→ 不再进队列
+    import sys as _sys
+    from documents.catalog import document_chunks as DC
+    from documents.review import chunk_signals as CS
+    text = "第一条　学生考试成绩按百分制评定。" * 40
+    fp = DC._page_fingerprint(text)
+    verified = f"<!-- page 1 kind=scan verified={fp} -->\n" + text
+    units = CS._split_units(verified)
+    assert all("ocr_unverified" != it["kind"] for it in CS.scan_document_text(verified))
+
+
+def test_filter_rejected_reports_unmatched(tmp_path, monkeypatch):
+    """chunk-rulings 里的 sha 在语料中找不到时必须可见（重传后指纹漂移）。"""
+    from documents.review import rulings_store as RS
+    ruling = {"document_id": 1, "title": "t", "source_sha256": "a" * 64,
+              "chunk_sha256": "e" * 64, "chunk_index": 0, "action": "reject",
+              "reason": "x", "reviewed_by": "human:admin:1", "decision_date": "2026-11-11"}
+    p = tmp_path / "chunk.json"
+    p.write_text(_json.dumps({"version": "chunk-rulings/1", "decisions": [ruling]}),
+                 encoding="utf-8")
+    monkeypatch.setattr(RS, "CHUNK_RULINGS_PATH", p)
+    units = [("只有这一块" * 40, ())]
+    keep, excluded, unmatched = CS.filter_rejected_units(
+        units, RS.chunk_rejects(), with_unmatched=True)
+    assert len(keep) == 1 and not excluded
+    assert unmatched == ["e" * 64]
+
+
+# ---------------------------------------------------------------- 闭环 e2e
+def test_full_loop_entry_preprocess_review_build_filter(
+        review_db, review_client, tmp_path, monkeypatch):
+    """闭环全流程：数据入口 → 预处理 → 审核入口 → 裁决 → 建库过滤。
+
+    ① 入口   POST /admin/documents/parse（真实 md 上传解析）
+             POST /admin/documents（入库；向量化打桩——它不属于审核闭环前半段）
+    ② 预处理 build_chunks 产块 + review_flags 打标（OCR 未核验页）
+    ③ 审核入口 GET /admin/review/queue 扫出信号（含 ocr_unverified）
+    ④ 裁决   POST /admin/review/decide reject → chunk-rulings 落盘
+    ⑤ 建库   filter_rejected_units 剔除该块 + unmatched 可见
+    """
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from database import db as dbmod
+    from database.db import Document
+    from security import auth
+    from routers import admin as admin_router
+    from routers import admin_review
+
+    r_path, f_path, c_path = _tmp_rulings(tmp_path, monkeypatch)
+
+    app = FastAPI()
+    app.include_router(admin_router.router, prefix="/api/admin")
+    app.include_router(admin_review.router, prefix="/api/admin/review")
+    app.dependency_overrides[auth.require_admin] = lambda: dbmod.User(id=1)
+
+    def _get_db():
+        try:
+            yield review_db
+        finally:
+            review_db.rollback()
+    app.dependency_overrides[admin_router.get_db] = _get_db
+    app.dependency_overrides[admin_review.get_db] = _get_db
+
+    client = TestClient(app)
+
+    # —— 数据入口：构造含「OCR 扫描页标记 + 句中截断」的规章 md
+    good = "".join(
+        f"第{n}条　学校按照有关规定对学生的课程成绩进行评定、记载与公布，"
+        f"学生对自己的成绩有异议的，可以在成绩公布后规定期限内申请核查。\n"
+        for n in ("一", "二", "三", "四", "五"))
+    body = ("# 考试管理规定\n\n" + good
+            + "\n<!-- page 2 kind=scan unverified -->\n\n"
+            + "第六条　缓考手续应当在考试前办理完毕，因急病等特殊原因未能及时办理的，"
+              "应当在开学后两周内补办，重修手续按学校有关规")
+    files = {"file": ("考试管理规定.md", body.encode("utf-8"), "text/markdown")}
+
+    parsed = client.post("/api/admin/documents/parse", files=files)
+    assert parsed.status_code == 200, parsed.text
+    markdown = parsed.json()["markdown"]
+    # 预处理①：parse 层不吞页标记（核验状态必须保留到切块）
+    assert "kind=scan unverified" in markdown
+
+    # 入库 = create 的同一质量门（quality_reasons + build_chunks）+ 落库。
+    # create 的向量化租约段（prepare_add_document → SessionLocal/写生产库）不属于
+    # 审核闭环前半段，此处按其语义在内存库等价落库。
+    from documents.ingest import mdify
+    from documents.catalog.document_chunks import build_chunks
+    reasons = mdify.quality_reasons(markdown)
+    assert not reasons, reasons
+    units = build_chunks(markdown, "规章制度")
+    assert units, "质量门通过但切块为空"
+
+    doc = Document(title="考试管理规定", source_type="md",
+                   category="规章制度", content=markdown, status="ready")
+    review_db.add(doc)
+    review_db.commit()
+    review_db.refresh(doc)
+    assert doc.content == markdown
+
+    # —— 人工审核入口：队列扫出信号
+    queue = client.get("/api/admin/review/queue",
+                       params={"scope": "corpus", "document_id": doc.id})
+    assert queue.status_code == 200, queue.text
+    items = queue.json()["items"]
+    kinds = {it["kind"] for it in items}
+    # 预处理②+③：OCR 未核验块进队列（铁律 §0.2）+ 句中截断命中
+    assert "ocr_unverified" in kinds
+    assert "mid_sentence_cut" in kinds
+
+    # —— 裁决：剔除 OCR 未核验块
+    target = next(it for it in items if it["kind"] == "ocr_unverified")
+    decided = client.post("/api/admin/review/decide", json={
+        "scope": "corpus", "action": "reject", "items": [target], "reason": "扫描页待核验"})
+    assert decided.status_code == 200, decided.text
+
+    # ⑤ JSON 落盘
+    rulings = _json.loads(c_path.read_text(encoding="utf-8"))
+    assert rulings["decisions"][-1]["chunk_sha256"] == target["chunk_sha256"]
+
+    # ⑤ 建库过滤：同一 sha 的单元被剔除；裁决无漂移（unmatched 为空）
+    from documents.review import chunk_signals as CS
+    units = CS.document_units(doc.content)
+    keep, excluded, unmatched = CS.filter_rejected_units(
+        units, RS.chunk_rejects(), text_of=lambda u: u[0], with_unmatched=True)
+    # 文档切 2 块：剔除裁决的未核验块，保留核验状态干净的第一块；无指纹漂移
+    assert len(excluded) == 1 and len(keep) == 1 and not unmatched
+    assert excluded[0][0] == target["chunk_text"]
+    assert target["chunk_text"] not in keep[0][0]

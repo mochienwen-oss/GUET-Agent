@@ -51,9 +51,15 @@ def _scan_corpus_document(db: Session, document: Document) -> list[dict]:
     if hit and time.monotonic() - hit[0] < _CORPUS_TTL:
         return hit[1]
     items = CS.scan_document_text(document.content or "")
+    # 块全文 + heading 上移进队列项（铁律 §0.3：审核卡必须显示原文）
+    units = CS.document_units(document.content or "")
     for it in items:
         it["document_id"] = document.id
         it["title"] = document.title
+        unit = units[it["chunk_index"]] if it["chunk_index"] < len(units) else ("", ())
+        it["chunk_text"] = unit[0]
+        if unit[1]:
+            it["anchor"] = {"heading": " / ".join(unit[1])}
     _corpus_cache[key] = (time.monotonic(), items)
     return items
 
@@ -154,7 +160,7 @@ def corpus_report(document_id: int, user: object = Depends(require_admin),
     signals: dict[str, int] = {}
     for it in items:
         signals[it["kind"]] = signals.get(it["kind"], 0) + 1
-    lengths = sorted(len(text) for text, _ in CS.document_units(document.content or ""))
+    lengths = sorted(len(unit[0]) for unit in CS.document_units(document.content or ""))
     rejects = [row for row in RS.chunk_rejects().values()
                if row.get("document_id") == document_id]
     stats = ({"min": lengths[0], "median": lengths[len(lengths) // 2],

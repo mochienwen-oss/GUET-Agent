@@ -15,7 +15,7 @@ SEVERITY_HIGH = "high"
 SEVERITY_MID = "mid"
 
 signal_names = ("fragment_block", "mid_sentence_cut", "table_orphan", "article_gap",
-                "page_residue", "near_duplicate", "char_anomaly")
+                "page_residue", "near_duplicate", "char_anomaly", "ocr_unverified")
 
 #: 「为什么待审」人话模板（spec §2b）：固定文案 + 信号参数插值
 _REASON_TEMPLATES = {
@@ -28,6 +28,8 @@ _REASON_TEMPLATES = {
     "near_duplicate": "相邻两块内容重叠率 {ratio}%（阈值 60%）——overlap 异常，"
                       "同一句会被检索两次。",
     "char_anomaly": "块内发现 {count} 处乱码/控制字符（U+FFFD 等）——OCR 或转码损坏。",
+    "ocr_unverified": "{flag}——预处理已显式打标（spec 铁律 §0.2：不确定即人工审核），"
+                      "请对照 PDF 原页核验后再放行。",
 }
 
 #: 「第X条」中文数字（覆盖常见区间，超出百位按原文展示不转整数）
@@ -64,11 +66,16 @@ def _cn2int(text: str) -> int | None:
 
 
 @lru_cache(maxsize=8)
-def _split_units(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """生产切块函数的纯文本视图（缓存：同一文档多次扫描不重切）。"""
+def _split_units(text: str) -> tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]:
+    """生产切块函数的三元组视图 (text, heading_path, review_flags)。
+
+    ★ review_flags 必须随块进入审核（铁律 §0.2）：扫描页 OCR 正文/占位块
+      由预处理显式打标，这里丢掉它们 = 闭环断裂。
+    """
     from agent.tools.search_regulations.scripts.index_ops.indexing import _build_index_units
     units = _build_index_units(text, "")
-    return tuple((u["text"], tuple(u.get("heading_path") or ())) for u in units)
+    return tuple((u["text"], tuple(u.get("heading_path") or ()),
+                  tuple(u.get("review_flags") or ())) for u in units)
 
 
 def _signal(kind: str, index: int, text: str, **params) -> dict:
@@ -97,7 +104,7 @@ def mid_sentence_cut(index, text):
 
 def table_orphan(units):
     found = []
-    for index, (text, _) in enumerate(units):
+    for index, (text, *_rest) in enumerate(units):
         lines = text.splitlines()
         for i, line in enumerate(lines):
             if _TABLE_ROW_RE.match(line) and not _TABLE_SEP_RE.match(line):
@@ -125,7 +132,7 @@ def page_residue(index, text):
 
 
 def near_duplicate(units):
-    for index, (text, _) in enumerate(units[1:], start=1):
+    for index, (text, *_rest) in enumerate(units[1:], start=1):
         prev = units[index - 1][0]
         shared = len(set(prev) & set(text))
         denom = max(min(len(set(prev)), len(set(text))), 1)
@@ -143,18 +150,33 @@ def char_anomaly(index, text):
     return None
 
 
+def ocr_unverified(index, text, flags):
+    """预处理已打标的未核验块（扫描页 OCR 正文 / 失败页占位）→ 必须人工审核。"""
+    if not flags:
+        return None
+    flag = flags[0]
+    return {
+        "scope": "corpus", "kind": "ocr_unverified", "severity": SEVERITY_HIGH,
+        "chunk_index": index, "chunk_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "char_count": len(text),
+        "human_reason": _REASON_TEMPLATES["ocr_unverified"].format(flag=flag),
+        "review_flags": list(flags),
+    }
+
+
 def scan_document_text(text: str) -> list[dict]:
     """一篇文档的全部切块待审项（每块可命中多条信号）。"""
     if not text or not text.strip():
         return []
     units = _split_units(text)
     items: list[dict] = []
-    for index, (unit_text, _) in enumerate(units):
+    for index, (unit_text, _heading, flags) in enumerate(units):
         for sig in (fragment_block(index, unit_text),
                     mid_sentence_cut(index, unit_text),
                     article_gap(index, unit_text),
                     page_residue(index, unit_text),
-                    char_anomaly(index, unit_text)):
+                    char_anomaly(index, unit_text),
+                    ocr_unverified(index, unit_text, flags)):
             if sig:
                 items.append(sig)
     items.extend(table_orphan(units))
@@ -172,14 +194,26 @@ def document_units(text: str) -> list[tuple[str, tuple[str, ...]]]:
     return [list(u) for u in _split_units(text)]
 
 
-def filter_rejected_units(items, rejects: dict[str, dict], text_of=lambda u: u[0]):
+def filter_rejected_units(items, rejects: dict[str, dict], text_of=lambda u: u[0],
+                          *, with_unmatched: bool = False):
     """按 chunk-rulings 过滤：keep 入库，excluded 是已剔除块。
 
     items 是任意序列，`text_of(item)` 提取块文本算指纹（chunk_sha256）。
     建库侧传入 `text_of=lambda k: k["unit"]["text"]` 复用同一份实现。
+    `with_unmatched=True` 时三元返回：rejects 里有、语料中却没有的 sha
+    （文档重传后指纹漂移）——过滤必须可见，静默失效等于没过滤。
     """
-    keep, excluded = [], []
+    keep, excluded, unmatched = [], [], []
     for item in items:
         sha = hashlib.sha256(text_of(item).encode("utf-8")).hexdigest()
-        (excluded if sha in rejects else keep).append(item)
+        if sha in rejects:
+            excluded.append(item)
+            rejects.pop(sha)
+    keep = list(items)
+    if excluded:
+        kept_ids = {id(x) for x in excluded}
+        keep = [it for it in items if id(it) not in kept_ids]
+    if with_unmatched:
+        unmatched = list(rejects)
+        return keep, excluded, unmatched
     return keep, excluded
