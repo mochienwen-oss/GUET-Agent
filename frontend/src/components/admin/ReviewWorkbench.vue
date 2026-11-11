@@ -60,7 +60,6 @@
       </div>
         </aside>
         <section class="queue">
-      <template v-else>
       <div v-if="scope === 'corpus'" class="staging-wrap">
         <div v-if="stagingDocs.length" class="staging-picker">
           <button v-for="d in stagingDocs" :key="d.key" class="chip"
@@ -125,7 +124,6 @@
         <span v-if="scope === 'plan'"><kbd>Enter</kbd> 提交纠正</span>
       </footer>
       </template>
-      </template>
 
         </section>
         <SourcePanel
@@ -167,7 +165,7 @@
         <div class="asset-picker">
           <button v-for="a in assets" :key="a.kind + a.id" class="chip"
                   :class="{ on: dataAsset?.kind === a.kind && dataAsset?.id === a.id }"
-                  @click="dataAsset = a">{ a.title }</button>
+                  @click="dataAsset = a">{{ a.title }}</button>
           <span v-if="!assets.length" class="muted">还没有已入库文档。</span>
         </div>
         <ProgramDataView :asset="dataAsset" />
