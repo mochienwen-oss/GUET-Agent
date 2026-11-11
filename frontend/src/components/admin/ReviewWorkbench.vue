@@ -1,7 +1,24 @@
 <template>
-  <div class="wb" :class="{ 'no-side': !showSidePanel }">
-    <!-- 左栏：两组列表 + 搜索 -->
-    <aside class="plans">
+  <div class="wb">
+    <nav class="steps">
+        <button v-for="st in STEPS" :key="st.key" class="step"
+                :class="{ on: tab === st.key, done: stepDone(st.key) }"
+                @click="tab = st.key">
+          <span class="step-no">{{ st.key === tab ? '' : st.no }}</span>{{ st.label }}
+          <span v-if="stepBadge(st.key)" class="step-badge num">{{ stepBadge(st.key) }}</span>
+        </button>
+    </nav>
+
+    <div class="page-body">
+      <!-- ① 上传解析（全宽） -->
+      <div v-if="tab === 'upload'" class="page-full">
+        <UploadFlow @ready="onStagingReady" @changed="loadOverview" />
+        <p class="tab-hint">解析完成的文件进入「数据审核」做块级裁决——核过的块才允许入库。</p>
+      </div>
+
+      <!-- ② 数据审核（三栏工作台：列表 | 卡片流 | 源文件对照） -->
+      <div v-else-if="tab === 'audit'" class="audit-grid">
+        <aside class="plans">
       <div class="seg">
         <button :class="{ on: scope === 'plan' }" @click="switchScope('plan')">
           培养方案 {{ filteredPlans.length }}
@@ -41,58 +58,8 @@
         徽章 = 待审条数 · 信号只是提示，裁决权在人<br />
         <template v-if="scope === 'corpus'">块身份 = document_id + content_sha256</template>
       </div>
-    </aside>
-
-    <!-- 中栏：步骤条 + 页签体 -->
-    <section class="queue">
-      <nav class="steps">
-        <button v-for="st in STEPS" :key="st.key" class="step"
-                :class="{ on: tab === st.key, done: stepDone(st.key) }"
-                @click="tab = st.key">
-          <span class="step-no">{{ st.key === tab ? '' : st.no }}</span>{{ st.label }}
-          <span v-if="stepBadge(st.key)" class="step-badge num">{{ stepBadge(st.key) }}</span>
-        </button>
-      </nav>
-
-      <!-- ① 上传解析 -->
-      <div v-if="tab === 'upload'" class="tab-body">
-        <UploadFlow @ready="onStagingReady" @changed="loadOverview" />
-        <p class="tab-hint">解析完成的文件进入「数据审核」做块级裁决——核过的块才允许入库。</p>
-      </div>
-
-      <!-- ③ 确认入库（corpus 预备区提交） -->
-      <div v-else-if="tab === 'ingest'" class="tab-body">
-        <p v-if="!stagingDocs.length" class="empty">预备区为空——先在「上传解析」添加文件并完成块级裁决。</p>
-        <div v-for="d in stagingDocs" :key="d.key" class="ing-card">
-          <div class="ing-head">
-            <b>{{ d.title }}</b>
-            <span class="chip" :class="d.ingested ? 'ok' : d.pending ? 'warn' : 'ready-ing'">
-              {{ d.ingested ? '已入库' : d.pending ? `待裁 ${d.pending}` : '可入库' }}
-            </span>
-          </div>
-          <p class="ing-nums num">已核 {{ d.verified }} 块 · 剔除 {{ d.rejected }} 块 · 待裁 {{ d.pending }} 块</p>
-          <p class="ing-hint" v-if="!d.ingested">
-            {{ d.pending ? '还有未裁决的块——全部裁决后才可入库。' : '将只把已确认的块写入检索索引，未通过审核的内容不会进入程序。' }}
-          </p>
-          <button
-            v-if="!d.ingested"
-            class="btn-ing" :disabled="d.pending > 0"
-            @click="confirmIngest(d)"
-          >确认入库（{{ d.verified }} 块）</button>
-        </div>
-      </div>
-
-      <!-- ④ 程序数据视图 -->
-      <div v-else-if="tab === 'data'" class="tab-body">
-        <ProgramDataView :asset="selectedAsset" />
-      </div>
-
-      <!-- ⑤ 处理进度 -->
-      <div v-else-if="tab === 'progress'" class="tab-body">
-        <ProgressView :assets="assets" :staging-docs="stagingDocs" />
-      </div>
-
-      <!-- ② 数据审核（plan 行级 / corpus 块级预备区） -->
+        </aside>
+        <section class="queue">
       <template v-else>
       <div v-if="scope === 'corpus'" class="staging-wrap">
         <div v-if="stagingDocs.length" class="staging-picker">
@@ -159,10 +126,9 @@
       </footer>
       </template>
       </template>
-    </section>
 
-    <!-- 右栏：源文件对照 / 质量报告（仅审核与数据页签） -->
-    <SourcePanel
+        </section>
+        <SourcePanel
       v-if="tab === 'audit' || tab === 'data'"
       :scope="scope"
       :source-title="sourceTitle"
@@ -171,7 +137,47 @@
       :plan-id="scope === 'plan' ? (activePlanId ?? undefined) : undefined"
       :anchor-code="String(currentItem?.extracted?.course_code ?? '')"
       :report="corpusReport"
-    />
+        />
+      </div>
+
+      <!-- ③ 确认入库（全宽） -->
+      <div v-else-if="tab === 'ingest'" class="page-full">
+        <p v-if="!stagingDocs.length" class="empty">预备区为空——先在「上传解析」添加文件并完成块级裁决。</p>
+        <div v-for="d in stagingDocs" :key="d.key" class="ing-card">
+          <div class="ing-head">
+            <b>{{ d.title }}</b>
+            <span class="chip" :class="d.ingested ? 'ok' : d.pending ? 'warn' : 'ready-ing'">
+              {{ d.ingested ? '已入库' : d.pending ? `待裁 ${d.pending}` : '可入库' }}
+            </span>
+          </div>
+          <p class="ing-nums num">已核 {{ d.verified }} 块 · 剔除 {{ d.rejected }} 块 · 待裁 {{ d.pending }} 块</p>
+          <p class="ing-hint" v-if="!d.ingested">
+            {{ d.pending ? '还有未裁决的块——全部裁决后才可入库。' : '将只把已确认的块写入检索索引，未通过审核的内容不会进入程序。' }}
+          </p>
+          <button
+            v-if="!d.ingested"
+            class="btn-ing" :disabled="d.pending > 0"
+            @click="confirmIngest(d)"
+          >确认入库（{{ d.verified }} 块）</button>
+        </div>
+      </div>
+
+      <!-- ④ 程序数据视图（全宽 + 资产选择） -->
+      <div v-else-if="tab === 'data'" class="page-full">
+        <div class="asset-picker">
+          <button v-for="a in assets" :key="a.kind + a.id" class="chip"
+                  :class="{ on: dataAsset?.kind === a.kind && dataAsset?.id === a.id }"
+                  @click="dataAsset = a">{ a.title }</button>
+          <span v-if="!assets.length" class="muted">还没有已入库文档。</span>
+        </div>
+        <ProgramDataView :asset="dataAsset" />
+      </div>
+
+      <!-- ⑤ 处理进度（全宽） -->
+      <div v-else-if="tab === 'progress'" class="page-full">
+        <ProgressView :assets="assets" :staging-docs="stagingDocs" />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -219,16 +225,8 @@ const stagingDocs = ref<StagingDoc[]>([])
 const activeStagingKey = ref<number | null>(null)
 const activeStaging = computed(() =>
   stagingDocs.value.find((d) => d.key === activeStagingKey.value) ?? stagingDocs.value[0] ?? null)
-/** ④ 程序数据视图的选中资产（已入库的 corpus/plan） */
-const selectedAsset = computed<AssetRow | null>(() => {
-  if (scope.value === 'plan') {
-    const id = activePlanId.value
-    return assets.value.find((a) => a.kind === 'plan' && a.id === id) ?? null
-  }
-  const id = activeDocId.value
-  return assets.value.find((a) => a.kind === 'corpus' && a.id === id) ?? null
-})
-const showSidePanel = computed(() => tab.value === 'audit' || tab.value === 'data')
+/** ④ 程序数据视图的选中资产（本页签内独立选择） */
+const dataAsset = ref<AssetRow | null>(null)
 
 const auditPendingCount = computed(() =>
   stagingDocs.value.reduce((n, d) => n + d.pending, 0)
@@ -454,7 +452,14 @@ watch(idx, () => {
 </script>
 
 <style scoped>
-.wb { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(430px, 1fr) minmax(300px, 380px); }
+.wb { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.steps { flex-shrink: 0; display: flex; gap: 4px; padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.page-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.page-full { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 24px 24px; }
+.audit-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(430px, 1fr) minmax(300px, 380px); }
+.asset-picker { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.asset-picker .chip.on { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-ink); font-weight: 500; }
+.muted { font-size: 12px; color: var(--text-faint); }
 
 .plans { border-right: 1px solid var(--border); overflow-y: auto; padding: 14px 10px; }
 .seg { display: flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 2px; margin-bottom: 10px; }
@@ -498,12 +503,6 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 
 </style>
 
-.steps {
-  flex-shrink: 0;              /* 固定行：不浮动、不随内容滚动 */
-  display: flex; gap: 4px; padding: 0 20px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-}
 .step {
   position: relative;
   display: inline-flex; align-items: center; gap: 7px;
