@@ -148,3 +148,60 @@ def test_scan_plan_clean_plan_returns_empty(review_db):
                       term_number=1, term_type="regular"))
     db.flush()
     assert PS.scan_plan(db, plan.id) == []
+
+
+# ---------------------------------------------------------------- Task 3
+def _kind_set(text):
+    from documents.review import chunk_signals as CS
+    return {it["kind"] for it in CS.scan_document_text(text)}
+
+
+def test_chunk_signal_mid_sentence_cut():
+    text = "第一条　学生应当遵守考试纪律。" + "长句内容。" * 40 + "重修手续按学校有关规"
+    assert "mid_sentence_cut" in _kind_set(text)
+
+
+def test_chunk_signal_fragment_block():
+    # 全文只有一行且 < 80 字：真实切块下唯一单元即碎片
+    assert "fragment_block" in _kind_set("校长办公会审议通过。")
+
+
+def test_chunk_signal_table_orphan():
+    row = "| 课程代码 | 课程名称 | 学分 |\n|---|---|---|\n"
+    body = "前言。" * 120
+    # 孤表行：无表头分隔行的一行表格出现在块尾
+    text = row + body + "\n| 030246 | 软件安全 | 2 |"
+    assert "table_orphan" in _kind_set(text)
+
+
+def test_chunk_signal_article_gap():
+    text = "第五条　按时参加考试。" * 60 + "\n\n第七条　成绩按时公布。" * 40
+    assert "article_gap" in _kind_set(text)
+
+
+def test_chunk_signal_page_residue():
+    text = "第一条　所有学生必须遵守。" * 80 + "\n\n— 3 —\n\n" + "第二条　成绩公布。" * 60
+    assert "page_residue" in _kind_set(text)
+
+
+def test_chunk_signal_near_duplicate():
+    # build_chunks 结构优先、不硬切大段，near_duplicate 实际是哨兵信号：
+    # 在单元级测试（两块内容几乎相同 → 命中；两块正常内容 → 不误报）
+    from documents.review.chunk_signals import near_duplicate
+    para = "学校对学生的奖励与处分依照规定执行并公示。" * 20
+    assert near_duplicate([(para, ()), (para, ())]) is not None
+    clean = ["第一条　内容甲关于奖励的执行标准与公示程序。" * 30, "第二条　内容乙关于处分的申诉。" * 30]
+    assert near_duplicate([(clean[0], ()), (clean[1], ())]) is None
+
+
+def test_chunk_signal_char_anomaly():
+    text = "第一条　成绩以\ufffd公布为准。" * 90
+    assert "char_anomaly" in _kind_set(text)
+
+
+def test_chunk_signals_clean_text_no_false_positive():
+    text = "".join(
+        f"第{n}条　学校按照有关规定对学生的课程成绩进行评定、记载与公布，"
+        f"学生对自己的成绩有异议的，可以在成绩公布后规定期限内申请核查。\n"
+        for n in ("一", "二", "三", "四", "五"))
+    assert _kind_set(text) == set()
