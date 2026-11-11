@@ -124,15 +124,10 @@
   </div>
 </template>
 
-<script setup lang="ts">
-import { computed, ref } from 'vue'
-import api from '../../api'
-import Icon from '../common/Icon.vue'
-import { documentPayload, parseIssuesFromStats, reviewTargets, verifyReviewTarget } from '../../utils/ragReview'
+<script lang="ts">
+export type QStatus = 'parsing' | 'ready' | 'saving' | 'error'
 
-type QStatus = 'parsing' | 'ready' | 'saving' | 'error'
-
-interface QItem {
+export interface QItem {
   key: number
   file: File
   filename: string
@@ -146,8 +141,16 @@ interface QItem {
   asset_id: string | null
   parse_issues: { failed_pages: number[]; empty_pages: number[]; layout_degraded: boolean } | null
 }
+</script>
 
-const emit = defineEmits<{ (e: 'changed'): void }>()
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import api from '../../api'
+import Icon from '../common/Icon.vue'
+import { documentPayload, parseIssuesFromStats, reviewTargets, verifyReviewTarget } from '../../utils/ragReview'
+
+
+const emit = defineEmits<{ (e: 'changed'): void; (e: 'ready', item: QItem): void }>()
 
 const msg = ref('')
 const fileInput = ref<HTMLInputElement>()
@@ -176,7 +179,7 @@ function statusClass(s: QStatus) {
 }
 function statusText(it: QItem) {
   if (it.status === 'parsing') return '解析中…'
-  if (it.status === 'saving') return '入库中…'
+  if (it.status === 'saving') return '提交中…'
   if (it.status === 'error') return it.message || '失败'
   return '待入库'
 }
@@ -265,15 +268,9 @@ async function saveOne(idx: number): Promise<boolean> {
     it.message = '标题和内容不能为空'
     return false
   }
-  it.status = 'saving'
-  try {
-    await api.post('/admin/documents', documentPayload(it))
-    return true
-  } catch (e: any) {
-    it.status = 'error'
-    it.message = e.message || '入库失败'
-    return false
-  }
+  // 严格模式：解析结果交宿主进入「块级审核（预备区）」，人工核过的块才会入库
+  emit('ready', it)
+  return true
 }
 
 function markReviewed(idx: number) {
@@ -312,7 +309,7 @@ async function saveItem(idx: number) {
   if (!ok) return
   const title = queue.value[idx]?.title || ''
   removeItem(idx)
-  msg.value = `「${title}」已提交后台入库，稍后出现在本方案的待审队列`
+  msg.value = `「${title}」已提交块级审核——请在「数据审核」页签裁决后于「确认入库」页签入库`
   emit('changed')
 }
 
@@ -333,8 +330,8 @@ async function saveAll() {
     }
   }
   msg.value = failed.length
-    ? `已提交 ${ok} 篇后台入库；${failed.length} 篇提交失败：${failed.join('、')}`
-    : `已提交 ${ok} 篇后台入库，稍后出现在待审队列`
+    ? `已提交 ${ok} 篇进入块级审核；${failed.length} 篇提交失败：${failed.join('、')}`
+    : `已提交 ${ok} 篇进入块级审核，请在「数据审核」页签裁决`
   savingAll.value = false
   emit('changed')
 }

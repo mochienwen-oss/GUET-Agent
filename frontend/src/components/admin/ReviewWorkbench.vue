@@ -1,5 +1,5 @@
 <template>
-  <div class="wb">
+  <div class="wb" :class="{ 'no-side': !showSidePanel }">
     <!-- 左栏：两组列表 + 搜索 -->
     <aside class="plans">
       <div class="seg">
@@ -43,11 +43,65 @@
       </div>
     </aside>
 
-    <!-- 中栏：待审卡流 -->
+    <!-- 中栏：步骤条 + 页签体 -->
     <section class="queue">
-      <div class="upload-strip">
-        <UploadFlow @changed="onUploaded" />
+      <nav class="steps">
+        <button v-for="st in STEPS" :key="st.key" class="step"
+                :class="{ on: tab === st.key }" @click="tab = st.key">
+          <span class="step-no">{{ st.no }}</span>{{ st.label }}
+        </button>
+      </nav>
+
+      <!-- ① 上传解析 -->
+      <div v-if="tab === 'upload'" class="tab-body">
+        <UploadFlow @ready="onStagingReady" @changed="loadOverview" />
+        <p class="tab-hint">解析完成的文件进入「数据审核」做块级裁决——核过的块才允许入库。</p>
       </div>
+
+      <!-- ③ 确认入库（corpus 预备区提交） -->
+      <div v-else-if="tab === 'ingest'" class="tab-body">
+        <p v-if="!stagingDocs.length" class="empty">预备区为空——先在「上传解析」添加文件并完成块级裁决。</p>
+        <div v-for="d in stagingDocs" :key="d.key" class="ing-card">
+          <div class="ing-head">
+            <b>{{ d.title }}</b>
+            <span class="chip" :class="d.ingested ? 'ok' : d.pending ? 'warn' : 'ready-ing'">
+              {{ d.ingested ? '已入库' : d.pending ? `待裁 ${d.pending}` : '可入库' }}
+            </span>
+          </div>
+          <p class="ing-nums num">已核 {{ d.verified }} 块 · 剔除 {{ d.rejected }} 块 · 待裁 {{ d.pending }} 块</p>
+          <p class="ing-hint" v-if="!d.ingested">
+            {{ d.pending ? '还有未裁决的块——全部裁决后才可入库。' : '将只把已确认的块写入检索索引，未通过审核的内容不会进入程序。' }}
+          </p>
+          <button
+            v-if="!d.ingested"
+            class="btn-ing" :disabled="d.pending > 0"
+            @click="confirmIngest(d)"
+          >确认入库（{{ d.verified }} 块）</button>
+        </div>
+      </div>
+
+      <!-- ④ 程序数据视图 -->
+      <div v-else-if="tab === 'data'" class="tab-body">
+        <ProgramDataView :asset="selectedAsset" />
+      </div>
+
+      <!-- ⑤ 处理进度 -->
+      <div v-else-if="tab === 'progress'" class="tab-body">
+        <ProgressView :assets="assets" :staging-docs="stagingDocs" />
+      </div>
+
+      <!-- ② 数据审核（plan 行级 / corpus 块级预备区） -->
+      <template v-else>
+      <div v-if="scope === 'corpus'" class="staging-wrap">
+        <div v-if="stagingDocs.length" class="staging-picker">
+          <button v-for="d in stagingDocs" :key="d.key" class="chip"
+                  :class="{ on: activeStaging?.key === d.key }"
+                  @click="activeStagingKey = d.key">{{ d.title }}</button>
+        </div>
+        <p v-else class="empty">预备区为空——先在「上传解析」添加文件。</p>
+        <StagingReview v-if="activeStaging" :doc="activeStaging" @decided="loadOverview" />
+      </div>
+      <template v-else>
       <div class="qhead">
         <h2>待审 {{ items.length }} 项</h2>
         <div class="kind-filter">
@@ -101,10 +155,12 @@
         <span><kbd>3</kbd> 剔除</span>
         <span v-if="scope === 'plan'"><kbd>Enter</kbd> 提交纠正</span>
       </footer>
+      </template>
     </section>
 
-    <!-- 右栏：源文件对照 / 质量报告 -->
+    <!-- 右栏：源文件对照 / 质量报告（仅审核与数据页签） -->
     <SourcePanel
+      v-if="tab === 'audit' || tab === 'data'"
       :scope="scope"
       :source-title="sourceTitle"
       :md-content="sourceContent"
@@ -138,10 +194,72 @@ import {
   type ReviewScope,
 } from '../../api/review'
 import api from '../../api'
-import UploadFlow from './UploadFlow.vue'
+import UploadFlow, { type QItem as UploadQItem } from './UploadFlow.vue'
+import StagingReview, { type StagingDoc } from './StagingReview.vue'
+import ProgramDataView from './ProgramDataView.vue'
+import ProgressView from './ProgressView.vue'
 
 const props = defineProps<{ initialPlanId?: number | null }>()
 const scope = ref<ReviewScope>('plan')
+const tab = ref<'upload' | 'audit' | 'ingest' | 'data' | 'progress'>('upload')
+
+const STEPS = [
+  { key: 'upload', no: '①', label: '上传解析' },
+  { key: 'audit', no: '②', label: '数据审核' },
+  { key: 'ingest', no: '③', label: '确认入库' },
+  { key: 'data', no: '④', label: '程序数据视图' },
+  { key: 'progress', no: '⑤', label: '处理进度' },
+] as const
+
+/** corpus 预备区文档（解析完成、待块级裁决与确认入库） */
+const stagingDocs = ref<StagingDoc[]>([])
+const activeStagingKey = ref<number | null>(null)
+const activeStaging = computed(() =>
+  stagingDocs.value.find((d) => d.key === activeStagingKey.value) ?? stagingDocs.value[0] ?? null)
+/** ④ 程序数据视图的选中资产（已入库的 corpus/plan） */
+const selectedAsset = computed<AssetRow | null>(() => {
+  if (scope.value === 'plan') {
+    const id = activePlanId.value
+    return assets.value.find((a) => a.kind === 'plan' && a.id === id) ?? null
+  }
+  const id = activeDocId.value
+  return assets.value.find((a) => a.kind === 'corpus' && a.id === id) ?? null
+})
+const showSidePanel = computed(() => tab.value === 'audit' || tab.value === 'data')
+
+/** UploadFlow 人工核对完成 → 进预备区，切到②开始块级裁决 */
+function onStagingReady(item: UploadQItem) {
+  const doc: StagingDoc = {
+    key: Date.now(),
+    title: item.title,
+    markdown: item.markdown,
+    category: item.category,
+    source_type: item.source_type,
+    source_filename: item.filename,
+    asset_id: item.asset_id,
+    parse_issues: item.parse_issues,
+    blocks: [], pending: 0, verified: 0, rejected: 0,
+  }
+  stagingDocs.value.push(doc)
+  activeStagingKey.value = doc.key
+  scope.value = 'corpus'
+  tab.value = 'audit'
+}
+
+/** ③ 确认入库：只收 verify 块 */
+async function confirmIngest(d: StagingDoc) {
+  try {
+    await api.post('/admin/review/staging/ingest', {
+      title: d.title, markdown: d.markdown, category: d.category,
+      source_type: d.source_type, source_filename: d.source_filename,
+      asset_id: d.asset_id, parse_issues: d.parse_issues,
+    })
+    d.ingested = true
+    await loadOverview()
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '入库失败')
+  }
+}
 const assets = ref<AssetRow[]>([])
 const keyword = ref('')
 const activePlanId = ref<number | null>(null)
@@ -159,11 +277,6 @@ const corpusReport = ref<CorpusReport | null>(null)
 
 const tableCard = ref<InstanceType<typeof ReviewCardTable> | null>(null)
 
-/** 上传入库成功 → 刷新徽章/列表（新文档出现在左栏，待审信号自动入队） */
-function onUploaded() {
-  loadOverview()
-  if (scope.value === 'corpus') loadQueue()
-}
 
 
 const currentItem = computed<QueueItem | undefined>(() => filteredItems.value[idx.value])
@@ -335,7 +448,6 @@ watch(idx, () => {
 .legend { margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border-strong); font-size: 11px; color: var(--text-faint); line-height: 1.9; }
 
 .queue { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--border); }
-.upload-strip { border-bottom: 1px solid var(--border); background: var(--surface); padding: 10px 20px 0; }
 .chip-danger { color: var(--seal); border-color: var(--seal); background: var(--surface); }
 .chip-danger:hover:not(:disabled) { background: var(--seal-soft); }
 .qhead { display: flex; align-items: center; gap: 8px; padding: 14px 20px 10px; }
@@ -362,3 +474,26 @@ kbd { display: inline-block; min-width: 20px; text-align: center; padding: 0 5px
 .kbd-bar span { display: inline-flex; gap: 5px; align-items: center; }
 
 </style>
+
+.steps { display: flex; gap: 4px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
+.step { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; color: var(--text-muted); background: transparent; border: 1px solid transparent; }
+.step:hover { background: var(--surface-2); color: var(--text); }
+.step.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; border-color: var(--accent-border); }
+.step-no { font-size: 11px; font-variant-numeric: tabular-nums; opacity: 0.75; }
+.tab-body { padding: 12px 20px 20px; overflow-y: auto; }
+.tab-hint { font-size: 12px; color: var(--text-faint); margin-top: 10px; }
+.empty { font-size: 13px; color: var(--text-faint); padding: 24px; text-align: center; }
+.staging-wrap { display: flex; flex-direction: column; gap: 10px; }
+.staging-picker { display: flex; gap: 6px; flex-wrap: wrap; }
+.staging-picker .chip.on { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-ink); font-weight: 500; }
+.ing-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+.ing-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ing-head b { font-size: 14px; }
+.chip.ok { color: var(--text-faint); background: var(--surface-2); }
+.chip.warn { color: var(--data); background: var(--data-soft); border-color: var(--data-fill); }
+.chip.ready-ing { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-border); }
+.ing-nums { font-size: 12px; color: var(--text-muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.ing-hint { font-size: 12px; color: var(--text-faint); margin-top: 4px; }
+.btn-ing { margin-top: 10px; height: 34px; padding: 0 16px; border-radius: 8px; background: var(--brand-navy); color: #fff; font-size: 13px; font-family: var(--font); border: none; }
+.btn-ing:hover:not(:disabled) { background: var(--brand-navy-hover); }
+.btn-ing:disabled { opacity: 0.5; }
