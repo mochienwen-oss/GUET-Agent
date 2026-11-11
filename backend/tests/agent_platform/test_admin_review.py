@@ -224,7 +224,14 @@ def review_client(review_db):
     app = FastAPI()
     app.include_router(admin_review.router)  # 测试内无 prefix，直接打 /overview 等相对路径
     app.dependency_overrides[auth.require_admin] = lambda: dbmod.User(id=1)
-    app.dependency_overrides[admin_review.get_db] = lambda: review_db
+
+    def _get_db():
+        # 仿真实 get_db：请求结束回滚未提交事务（decide 抛 503 时 DB 状态干净）
+        try:
+            yield review_db
+        finally:
+            review_db.rollback()
+    app.dependency_overrides[admin_review.get_db] = _get_db
     with TestClient(app) as client:
         yield client
 
@@ -292,3 +299,136 @@ def test_corpus_report_aggregates_signals(review_db, review_client):
     assert body["chunk_count"] >= 1
     assert body["length_stats"]["max"] >= body["length_stats"]["min"]
 
+
+
+# ---------------------------------------------------------------- Task 5 decide
+import json as _json  # noqa: E402
+
+from documents.review import plan_signals as PS  # noqa: E402
+from documents.review import chunk_signals as CS  # noqa: E402
+
+
+def _tmp_rulings(tmp_path, monkeypatch):
+    """把三个裁决 JSON 重定向到临时目录，返回各路径。"""
+    r, f, c = tmp_path / "document_rulings.json", tmp_path / "plan_field_rulings.json", tmp_path / "document_chunk_rulings.json"
+    r.write_text(_json.dumps({"version": "document-rulings/1", "decisions": []}), encoding="utf-8")
+    f.write_text(_json.dumps({"version": "plan-field-rulings/1", "corrections": []}), encoding="utf-8")
+    c.write_text(_json.dumps({"version": "chunk-rulings/1", "decisions": []}), encoding="utf-8")
+    monkeypatch.setattr(RS, "RULINGS_PATH", r)
+    monkeypatch.setattr(RS, "FIELD_RULINGS_PATH", f)
+    monkeypatch.setattr(RS, "CHUNK_RULINGS_PATH", c)
+    return r, f, c
+
+
+def _plan_item(db, plan, *, kind="course_null_credit"):
+    return PS.scan_plan(db, plan.id)[0] if kind != "course_zero_credit" else \
+        [it for it in PS.scan_plan(db, plan.id) if it["kind"] == kind][0]
+
+
+def test_decide_verify_only_touches_db(review_db, review_client, tmp_path, monkeypatch):
+    r, f, c = _tmp_rulings(tmp_path, monkeypatch)
+    db = review_db
+    plan = _mk_plan(db)
+    _mk_course(db, plan, code="000009", name="已核课", credits=3)
+    db.commit()
+    item = _plan_item(db, plan, kind="term_missing")
+    resp = review_client.post("/decide", json={"scope": "plan", "action": "verify",
+                                               "items": [item], "reason": "对照原文一致"})
+    assert resp.status_code == 200
+    from database.curriculum_models import PlanCourse
+    row = db.get(PlanCourse, item["pk"])
+    assert row.review_status == "verified"
+    assert _json.loads(r.read_text(encoding="utf-8"))["decisions"] == []
+    assert _json.loads(f.read_text(encoding="utf-8"))["corrections"] == []
+
+
+def test_decide_correct_course_writes_field_ruling(review_db, review_client, tmp_path, monkeypatch):
+    r, f, c = _tmp_rulings(tmp_path, monkeypatch)
+    db = review_db
+    plan = _mk_plan(db)
+    _mk_course(db, plan, code="000001", name="空学分课", credits=None)
+    db.commit()
+    item = _plan_item(db, plan, kind="course_null_credit")
+    resp = review_client.post("/decide", json={
+        "scope": "plan", "action": "correct", "items": [item],
+        "field": "credits", "value": 2, "reason": "原文第二行为 2 学分"})
+    assert resp.status_code == 200
+    from database.curriculum_models import PlanCourse
+    row = db.get(PlanCourse, item["pk"])
+    assert float(row.credits) == 2 and row.review_status == "corrected"
+    corr = _json.loads(f.read_text(encoding="utf-8"))["corrections"][-1]
+    assert corr["field"] == "credits" and corr["value"] == 2
+    for key in ("file", "source_md_sha256", "course_code", "course_name",
+                "source_value", "reviewed_by", "decision_date", "reason"):
+        assert key in corr
+
+
+def test_decide_json_failure_leaves_db_untouched(review_db, review_client, tmp_path, monkeypatch):
+    r, f, c = _tmp_rulings(tmp_path, monkeypatch)
+    db = review_db
+    plan = _mk_plan(db)
+    _mk_course(db, plan, code="000001", name="空学分课", credits=None)
+    db.commit()
+    item = _plan_item(db, plan, kind="course_null_credit")
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr("routers.admin_review.RS.append_decision", boom)
+    resp = review_client.post("/decide", json={
+        "scope": "plan", "action": "correct", "items": [item],
+        "field": "credits", "value": 2, "reason": "x"})
+    assert resp.status_code >= 500 or resp.status_code == 503
+    from database.curriculum_models import PlanCourse
+    row = db.get(PlanCourse, item["pk"])
+    assert row.credits is None and row.review_status == "pending"  # ★ DB 未动
+
+
+def test_decide_rejects_sha_drift(review_db, review_client, tmp_path, monkeypatch):
+    _tmp_rulings(tmp_path, monkeypatch)
+    db = review_db
+    plan = _mk_plan(db, version_id="old" * 8)
+    _mk_course(db, plan, code="000001", name="空学分课", credits=None)
+    db.commit()
+    item = _plan_item(db, plan, kind="course_null_credit")
+    item["source_sha256"] = "new" * 8  # 队列项的指纹与库内版本不符
+    resp = review_client.post("/decide", json={"scope": "plan", "action": "verify",
+                                               "items": [item]})
+    assert resp.status_code == 409
+
+
+def test_decide_batch_requires_same_content_hash(review_db, review_client, tmp_path, monkeypatch):
+    _tmp_rulings(tmp_path, monkeypatch)
+    db = review_db
+    plan = _mk_plan(db)
+    _mk_course(db, plan, code="000001", name="空学分课A", credits=None)
+    _mk_course(db, plan, code="000002", name="空学分课B", credits=None)
+    db.commit()
+    items = PS.scan_plan(db, plan.id)
+    resp = review_client.post("/decide", json={
+        "scope": "plan", "action": "verify", "by_content_hash": True, "items": items})
+    assert resp.status_code == 422  # 两行 raw_cells 不同 → 拒绝整批
+
+    resp = review_client.post("/decide", json={
+        "scope": "plan", "action": "verify", "by_content_hash": True, "items": items[:1]})
+    assert resp.status_code == 200
+
+
+def test_decide_corpus_reject_writes_chunk_ruling(review_db, review_client, tmp_path, monkeypatch):
+    r, f, c = _tmp_rulings(tmp_path, monkeypatch)
+    from database.db import Document
+    db = review_db
+    text = "第一条　学生应当遵守考试纪律。" + "长句内容。" * 40 + "重修手续按学校有关规"
+    db.add(Document(id=9, title="考试管理规定", source_type="md",
+                    category="规章制度", content=text))
+    db.commit()
+    item = CS.scan_document_text(text)[0]
+    item.update(document_id=9, title="考试管理规定")
+    called = {}
+    monkeypatch.setattr("routers.admin_review._reindex_document_later",
+                        lambda did: called.setdefault("doc", did))
+    resp = review_client.post("/decide", json={
+        "scope": "corpus", "action": "reject", "items": [item], "reason": "页眉残留"})
+    assert resp.status_code == 200
+    row = _json.loads(c.read_text(encoding="utf-8"))["decisions"][-1]
+    assert row["chunk_sha256"] == item["chunk_sha256"] and row["action"] == "reject"
+    assert called.get("doc") == 9

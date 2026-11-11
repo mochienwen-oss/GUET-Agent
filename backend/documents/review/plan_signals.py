@@ -50,10 +50,10 @@ def _source_sha(db: Session, plan_id: int) -> str | None:
 
 
 def _item(kind: str, severity: str, plan_id: int, table: str, row_id, anchor: dict,
-          extracted: dict, cells, reason: str) -> dict:
+          extracted: dict, cells, reason: str, pk: int) -> dict:
     return {
         "scope": "plan", "kind": kind, "severity": severity, "plan_id": plan_id,
-        "table": table, "row_id": row_id, "anchor": anchor,
+        "table": table, "row_id": row_id, "anchor": anchor, "pk": pk,
         "extracted": extracted, "content_hash": _hash_cells(cells),
         "human_reason": reason,
     }
@@ -70,7 +70,7 @@ def scan_plan(db: Session, plan_id: int) -> list[dict]:
             CourseTerm.plan_course_id.in_([c.id for c in courses] or [0]))).all())
 
     for c in courses:
-        base = {"table": "plan_courses", "row_id": c.row_id or c.id,
+        base = {"table": "plan_courses", "row_id": c.row_id or c.id, "pk": c.id,
                 "anchor": {"page": c.source_page, "table_id": c.table_id,
                            "row_id": c.row_id}}
         cells = c.raw_cells or [c.course_code, c.course_name]
@@ -80,19 +80,19 @@ def scan_plan(db: Session, plan_id: int) -> list[dict]:
                 base["anchor"], {"course_code": c.course_code, "credits": None}, cells,
                 _REASON_TEMPLATES["course_null_credit"].format(
                     name=c.course_name, code=c.course_code,
-                    state=getattr(c, "credits_state", "blank"))))
+                    state=getattr(c, "credits_state", "blank")), pk=c.id))
         elif c.credits == 0:
             items.append(_item(
                 "course_zero_credit", SEVERITY_HIGH, plan_id, base["table"], base["row_id"],
                 base["anchor"], {"course_code": c.course_code, "credits": 0}, cells,
                 _REASON_TEMPLATES["course_zero_credit"].format(
-                    name=c.course_name, code=c.course_code)))
+                    name=c.course_name, code=c.course_code), pk=c.id))
         if c.credits is not None and c.id not in with_term:
             items.append(_item(
                 "term_missing", SEVERITY_MID, plan_id, base["table"], base["row_id"],
                 base["anchor"], {"course_code": c.course_code, "credits": float(c.credits)},
                 cells, _REASON_TEMPLATES["term_missing"].format(
-                    name=c.course_name, code=c.course_code, credits=c.credits)))
+                    name=c.course_name, code=c.course_code, credits=c.credits), pk=c.id))
 
     for m in db.scalars(select(CurriculumModule).where(
             CurriculumModule.plan_id == plan_id,
@@ -101,7 +101,7 @@ def scan_plan(db: Session, plan_id: int) -> list[dict]:
             "module_placeholder", SEVERITY_HIGH, plan_id, "curriculum_modules", m.id,
             {"page": m.source_page, "table_id": m.table_id},
             {"name": m.name, "path": m.path}, [m.name, m.path],
-            _REASON_TEMPLATES["module_placeholder"].format(name=m.name)))
+            _REASON_TEMPLATES["module_placeholder"].format(name=m.name), pk=m.id))
 
     for r in db.scalars(select(CurriculumRule).where(
             CurriculumRule.plan_id == plan_id,
@@ -109,7 +109,8 @@ def scan_plan(db: Session, plan_id: int) -> list[dict]:
         items.append(_item(
             "rule_pending", SEVERITY_MID, plan_id, "curriculum_rules", r.id,
             {}, {"rule_type": r.rule_type, "title": r.title}, [r.rule_id, r.raw_text],
-            _REASON_TEMPLATES["rule_pending"].format(title=r.title or r.rule_type)))
+            _REASON_TEMPLATES["rule_pending"].format(title=r.title or r.rule_type),
+            pk=r.id))
 
     for s in db.scalars(select(CurriculumStatistic).where(
             CurriculumStatistic.plan_id == plan_id,
@@ -121,7 +122,7 @@ def scan_plan(db: Session, plan_id: int) -> list[dict]:
             {"category_path": s.category_path, "credits": s.reported_credits},
             [s.category_path, str(s.reported_credits)],
             _REASON_TEMPLATES["stat_pending"].format(
-                path=path or "(未命名)", credits=s.reported_credits)))
+                path=path or "(未命名)", credits=s.reported_credits), pk=s.id))
 
     severity_rank = {SEVERITY_HIGH: 0, SEVERITY_MID: 1}
     items.sort(key=lambda it: (severity_rank[it["severity"]], it["table"], it["row_id"]))

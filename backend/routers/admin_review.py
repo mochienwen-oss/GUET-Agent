@@ -10,13 +10,16 @@
 #   correct 的新值必须来自请求体，程序不预填不猜测。
 import logging
 import time
+from datetime import date as _date
+from functools import lru_cache
+import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import Integer, func, select, cast as sa_cast
 from sqlalchemy.orm import Session
 
-from database.db import Document, get_db
+from database.db import Document, User, get_db
 from database.curriculum_models import (CourseTerm, CurriculumModule,
                                         CurriculumRule, CurriculumPlan,
                                         CurriculumStatistic, PlanCourse)
@@ -155,3 +158,219 @@ def corpus_report(document_id: int, user: object = Depends(require_admin),
               "max": lengths[-1]} if lengths else {})
     return {"chunk_count": len(lengths), "signals": signals,
             "length_stats": stats, "rejected": rejects}
+
+
+# ---------------------------------------------------------------- decide
+#: plan/correct 允许写入的列白名单（表名 → {字段: 转换器}）——铁律 §0.4，
+#: 不在白名单里的字段一律拒绝，杜绝请求体越权写列。
+_CORRECTABLE = {
+    "plan_courses": {
+        "credits": float, "total_hours": float, "theory_hours": float,
+        "experiment_hours": float, "practice_hours": float,
+        "course_name": str, "semester_raw": str,
+    },
+    "curriculum_statistics": {"reported_credits": float, "reported_hours": float},
+}
+
+_PLAN_TABLE_MODELS = {
+    "plan_courses": PlanCourse, "curriculum_modules": CurriculumModule,
+    "curriculum_rules": CurriculumRule, "curriculum_statistics": CurriculumStatistic,
+}
+
+
+class DecideItem(BaseModel):
+    scope: str = "plan"
+    kind: str
+    severity: str = "mid"
+    plan_id: int | None = None
+    document_id: int | None = None
+    table: str | None = None
+    #: 行主键（decide 定位 DB 行用）；row_id 是锚点字符串（r17），不是主键
+    pk: int | None = None
+    row_id: int | str | None = None
+    anchor: dict = {}
+    extracted: dict = {}
+    content_hash: str | None = None
+    source_sha256: str | None = None
+    chunk_index: int | None = None
+    chunk_sha256: str | None = None
+    human_reason: str = ""
+    title: str | None = None
+
+
+class DecideBody(BaseModel):
+    scope: str
+    action: str  # verify / correct / reject
+    items: list[DecideItem]
+    field: str | None = None
+    value: float | str | None = None
+    reason: str | None = None
+    by_content_hash: bool = False
+
+
+def _reindex_document_later(document_id: int) -> None:
+    """corpus/reject 后增量重建该文档索引（剔除块经 build 侧过滤生效）。"""
+    try:
+        from agent.tools.search_regulations import tool as vector
+        vector.reindex_document(document_id)
+    except Exception as exc:  # 日志告警但不回滚裁决——下次重建同样会过滤
+        logger.error("review: 文档 %s 重索引失败（剔除已在 JSON 生效）：%s", document_id, exc)
+
+
+def _check_batch(items: list[DecideItem]) -> None:
+    hashes = {it.content_hash for it in items}
+    if len(hashes) != 1:
+        raise HTTPException(422, "批量裁决要求全部条目内容逐字一致（content_hash 不同，已拒绝整批）")
+
+
+def _append(path, decision, *, list_key, version, require_fields):
+    """JSON 落盘失败 → 503（DB 尚未动，保证「先 JSON 后 DB」顺序不破）。"""
+    try:
+        return RS.append_decision(path, decision, list_key=list_key,
+                                  version=version, require_fields=require_fields)
+    except OSError as exc:
+        raise HTTPException(503, f"裁决文件写入失败，未生效，请稍后重试：{exc}") from exc
+
+
+def _plan_sha_ok(db: Session, plan_id: int, item: DecideItem) -> bool:
+    plan = db.get(CurriculumPlan, plan_id)
+    return plan is not None and plan.version_id == item.source_sha256
+
+
+def _row_int(item: DecideItem) -> int:
+    if item.pk is None:
+        raise HTTPException(422, "队列项缺少行主键（pk），请刷新队列")
+    return int(item.pk)
+
+
+def _verify_row(db: Session, item: DecideItem, who: str) -> None:
+    model = _PLAN_TABLE_MODELS[item.table]
+    row = db.get(model, _row_int(item))
+    if row is None:
+        raise HTTPException(404, f"行不存在：{item.table}#{item.row_id}")
+    row.review_status = "verified"
+    if hasattr(row, "review_reason"):
+        row.review_reason = f"verified by {who} @ {_date.today().isoformat()}"
+
+
+def _reject_row(db: Session, item: DecideItem, who: str, reason: str) -> None:
+    model = _PLAN_TABLE_MODELS[item.table]
+    row = db.get(model, _row_int(item))
+    if row is None:
+        raise HTTPException(404, f"行不存在：{item.table}#{item.row_id}")
+    row.review_status = "rejected"
+    if hasattr(row, "review_reason"):
+        row.review_reason = f"rejected by {who} @ {_date.today().isoformat()}：{reason or ''}"
+
+
+def _correct_row(db: Session, item: DecideItem, field: str, value, who: str,
+                 reason: str) -> tuple[str, dict]:
+    table = item.table or "plan_courses"
+    converters = _CORRECTABLE.get(table)
+    if not converters or field not in converters:
+        raise HTTPException(422, f"字段不可纠正：{table}.{field}")
+    model = _PLAN_TABLE_MODELS[table]
+    row = db.get(model, _row_int(item))
+    if row is None:
+        raise HTTPException(404, f"行不存在：{table}#{item.row_id}")
+    old_value = getattr(row, field, None)
+    setattr(row, field, converters[field](value))
+    row.review_status = "corrected"
+    if hasattr(row, "review_reason"):
+        row.review_reason = f"corrected by {who} @ {_date.today().isoformat()}：{reason or ''}"
+
+    source_value = item.extracted.get(field)
+    document = db.get(Document, db.get(CurriculumPlan, item.plan_id).document_id)
+    if table == "plan_courses":
+        decision = {
+            "file": (document.title if document else "") + ".md",
+            "source_md_sha256": item.source_sha256 or "",
+            "course_code": item.extracted.get("course_code", ""),
+            "course_name": item.extracted.get("course_name", ""),
+            "field": field, "source_value": str(source_value),
+            "value": converters[field](value),
+            "reviewed_by": who, "decision_date": _date.today().isoformat(),
+            "reason": reason or "",
+        }
+        _append(RS.FIELD_RULINGS_PATH, decision, list_key="corrections",
+                version=_field_rulings_version(), require_fields=tuple(decision))
+        decision["target"] = "plan_field_rulings"
+    else:
+        decision = {
+            "document_title": document.title if document else "",
+            "field": field, "value": converters[field](value),
+            "level": "undergraduate",
+            "source_md_sha256": item.source_sha256 or "",
+            "reviewed_by": who, "decision_date": _date.today().isoformat(),
+            "note": f"审核台纠正（{table}#{item.pk}）：{reason or ''}",
+        }
+        _append(RS.RULINGS_PATH, decision, list_key="decisions",
+                version="document-rulings/1", require_fields=tuple(k for k in decision))
+        decision["target"] = "document_rulings"
+    return table, decision
+
+
+@lru_cache(maxsize=1)
+def _field_rulings_version() -> str:
+    """plan_field_rulings.json 的 version 字面值（读一次，契约固定）。"""
+    data = json.loads(RS.FIELD_RULINGS_PATH.read_text(encoding="utf-8"))
+    return data["version"]
+
+
+@router.post("/decide")
+def decide(body: DecideBody, background: BackgroundTasks,
+           user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """裁决入口：**先落 JSON（事实源）→ 成功后才动 DB**（spec §4，失败则 DB 不动）。"""
+    if body.action not in ("verify", "correct", "reject"):
+        raise HTTPException(422, "action 必须是 verify/correct/reject")
+    if not body.items:
+        raise HTTPException(422, "items 不能为空")
+    if body.action == "correct" and (body.field is None or body.value is None):
+        raise HTTPException(422, "correct 必须人工提供 field 与 value（程序不预填）")
+    if body.by_content_hash:
+        _check_batch(body.items)
+
+    who = f"human:admin:{user.id}"
+    plan_items = [it for it in body.items if it.scope == "plan"]
+    corpus_items = [it for it in body.items if it.scope == "corpus"]
+    if len(plan_items) + len(corpus_items) != len(body.items):
+        raise HTTPException(422, "scope 只能是 plan 或 corpus")
+    if plan_items and corpus_items:
+        raise HTTPException(422, "一次裁决不能混用两种 scope")
+
+    applied: list[dict] = []
+
+    if body.action == "correct":
+        if plan_items:
+            table, decision = _correct_row(db, plan_items[0], body.field, body.value,
+                                           who, body.reason or "")
+            applied.append(decision)
+    elif plan_items:
+        for it in plan_items:
+            if not _plan_sha_ok(db, it.plan_id, it):
+                raise HTTPException(409, "源文档已变更（sha256 漂移），请刷新队列后重试")
+        for it in plan_items:
+            if body.action == "verify":
+                _verify_row(db, it, who)
+            else:
+                _reject_row(db, it, who, body.reason or "")
+    if corpus_items:
+        for it in corpus_items:
+            if body.action == "reject":
+                decision = {
+                    "document_id": it.document_id, "title": it.title or "",
+                    "source_sha256": it.source_sha256 or "",
+                    "chunk_sha256": it.chunk_sha256 or "",
+                    "chunk_index": it.chunk_index or 0,
+                    "action": "reject", "reason": body.reason or "",
+                    "reviewed_by": who, "decision_date": _date.today().isoformat(),
+                }
+                _append(RS.CHUNK_RULINGS_PATH, decision, list_key="decisions",
+                        version=RS.CHUNK_VERSION, require_fields=RS.CHUNK_FIELDS)
+                applied.append(decision)
+                background.add_task(_reindex_document_later, it.document_id)
+            # corpus/verify 无 DB 行、无新事实：JSON 也不写（spec §4）
+
+    db.commit()
+    return {"ok": True, "applied": len(applied)}
+
