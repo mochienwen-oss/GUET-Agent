@@ -156,6 +156,7 @@
         <span v-if="scope === 'plan'"><kbd>Enter</kbd> 提交纠正</span>
       </footer>
       </template>
+      </template>
     </section>
 
     <!-- 右栏：源文件对照 / 质量报告（仅审核与数据页签） -->
