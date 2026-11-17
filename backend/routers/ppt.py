@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, Body, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from security.auth import require_auth
+from security.uploads import validate_office_archive
 from database.db import User, Conversation, get_db
 from core.errors import ApiError
 from agent.tools.create_ppt import tool as ppt_tool
@@ -160,36 +161,6 @@ def _status(state):
             '本轮制作未完成，已保存的资料与页面仍保留；可以继续制作或补充要求。'}
             for issue in state.get('errors') or []]
     return body
-
-
-@router.post("/ppt/task/{task_id}/resume")
-async def resume(task_id: str, user: User = Depends(require_auth)):
-    try:
-        state = ppt_tool.owned_state(task_id, user.id)
-    except ppt_tool.TaskCorrupt:
-        return JSONResponse(status_code=409,
-                            content={"error": "state_corrupt", "recoverable": True})
-    if state.get("stage") == "await_clarify":
-        raise ApiError(409, "请在聊天框选择继续制作 PPT 并回答澄清问题")
-    if not state.get("next_node"):
-        raise ApiError(409, "任务已结束，不能续跑")
-    # 阶段边界续跑；返回新的事件流，前端可沿用聊天 SSE 消费方式。
-    from fastapi.responses import StreamingResponse
-    import json
-
-    async def events():
-        try:
-            async for kind, data in ppt_tool.run_stream(
-                    [], "", task_id=task_id, conversation_id=state.get("conversation_id"),
-                    owner_id=user.id, resume_stage=state["next_node"]):
-                payload = data if kind == "ppt" else {"content": data} if kind == "delta" else None
-                if payload is not None:
-                    yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
-        except ppt_tool.StateCorrupt:
-            yield 'data: {"ppt_error":{"stage":"resume","error":"state_corrupt","recoverable":true}}\n\n'
-        yield "data: [DONE]\n\n"
-
-    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 @router.get("/ppt/download/{token}")
@@ -364,6 +335,9 @@ async def upload_materials(task_id: str, request: Request, files: list[UploadFil
     contents, size = [], 0
     for upload in files:
         data = await upload.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ApiError(413, '单个文件超过允许大小')
+        validate_office_archive(upload.filename or '', data)
         size += len(data)
         if size > 40 * 1024 * 1024:
             raise ApiError(400, "一次上传总大小超过40MiB")

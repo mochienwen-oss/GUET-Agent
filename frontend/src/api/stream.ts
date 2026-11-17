@@ -1,12 +1,10 @@
 import type { ChatStreamEvent } from '../types/chat'
+import { getCsrfToken } from './csrf'
 
 export interface ChatStreamRequest {
   conversationId: number
   message: string
-  token: string
   signal: AbortSignal
-  pptTaskId?: string
-  resumeUrl?: string
   /** 本轮附带、已由后端校验归属的会话文件 id。 */
   attachments?: string[]
 }
@@ -16,15 +14,14 @@ export async function streamChat(
   request: ChatStreamRequest,
   onEvent: (event: ChatStreamEvent) => Promise<void>
 ) {
-  const { conversationId, message, token, signal, pptTaskId, resumeUrl, attachments } = request
-  const resp = await fetch(resumeUrl || '/api/chat', {
+  const { conversationId, message, signal, attachments } = request
+  const resp = await fetch('/api/chat', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+      'X-CSRF-Token': getCsrfToken(),
     },
-    body: resumeUrl ? undefined : JSON.stringify({ message, conversation_id: conversationId,
-      ...(pptTaskId ? { ppt_task_id: pptTaskId } : {}),
+    body: JSON.stringify({ message, conversation_id: conversationId,
       ...(attachments && attachments.length ? { attachments } : {}) }),
     signal,
   })

@@ -355,15 +355,6 @@ def validate_calls(calls, envelope, prior_context=None) -> tuple:
                  for call in calls)
 
 
-def canonical_call_key(tool, canonical_args):
-    """基于 `canonical_args` 的稳定鉴权键（本 Task **不**接入 budget / duplicate）。
-
-    ★ 与 Registry / budgets 的 `call_key` 用**同一个** `args_hash` —— 两处各写一套
-      必然漂移，漂移的后果是「重复同参调用率 0%」在没有重复时也报绿。
-    """
-    return (tool, _args_hash(canonical_args or {}))
-
-
 _ARGS_HASH = None
 
 
@@ -392,8 +383,3 @@ def to_dict(validation) -> dict:
                       "narrowed_from": list(b.narrowed_from)}
                      for b in validation.bindings],
     }
-
-
-def dump_validation(validation) -> str:
-    return json.dumps(to_dict(validation), ensure_ascii=False, sort_keys=True,
-                      separators=(",", ":"))

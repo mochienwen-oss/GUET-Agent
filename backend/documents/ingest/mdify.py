@@ -198,7 +198,7 @@ def _convert(filename: str, content: bytes, ocr_images: bool = False) -> tuple[s
         if stats.get("unprocessed_scan_pages"):
             pages = "、".join(map(str, stats["unprocessed_scan_pages"]))
             raise ValueError(f"第 {pages} 页为未完成OCR的扫描内容；请先审校OCR结果后上传Markdown，本次未入库")
-        md = _plain_to_md(raw)
+        md = _strip_repeated_page_lines(_plain_to_md(raw))
         # ★ headings 必须在**收口之后**重算：_plain_to_md 会把「第X条」补成 ###，
         #   在 pdfextract 那一层数出来的层级是不全的（实测公文 472 个 h3 全在这一步产生）。
         stats["headings"] = _heading_counts(md)
@@ -255,27 +255,6 @@ def to_markdown_report(filename: str, content: bytes,
     return _convert(filename, content, ocr_images=ocr_images)
 
 
-def iter_with_heading_path(md: str):
-    """逐行产出 (line, heading_path)，heading_path 是这一行所处的标题栈。
-
-    标题栈规则：遇到层级 n 的标题，先弹出栈里层级 >= n 的，再压入 n。
-    于是「第二条」的 heading_path 是 ["第二章 组织管理", "第二条 …"]。
-
-    为什么必须在解析层确立：下游拿到的只是一串 markdown，章/条的归属只能靠
-    重扫标题栈还原；而溯源引用（答案末尾标注「《X》第二章 第二条」）和
-    结构感知切片都要用这个归属。让每个消费方各自正则猜一遍，迟早猜岔。
-    """
-    stack: list[tuple[int, str]] = []
-    for ln in (md or "").split("\n"):
-        m = re.match(r"^(#{1,6})\s+(.*)$", ln)
-        if m:
-            lvl, text = len(m.group(1)), m.group(2).strip()
-            while stack and stack[-1][0] >= lvl:
-                stack.pop()
-            stack.append((lvl, text))
-        yield ln, [t for _, t in stack]
-
-
 def _extract_pdf_pypdf(content: bytes) -> str:
     """pypdf 纯文本抽取 —— 只作兜底。
 
@@ -318,8 +297,8 @@ def _plain_to_md(text: str) -> str:
             # ★ pdfextract 只能按**字号**判「是不是标题」，判不出「是章还是条」：
             #   一份公文里字号偏大的条会被它写成 `## 第四条…`（实测桂电教〔2026〕13号）。
             #   而下面几条规则都锚在 `^第`，匹配不到带 `## ` 前缀的行——纠正不了。
-            #   条必须落在 ###：否则它在 vector._build_index_units 里会被当成**父块**
-            #   （父块按 h1/h2 切、小块按 h3+ 切），「一条 = 一个小块」的检索粒度就没了。
+            #   条必须落在 ###：否则结构切块（document_chunks.build_chunks）不会
+            #   按条切分，「一条 = 一个块」的检索粒度就没了。
             if cur == 2 and _ARTICLE_RE.match(body):
                 out.append(f"### {body}")
                 continue
@@ -430,6 +409,48 @@ def _merge_orphan_heading(lines: list[str]) -> list[str]:
         merged.append(cur)
         i += 1
     return merged
+
+
+_PAGE_SPLIT_RE = re.compile(r"(?=<!-- page \d+ kind=[^>]*-->)")
+
+
+def _strip_repeated_page_lines(md: str) -> str:
+    """清除「网页打印 PDF」的跨页重复页眉/页脚。
+
+    pdfextract 按坐标剔边缘页眉页脚，但网页打印件的页眉/页脚常混在正文行内、
+    不在页面边缘，坐标法漏掉。这里用「跨页重复」判据兜底：同一短行出现在
+    ≥60% 的页上 = 页眉/页脚（正文不会每页重复同一短句）。
+
+    保护：标题(#) / markdown 表格(|) / HTML(<) / 页标记 / 长行(>40字) 一律不删，
+    避免误伤表格结构与正文（静默丢内容比留噪音危险）。
+    """
+    parts = _PAGE_SPLIT_RE.split(md)
+    pages = [p for p in parts if p.lstrip().startswith("<!-- page")]
+    if len(pages) < 3:
+        return md
+    from collections import Counter
+    cnt: Counter = Counter()
+    for p in pages:
+        seen = set()
+        for ln in p.split("\n"):
+            s = ln.strip()
+            if (not s or s.startswith("<!-- page") or s.startswith("#")
+                    or s.startswith("|") or s.startswith("<") or len(s) > 40):
+                continue
+            if s not in seen:
+                seen.add(s)
+                cnt[s] += 1
+    threshold = max(2, int(len(pages) * 0.6))
+    drop = {s for s, c in cnt.items() if c >= threshold}
+    if not drop:
+        return md
+    out = []
+    for p in parts:
+        if not p.lstrip().startswith("<!-- page"):
+            out.append(p)
+            continue
+        out.append("\n".join(ln for ln in p.split("\n") if ln.strip() not in drop))
+    return "".join(out)
 
 
 def _docx_tc_key(tc) -> str:

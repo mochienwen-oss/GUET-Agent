@@ -88,39 +88,87 @@
           <Icon name="chevronDown" :size="15" class="id-caret" />
         </button>
 
-        <div v-if="menuOpen" ref="menuEl" class="id-menu" role="menu">
-          <button class="menu-row" type="button" role="menuitem" @click="closeMenu(); emit('open-profile')">
-            <Icon name="user" :size="16" />
-            <span class="row-label">个人资料</span>
-            <Icon name="chevronRight" :size="14" class="row-end" />
-          </button>
+        <div v-if="menuOpen" ref="menuEl" class="id-menu" role="menu" aria-label="账号菜单">
+          <div class="menu-id">
+            <div class="menu-id-main">
+              <img v-if="auth.user?.avatar" :src="auth.user.avatar" alt="" class="menu-avatar" />
+              <span v-else class="menu-avatar menu-avatar--text">{{ initial }}</span>
+              <span class="menu-id-text">
+                <span class="menu-id-name">{{ auth.user?.name || '未登录' }}</span>
+                <span class="menu-id-sub">{{ maskedUsername }} · {{ roleLabel }}</span>
+              </span>
+            </div>
+            <div class="menu-school" :class="{ off: schoolState && !schoolState.has_session }">
+              <i class="menu-dot" :class="{ off: schoolState && !schoolState.has_session }" />
+              <span class="menu-school-text">{{ schoolLabel }}</span>
+              <button class="menu-inline" type="button" @click="onSchoolInline">
+                {{ schoolState && !schoolState.has_session ? '去登录' : '管理' }}
+              </button>
+            </div>
+          </div>
+
+          <div class="menu-body">
+            <button class="menu-row" type="button" role="menuitem" @click="openSection('sec-identity')">
+              <Icon name="user" :size="16" />
+              <span class="row-label">个人中心</span>
+              <Icon name="chevronRight" :size="14" class="row-end" />
+            </button>
+            <button class="menu-row" type="button" role="menuitem" @click="openSection('sec-memory')">
+              <Icon name="bot" :size="16" />
+              <span class="row-label">长期记忆</span>
+              <span class="row-note">它记住的事</span>
+            </button>
+            <button class="menu-row" type="button" role="menuitem" @click="openSection('sec-school')">
+              <Icon name="check" :size="16" />
+              <span class="row-label">学校账号与安全</span>
+              <span class="row-note" :class="{ warn: schoolState && !schoolState.has_session }">
+                {{ schoolState === null ? '—' : schoolState.has_session ? '有效' : '未登录' }}
+              </span>
+            </button>
+          </div>
 
           <div class="menu-rule" role="separator"></div>
-          <p class="menu-label">外观</p>
-          <button
-            v-for="opt in themeOptions"
-            :key="opt.value"
-            class="menu-row"
-            type="button"
-            role="menuitemradio"
-            :aria-checked="theme.pref === opt.value"
-            @click="theme.set(opt.value)"
-          >
-            <Icon :name="opt.icon" :size="16" />
-            <span class="row-label">{{ opt.label }}</span>
-            <Icon v-if="theme.pref === opt.value" name="check" :size="14" class="row-end row-check" />
-          </button>
+          <div class="menu-theme">
+            <span class="menu-theme-label">外观</span>
+            <div class="theme-chips" role="radiogroup" aria-label="主题">
+              <button
+                v-for="opt in themeOptions"
+                :key="opt.value"
+                class="theme-chip"
+                :class="{ on: theme.pref === opt.value }"
+                type="button"
+                role="radio"
+                :aria-checked="theme.pref === opt.value"
+                :title="opt.label"
+                :aria-label="opt.label"
+                @click="theme.set(opt.value)"
+              >
+                <Icon :name="opt.icon" :size="15" />
+              </button>
+            </div>
+          </div>
 
           <div class="menu-rule" role="separator"></div>
-          <button v-if="auth.isAdmin" class="menu-row" type="button" role="menuitem" @click="go('/admin')">
-            <Icon name="settings" :size="16" />
-            <span class="row-label">管理后台</span>
-            <Icon name="chevronRight" :size="14" class="row-end" />
-          </button>
-          <button class="menu-row logout-row" type="button" role="menuitem" @click="onLogout">
-            <Icon name="logout" :size="16" />
-            <span class="row-label">退出登录</span>
-          </button>
+          <div class="menu-body">
+            <button class="menu-row" type="button" role="menuitem" @click="openSection('sec-about')">
+              <Icon name="external" :size="16" />
+              <span class="row-label">帮助与关于</span>
+              <Icon name="chevronRight" :size="14" class="row-end" />
+            </button>
+            <button v-if="auth.isAdmin" class="menu-row" type="button" role="menuitem" @click="go('/admin')">
+              <Icon name="settings" :size="16" />
+              <span class="row-label">管理后台</span>
+              <Icon name="chevronRight" :size="14" class="row-end" />
+            </button>
+          </div>
+
+          <div class="menu-rule" role="separator"></div>
+          <div class="menu-body">
+            <button class="menu-row logout-row" type="button" role="menuitem" @click="onLogout">
+              <Icon name="logout" :size="16" />
+              <span class="row-label">退出登录</span>
+            </button>
+          </div>
         </div>
       </div>
       <p class="foot-version">桂电 · SAI v1.4</p>
@@ -169,13 +217,14 @@ import Icon from '../common/Icon.vue'
 import { usePresentationStore } from '../../store/presentation'
 import PresentationActions from '../presentation/PresentationActions.vue'
 import { useThemeStore, type ThemePref } from '../../store/theme'
+import { campusSessionState } from '../../api/campus'
 
 const router = useRouter()
 const auth = useAuthStore()
 const chat = useChatStore()
 const ppt = usePresentationStore(), route = useRoute()
 defineProps<{ profileOpen?: boolean }>()
-const emit = defineEmits<{ (e: 'navigate'): void; (e: 'close'): void; (e: 'open-profile'): void }>()
+const emit = defineEmits<{ (e: 'navigate'): void; (e: 'close'): void; (e: 'open-profile', section?: string): void; (e: 'school-login'): void }>()
 const isPpt = computed(() => route.path.startsWith('/presentations'))
 const historyClosed = ref(false), showAll = ref(false)
 
@@ -184,17 +233,87 @@ const theme = useThemeStore()
 const menuOpen = ref(false)
 const menuEl = ref<HTMLElement>()
 const initial = computed(() => (auth.user?.name || '用').slice(0, 1))
+const roleLabel = computed(() => (auth.user?.role === 'admin' ? '管理员' : '校园用户'))
+const maskedUsername = computed(() => {
+  const value = auth.user?.username || ''
+  return value.length > 4 ? value.slice(0, 2) + '****' + value.slice(-2) : value || '—'
+})
+const schoolState = ref<{ has_session: boolean; expires_in?: number | null } | null>(null)
+// 服务端给出剩余秒数后，本地记一个到期时刻；菜单打开期间每 30 秒刷新显示
+const schoolExpiresAt = ref<number | null>(null)
+const nowTick = ref(Date.now())
+let tickTimer: ReturnType<typeof setInterval> | undefined
+
+function startTicker() {
+  if (tickTimer) return
+  tickTimer = setInterval(() => { nowTick.value = Date.now() }, 30000)
+}
+function stopTicker() {
+  if (tickTimer) { clearInterval(tickTimer); tickTimer = undefined }
+}
+
+function remainingLabel(): string {
+  if (schoolExpiresAt.value === null) return ''
+  const ms = schoolExpiresAt.value - nowTick.value
+  if (ms <= 0) return '即将过期'
+  const minutes = Math.floor(ms / 60000)
+  if (minutes < 1) return '剩不足 1 分钟'
+  if (minutes < 60) return `剩 ${minutes} 分钟`
+  const h = Math.floor(minutes / 60), m = minutes % 60
+  return m ? `剩 ${h} 小时 ${m} 分` : `剩 ${h} 小时`
+}
+
+const schoolLabel = computed(() => {
+  if (schoolState.value === null) return '正在检查学校登录'
+  if (!schoolState.value.has_session) return '未登录学校账号'
+  const rest = remainingLabel()
+  return rest ? `学校会话有效 · ${rest}` : '学校会话有效'
+})
 const themeOptions: { value: ThemePref; label: string; icon: string }[] = [
   { value: 'light', label: '浅色', icon: 'sun' },
   { value: 'dark', label: '深色', icon: 'moon' },
   { value: 'system', label: '跟随系统', icon: 'monitor' },
 ]
 
+async function loadSchoolState() {
+  try {
+    const state = await campusSessionState()
+    schoolState.value = state
+    schoolExpiresAt.value = state.has_session && state.expires_in
+      ? Date.now() + state.expires_in * 1000
+      : null
+  } catch {
+    // 状态未知时不猜「有效」；菜单显示"—"，由学校账号页提供重新认证。
+    schoolState.value = null
+    schoolExpiresAt.value = null
+  }
+}
+
 function toggleMenu() {
   menuOpen.value = !menuOpen.value
+  if (menuOpen.value) {
+    void loadSchoolState()
+    startTicker()
+  } else {
+    stopTicker()
+  }
 }
 function closeMenu() {
   menuOpen.value = false
+  stopTicker()
+}
+function openSection(section?: string) {
+  closeMenu()
+  emit('open-profile', section)
+}
+// 会话失效时「去登录」直接弹居中登录卡；有效时「管理」进个人中心的学校账号节
+function onSchoolInline() {
+  if (schoolState.value && !schoolState.value.has_session) {
+    closeMenu()
+    emit('school-login')
+  } else {
+    openSection('sec-school')
+  }
 }
 function go(path: string) {
   closeMenu()
@@ -220,6 +339,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointer, true)
   document.removeEventListener('keydown', onKeydown)
+  stopTicker()
 })
 
 interface ConvGroup {
@@ -582,19 +702,129 @@ async function onLogout() {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
-  padding: 6px;
+  padding: 0;
+  overflow: hidden;
   box-shadow: var(--shadow-lg);
   z-index: 60;
+}
+.menu-id {
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.menu-id-main {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+.menu-avatar {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 9px;
+  object-fit: cover;
+  background: var(--surface-3);
+}
+.menu-avatar--text {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--accent-ink);
+}
+.menu-id-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.menu-id-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+}
+.menu-id-sub {
+  font-size: 11px;
+  color: var(--text-faint);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.menu-school {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.menu-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.menu-dot.off {
+  background: var(--warn);
+}
+.menu-school.off .menu-school-text {
+  color: var(--warn);
+}
+.menu-inline {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--accent);
+}
+.menu-inline:hover {
+  text-decoration: underline;
+}
+.menu-body {
+  padding: 4px 6px;
+}
+.menu-theme {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+.menu-theme-label {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.theme-chips {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+.theme-chip {
+  width: 28px;
+  height: 23px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  color: var(--text-muted);
+}
+.theme-chip:hover {
+  background: var(--surface-2);
+}
+.theme-chip.on {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-ink);
 }
 .menu-row {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 13px;
+  gap: 9px;
+  min-height: 34px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
   color: var(--text);
   text-align: left;
   text-decoration: none;
@@ -617,6 +847,14 @@ async function onLogout() {
 }
 .row-end {
   color: var(--text-faint);
+}
+.row-note {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+.row-note.warn {
+  color: var(--warn);
 }
 .row-check {
   color: var(--accent);

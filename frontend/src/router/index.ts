@@ -16,8 +16,9 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
+  await auth.restore()
   if (!auth.isLoggedIn && to.path !== '/login') return '/login'
   if (to.meta.admin && !auth.isAdmin) return '/'
   return true

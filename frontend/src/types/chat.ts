@@ -136,6 +136,5 @@ export interface ChatStreamEvent {
     renderer?: string
     task_id: string; stage: string; progress?: PptTask['progress']; question?: string
   }
-  ppt_draft?: { task_id: string }
   ppt_error?: NonNullable<PptTask['error']> & { task_id?: string }
 }

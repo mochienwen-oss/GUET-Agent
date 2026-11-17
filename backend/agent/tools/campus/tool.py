@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""创建或继续空教室任务；模型负责提取语义，桌面端负责执行学校查询。"""
-from datetime import date
+"""本人课表与空教室查询；后端执行学校接口，真实结果交回模型。"""
+from datetime import date, timedelta
 
 from agent.runtime.context import RuntimeContext
 from documents import campus_tasks
+from core.errors import ApiError
 
 DESCRIPTION = ('用户要求查询空教室时调用。根据用户的话提取日期、星期、节次及可选条件；'
-               '模型不负责猜学校的楼栋或教室 ID。当前工具不会直接返回实时结果。')
+               '后端复用当前登录用户的学校会话，返回真实空教室列表、容量及楼栋供回答。'
+               '楼栋和教室按名称解析，不猜 ID；无结果、需登录和接口错误会分别返回。')
 
 _OLD_PERIODS = {'morning': ['1', '2', '3', '4'], 'noon': ['5'],
                 'afternoon': ['6', '7', '8', '9'], 'evening': ['10', '11', '12']}
@@ -70,8 +72,7 @@ def start_campus_service(runtime_context: RuntimeContext, service: str,
     record = campus_tasks.create(user_id=runtime_context.user_id,
         conversation_id=runtime_context.conversation_id, service=service,
         conditions=list(conditions or []), query=query)
-    return {'status': 'success', 'data': {'task_id': record['task_id'], 'query': query},
-            'campus_action': {'task_id': record['task_id'], 'service': service, 'query': query}}
+    return _query_classrooms(record, runtime_context)
 
 
 def continue_campus_service(runtime_context: RuntimeContext, instruction: str,
@@ -86,5 +87,101 @@ def continue_campus_service(runtime_context: RuntimeContext, instruction: str,
     record = campus_tasks.add_instruction(record['task_id'], user_id=runtime_context.user_id,
                                           instruction=instruction)
     record = campus_tasks.set_query(record['task_id'], user_id=runtime_context.user_id, query=updated)
-    return {'status': 'success', 'data': {'query': updated},
-            'campus_action': {'task_id': record['task_id'], 'service': record['service'], 'query': updated}}
+    return _query_classrooms(record, runtime_context)
+
+
+def _query_failure(error):
+    needs_user = error.status_code in (400, 401, 403, 428)
+    return {'status': 'needs_user' if needs_user else 'error',
+            'error': {'code': 'school_login_required' if error.status_code in (401, 403, 428)
+                      else 'invalid_query' if error.status_code == 400 else 'school_query_failed',
+                      'detail': error.message}}
+
+
+def _query_classrooms(record, runtime_context):
+    from routers.campus_query import FreeClassroomRequest, query_free_classrooms
+    query = record['query']
+    body = FreeClassroomRequest(date=query['start_date'], end_date=query.get('end_date'),
+        weekdays=query.get('weekdays') or [], units=query.get('units'),
+        building=query.get('building'), buildingId=query.get('building_id'),
+        room=query.get('room'), room_type=query.get('room_type'), seats=query.get('seats'),
+        campusId=query['campus_id'])
+    try:
+        result = query_free_classrooms(body, runtime_context.session_token)
+    except ApiError as error:
+        failure = _query_failure(error)
+        campus_tasks.update_status(record['task_id'], user_id=runtime_context.user_id,
+                                   status='needs_user' if failure['status'] == 'needs_user' else 'failed',
+                                   detail=error.message)
+        return failure
+    saved = campus_tasks.save_result(record['task_id'], user_id=runtime_context.user_id,
+        date=result['date'], units=result['units'], summary=result['summary'], query=query)
+    return {'status': 'success', 'data': {'task_id': record['task_id'], 'query': query,
+            **result, 'queried_at': saved['result']['saved_at']}}
+
+
+def _filter_course_dates(table, start, end):
+    """按真实学期起始周、星期与 weekIndexes 筛选，不靠课程文字猜周次。"""
+    semester = table.get('semester') or {}
+    try:
+        first = date.fromisoformat(str(semester['startDate'])[:10])
+        last = date.fromisoformat(str(semester['endDate'])[:10])
+    except (KeyError, ValueError, TypeError):
+        return list(table.get('activities') or []), '课表缺少有效的学期起止日期，未按日期筛选，请依据原始周次核对。'
+    week_start = first
+    selected, unknown = [], False
+    for activity in table.get('activities') or []:
+        weeks = activity.get('weekIndexes') or []
+        dates = []
+        current = max(start, first)
+        while current <= min(end, last):
+            week = (current - week_start).days // 7 + 1
+            if current.isoweekday() == activity.get('weekday') and (not weeks or week in weeks):
+                dates.append(current.isoformat())
+            current += timedelta(days=1)
+        if dates:
+            if weeks:
+                selected.append(dict(activity, dates=dates))
+            else:
+                selected.append(dict(activity, date_filter_unknown=True))
+                unknown = True
+    return selected, '部分课程缺少可核实的周次编号，已保留原始活动；不能据此断言该日期无课。' if unknown else ''
+
+
+def get_course_table(runtime_context: RuntimeContext, refresh=False, semester_id=None,
+                     start_date=None, end_date=None):
+    from routers.campus_schedule import load_course_table, synchronize_course_table
+    start = date.fromisoformat(str(start_date)) if start_date else None
+    end = date.fromisoformat(str(end_date)) if end_date else start
+    if end and (not start or end < start):
+        raise ValueError('日期范围无效，请提供起始日期，且结束日期不得早于起始日期')
+    table = load_course_table(runtime_context.user_id)
+    # 日期位于其他学期时，使用学校已返回的学期列表，不按学期编号推算。
+    if table and start and semester_id is None:
+        for item in table.get('semesters') or []:
+            if str(item.get('startDate') or '')[:10] <= start.isoformat() <= str(item.get('endDate') or '')[:10]:
+                semester_id = item['id']
+                break
+    selected_id = (table.get('semester') or {}).get('id') if table else None
+    should_sync = refresh or table is None or (semester_id is not None and str(selected_id) != str(semester_id))
+    if should_sync:
+        try:
+            table = synchronize_course_table(runtime_context.user_id, runtime_context.session_token,
+                                             semester_id if semester_id is not None else selected_id)
+        except ApiError as error:
+            return _query_failure(error)
+    data = {key: table.get(key) for key in ('semester', 'semesters', 'activities', 'layout',
+                                           'unplaced', 'courseRemarks', 'synced_at', 'warnings')}
+    data['source'] = 'school_sync' if should_sync else 'saved_course_table'
+    if start:
+        data['activities'], warning = _filter_course_dates(table, start, end)
+        data['date_range'] = {'start_date': start.isoformat(), 'end_date': end.isoformat()}
+        if warning:
+            data['warning'] = warning
+        # 不把跨学期范围的局部数据描述成全范围结果。
+        semester = table.get('semester') or {}
+        semester_end = str(semester.get('endDate') or '')[:10]
+        semester_start = str(semester.get('startDate') or '')[:10]
+        if semester_start and semester_end and (start.isoformat() < semester_start or end.isoformat() > semester_end):
+            data['scope_note'] = '仅包含所返回学期的数据，查询范围超出该学期的部分未查询。'
+    return {'status': 'success', 'data': data}

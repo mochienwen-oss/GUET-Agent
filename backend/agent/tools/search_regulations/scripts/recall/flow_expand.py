@@ -1,6 +1,6 @@
 # flow_expand.py —— 「流程 / 程序条款」判据的**单一来源**（阶段 2a 与阶段 1 抽条件共用）
-# （2026-10-13 阶段2 自 `backend/flows.py` 原样迁入，只搬位置、不动判据；下面的
-#  `rag.` / `vector.` 是迁入前的旧模块名，函数仍在 retrieval.py / indexing.py 里）
+# （2026-10-13 阶段2 自旧 backend/flows.py 迁入，只搬位置、不动判据；下文
+#  `rag.` / `vector.` 为迁入前旧模块名，现分别对应 retrieval.py / indexing.py）
 #
 # 为什么单独成模块：两处要用同一套判据 ——
 #   ① `rag._expand_flow_sections`（阶段 2a）：命中了流程章节的一块，就把整节补齐，
@@ -222,30 +222,7 @@ def has_clause_list(c: dict) -> bool:
     return len(ords) >= 3 and sum(1 for ln in ords if _RE_ACTOR.search(ln)) >= 2
 
 
-def flow_reason(c: dict) -> str:
-    """命中的是哪条判据（供扫描/调试输出，不参与逻辑）。
-
-    ⚠️ 必须与 `_is_flow_chunk` **同一套分流**，否则报告会显示「宽松判据」的命中，
-    看起来像误判（实测：显示 `(一)应征入伍…按有关程序认定…`，实际命中它的
-    是同块里的 `第二节 转专业工作程序`）。
-    """
-    path = c.get("heading_path") or []
-    text = c.get("text") or c.get("snippet") or ""
-    for el in path:
-        if _looks_like_flow_label(el):
-            return "path:" + el.strip()[:40]
-    for ln in text.split("\n"):
-        if ln.lstrip().startswith("#"):
-            if _looks_like_flow_label(ln):
-                return "head:" + ln.strip().lstrip("#").strip()[:40]
-        elif _looks_like_inline_label(ln):
-            return "inline:" + ln.strip()[:40]
-    if has_clause_list(c):
-        return "clause"
-    return ""
-
-
-# ── 章节完整召回（阶段 2a 用；接线在 rag.py）────────────────────────────────
+# ── 章节完整召回（阶段 2a 用；接线在 retrieval.py）────────────────────────────
 # 开关：优先读 `config.settings.flow_expand`（**单一来源**，A/B 时可复现），
 # 读不到再退环境变量 `FLOW_EXPAND=0`，都读不到按默认**开**（铁律 12：失败开放）。
 #

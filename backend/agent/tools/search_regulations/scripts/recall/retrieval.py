@@ -35,37 +35,6 @@ from agent.tools.search_regulations.scripts.evidence_ops.evidence_units import r
 #   「为这个句子生成表示以用于检索相关文章：」。把某个模型的 convention 写死在这里，
 #   换模型时就会静默地用错误的 convention 去检索。
 
-# cRAG 三级评估的默认阈值（运行时可被后台 system_settings 覆盖）
-DEFAULT_CRAG_HIGH = 0.6
-DEFAULT_CRAG_LOW = 0.3
-
-# reranker（cross-encoder 精排）三档默认阈值（sigmoid 后的 0~1 分数）
-# ★ 用 bge-reranker-v2-m3 实测标定（scripts/evaluation/calibrate_gate.py，318 可答 + 24 越界）：
-#     可答题 best 分 min 0.555 / p5 0.622 / p25 0.711 / 中位 0.724
-#     越界题 best 分 min 0.500 / 中位 0.522 / max 0.719
-#   low = 0.555 取**可答题的最低分** → 误判空 0/318，同时把「话题完全不相干」的越界题判空。
-#   ⚠️ 这两个数**只对 v2-m3 成立**。旧 reranker-base 的分布完全不同（且它装不下 800 字块），
-#      换模型必须重跑 calibrate_gate.py。旧默认 0.3 在 v2-m3 下**永远不会触发**
-#      （比所有分数都低）—— 那等于没有门控。
-DEFAULT_RERANK_HIGH = 0.72
-# ★ 2026-10-02 重标：0.555 → **0.54**。
-#   0.555 是只在 **318 道正式措辞**上标的，而实测**口语化提问**会把分数整体压低
-#   （「本科课堂包括哪两类？」0.703 → 「咱们本科的课堂，一共分成哪两类呀？」0.533）。
-#   132 题普查（108 口语可答 + 24 越界）的完整权衡曲线：
-#       t=0.5314  误伤可答 0/108   漏放越界 9/24
-#       t=0.5400  误伤可答 1/108   漏放越界 6/24
-#       t=0.5500  误伤可答 2/108   漏放越界 4/24
-#       t=0.5550  误伤可答 3/108   漏放越界 4/24   ← 原值
-#   取 0.54 = **明显降低误判空**（3→1，这是用户可见的缺陷：库里明明有却说没查到），
-#   代价是漏放 4→6；而漏放的那几道多数由提示词的「越界请求 / 无信息兜底」规则兜住，
-#   真正危险的「点名不存在的文件」另有确定性判据（见 `coverage.py`，零误伤）。
-#   ⚠️ 真要再调，**必须重跑 `_work/_archive/v4/gate_survey.py` 那套普查**，别凭单题手感挪。
-DEFAULT_RERANK_LOW = 0.54
-
-# Current single-sigmoid scale. This removes independent low-score seeds only;
-# query-level decisions and explicitly linked context use their existing rules.
-MIN_CANDIDATE_RERANK_SCORE = 0.05
-
 _reranker = None  # CrossEncoder | None
 
 
@@ -228,8 +197,15 @@ def _shingles(text: str, n: int = 5, step: int = 3) -> set:
     return {text[i:i + n] for i in range(0, max(0, len(text) - n), step)}
 
 
+def _plan_cohort(chunk: dict) -> str | None:
+    title = (chunk.get("source") or "").strip()
+    if len(title) > 5 and title[:4].isdigit() and title[4] == "级" and "培养方案" in title:
+        return title[:4]
+    return None
+
+
 def _dedupe_near(chunks: list[dict], threshold: float) -> list[dict]:
-    """培养方案之间做**近似**折叠；规章制度和同文档块一律保留。
+    """同届培养方案之间做**近似**折叠；不同届、规章制度和同文档块保留。
 
     ★ 为什么需要（2026-10-03 实测）：`_dedupe_by_text` 只认**逐字相等**，
       而 65 份培养方案是同一套模板生成的 —— 同一段学分说明在各方案里只差几个
@@ -252,17 +228,13 @@ def _dedupe_near(chunks: list[dict], threshold: float) -> list[dict]:
     """
     if not threshold or threshold <= 0:
         return chunks
-    def _is_major_plan(c: dict) -> bool:
-        title = (c.get("source") or "").strip()
-        return (len(title) > 5 and title[:4].isdigit() and title[4] == "级"
-                and "培养方案" in title)
-
     out: list[dict] = []
-    seen: list[tuple] = []          # (shingle 集合, 集合大小, document_id)
+    seen: list[tuple] = []          # (shingle 集合, 集合大小, document_id, 届次)
     for c in chunks:
         # 近重复折叠的原始目标只有批量模板化培养方案。不同规章即使正文高度相似，
         # 适用系列、数字或条件也可能不同，不能互相替代；同一方案内的相似章节同理。
-        if not _is_major_plan(c):
+        cohort = _plan_cohort(c)
+        if cohort is None:
             out.append(c)
             continue
         sh = _shingles(c.get("text") or "")
@@ -273,11 +245,12 @@ def _dedupe_near(chunks: list[dict], threshold: float) -> list[dict]:
         doc_id = c.get("document_id")
         # ★ 长度预筛：近似块的 shingle 数必然接近，先跳过长度差 >30% 的对手
         #   （集合交集是这里唯一的热点，实测 240 条候选全比一遍要 ~1.5s/查询）。
-        if not any(other_doc != doc_id and abs(n - m) <= max(4, 0.3 * n)
+        if not any(other_doc != doc_id and other_cohort == cohort
+                   and abs(n - m) <= max(4, 0.3 * n)
                    and len(sh & p) / len(sh | p) >= threshold
-                   for p, m, other_doc in seen):
+                   for p, m, other_doc, other_cohort in seen):
             out.append(c)
-            seen.append((sh, n, doc_id))
+            seen.append((sh, n, doc_id, cohort))
     return sorted(out, key=lambda c: c.get("rrf") or 0, reverse=True)
 
 
@@ -409,36 +382,6 @@ def _aux_recall(query: str, trace: RetrievalTrace | None = None) -> list[dict]:
     finally:
         if trace is not None:
             trace.record_timing("aux", (time.perf_counter() - started) * 1000)
-
-
-def aux_route_focus(query: str) -> int | None:
-    """**多信号放行**用的运行时信号：aux 路这一跳是否**聚焦到同一份文档**。
-
-    ★ 为什么不是「正解名次」：运行时**看不到哪块是正解**。能看见的是 ——
-      规范化的制度查询打出去之后，返回的块**是否收敛在同一份制度上**
-      （同一 document_id 在 aux 路 top-N 里出现 ≥ `aux_focus_need` 次）。
-      这正是「这条路认得我们要的那份文件」的可观测代理。
-    ★ 三层都要满足，缺一不放行：**开关 on ∧ 强专名命中（topics 非空）∧ aux 聚焦**。
-    失败开放：任何一层不满足/异常 → None（不放行，回到原判空）。
-    """
-    try:
-        if not (settings.gate_multi_signal and settings.aux_route):
-            return None
-        from agent.tools.search_regulations.scripts.querying import intent
-        d = intent.detect(query)
-        if not d.get("topics"):
-            return None
-        aux = _aux_recall(query)
-        if not aux:
-            return None
-        from collections import Counter
-        c = Counter(x.get("document_id") for x in aux[:settings.aux_focus_topn])
-        if not c:
-            return None
-        did, cnt = c.most_common(1)[0]
-        return did if cnt >= settings.aux_focus_need else None
-    except Exception:
-        return None
 
 
 def _document_filter(document_id):
@@ -577,7 +520,7 @@ def _retrieve_chunks(query: str, limit: int,
 
 
 def _dedupe_by_text(chunks: list[dict]) -> list[dict]:
-    """同一段文本只保留分数最高的一条。
+    """同一段文本保留分数最高的一条；不同届的培养方案分别保留。
 
     培养方案这类「同模板批量转换」的文档，开头块逐字相同，会算出完全一样的相似度
     并排挤掉真正相关的内容（实测 5 个上下文槽位被 3 个同分无关块占满）。
@@ -585,9 +528,11 @@ def _dedupe_by_text(chunks: list[dict]) -> list[dict]:
     """
     best: dict = {}
     for c in chunks:
-        key = (c.get("snippet") or "").strip()
-        if not key:
+        snippet = (c.get("snippet") or "").strip()
+        if not snippet:
             continue
+        # 不同届的方案可能逐字相同，仍必须保留各自的来源。
+        key = (snippet, _plan_cohort(c))
         cur = best.get(key)
         if cur is None or (c.get("score") or 0) > (cur.get("score") or 0):
             best[key] = c
@@ -674,41 +619,6 @@ def _missing_files(chunks: list[dict]) -> list[str]:
         return reference_follow.missing_refs(chunks)
     except Exception:
         return []
-
-
-def _gate_band(query: str, best: float, low: float) -> bool:
-    """方案 6：**流程词 ∧ 第一人称 ∧ 业务实体** 三合一命中，且 `best ∈ [low − band, low)`
-    → 提为 medium。
-
-    ★ **三合一是用户人核后收紧的判据**（2026-10-08）：只命中流程词不够
-      （「转专业要走什么流程？」是纯条文问句，不该软化）；只命中场景也不够。
-      三项同时命中才说明「用户在自述情况 **并且** 在问怎么办」——
-      那正是门控最容易误判空、而库里确实有资料的那一类。
-    ★ **绝不降全局阈值**：只在这一段窄带里动手 —— 带外零影响是它敢用的前提
-      （降全局阈值会把越界题一起放进来，交接文档明令禁止）。
-    失败开放：开关关 / 意图模块读不到 / 任何异常 → 不软化（保持旧行为）。
-    ★ 提级**全留痕**（`gate_band: 提为 medium` 日志），A/B 时据此统计 false 提级。
-    """
-    try:
-        if not settings.gate_scenario_band:
-            return False
-        if not (low - settings.gate_band_width <= best < low):
-            return False
-        from agent.tools.search_regulations.scripts.querying import intent
-        d = intent.detect(query)
-        mode = (settings.gate_band_mode or "flow_and_scenario").strip()
-        if mode == "scenario":
-            ok = bool(d["scenario"])
-        elif mode == "flow_or_scenario":
-            ok = bool(d["flow"]) or bool(d["scenario"])
-        else:                                              # 默认：三合一
-            ok = bool(d["flow"]) and bool(d["scenario"])
-        if ok:
-            logger.info("gate_band[%s]: 提为 medium best=%.4f low=%.2f q=%.40s",
-                        mode, best, low, query)
-        return ok
-    except Exception:
-        return False
 
 
 def _cap_per_doc_focus(ranked: list[dict], top_k: int,
@@ -819,22 +729,16 @@ def _absent_reference(query: str) -> str:
 def retrieve(query: str, top_k: int | None = None, *,
              prev_query: str | None = None,
              keywords: list[str] | None = None,
-             crag_high: float = DEFAULT_CRAG_HIGH,
-             crag_low: float = DEFAULT_CRAG_LOW,
              use_llm_grader: bool = False, use_reranker: bool = True,
-             rerank_high: float = DEFAULT_RERANK_HIGH,
-             rerank_low: float = DEFAULT_RERANK_LOW,
              extra_query: str | None = None,
              trace: RetrievalTrace | None = None,
              policy: GatePolicy = POLICY_V1,
              document_id=None,
-             recovery_round: int = 0, request_task=None) -> dict:
-    """结构感知递归切片 + 三档判档，可选 reranker 精排。
+             recovery_round: int = 0, request_task=None, explicit_document_scope=False) -> dict:
+    """结构感知切块 + 确定性证据门（POLICY_V1），可选 reranker 精排。
 
-    宽度召回 → 文本去重 → （可选）精排 → 按分数三级评估 → 每文档限额取 top_k：
-    - 高相关（最佳分 >= high）：返回 top_k 个块；
-    - 低相关（最佳分 < low）：空上下文（模型回复"暂未收录"）；
-    - 中相关：返回上下文交给模型自行判断，或以 LLM 评估器（use_llm_grader）裁决。
+    宽度召回 → 文本去重 → （可选）精排 → 证据门裁判 → 每文档限额取 top_k。
+    阈值冻结在 policy 内，不再接受外部阈值参数；use_llm_grader 生产冻结关。
 
     输入为完整结构证据：正文条款或字段化表格行，来源父级由元数据溯源。
     当前仍有每文档限额（settings.max_chunks_per_doc）；不会自动把整张大表喂给模型。
@@ -872,7 +776,7 @@ def retrieve(query: str, top_k: int | None = None, *,
             absent_reference=absent_text,
             keywords=plan.keywords,
         )
-        return signals, (_scoped_decision(signals, policy) if scoped
+        return signals, (_scoped_decision(signals, policy) if scoped and not explicit_document_scope
                          else decide(signals, policy))
 
     def _out(contexts: list[dict], tier: str, reason: str,
@@ -958,7 +862,7 @@ def retrieve(query: str, top_k: int | None = None, *,
     carry = prev_query if settings.multiturn_carry else None
     plan = build_query_plan(query, keywords, carry)
     query = plan.semantic_query
-    if document_id is not None and (
+    if document_id is not None and not explicit_document_scope and (
             not policy.require_semantic_recovery
             or policy.version == POLICY_V1.version
             or int(recovery_round or 0) != 1):
@@ -1075,8 +979,7 @@ def retrieve(query: str, top_k: int | None = None, *,
     # context may have a low score or no independently computed score at all.
     eligible_ranked = ([row for row in ranked
                         if isinstance(row.get("rerank_score"), (int, float))
-                        and math.isfinite(row["rerank_score"])
-                        and row["rerank_score"] >= MIN_CANDIDATE_RERANK_SCORE]
+                        and math.isfinite(row["rerank_score"])]
                        if use_reranker else ranked)
     if trace is not None:
         trace.record_candidates("candidate_filtered", eligible_ranked)
@@ -1109,7 +1012,7 @@ def retrieve(query: str, top_k: int | None = None, *,
         # offline impact scans reconstruct the legacy gate's evidence exactly.
         trace.record_candidates("selected", top)
     signals, decision = _gate(ranked, top, best)
-    if scoped and trace is not None:
+    if scoped and not explicit_document_scope and trace is not None:
         trace.record_recovery({
             "recovery_attempted": True,
             "recovery_kind": "document_scoped",
@@ -1191,7 +1094,7 @@ def retrieve_frozen(query: str, prev_query: str | None = None,
                     extra_query: str | None = None,
                     policy: GatePolicy = POLICY_V1,
                     document_id=None,
-                    recovery_round: int = 0, request_task=None) -> dict:
+                    recovery_round: int = 0, request_task=None, explicit_document_scope=False) -> dict:
     """生产检索入口：参数**冻结**为标定常量（后台不再可调）。
 
     `prev_query` 是可选的上一轮用户问句；仅显式传入且开关启用时做字符串拼接。
@@ -1199,10 +1102,25 @@ def retrieve_frozen(query: str, prev_query: str | None = None,
     `extra_query` 只用于一次已授权的确定性纠错召回；原问句保持不变。
     """
     task_args = {"request_task": request_task} if request_task is not None else {}
+    if explicit_document_scope:
+        task_args["explicit_document_scope"] = True
     return retrieve(query, top_k=settings.top_k, prev_query=prev_query,
                     keywords=keywords, extra_query=extra_query,
-                    crag_high=DEFAULT_CRAG_HIGH, crag_low=DEFAULT_CRAG_LOW,
                     use_llm_grader=FROZEN_USE_LLM_GRADER, use_reranker=FROZEN_USE_RERANKER,
-                    rerank_high=DEFAULT_RERANK_HIGH, rerank_low=DEFAULT_RERANK_LOW,
                     trace=trace, policy=policy, document_id=document_id,
                     recovery_round=recovery_round, **task_args)
+
+
+def retrieve_ranked(query: str, *, top_k: int | None = None,
+                    trace: RetrievalTrace | None = None, **kw) -> dict:
+    """P2 排序入口：**只排序不裁判**（open policy），返回 ranked children。
+
+    阈值裁断退役；token 预算在 evidence_assembly.select_by_budget 唯一截断，
+    父集回读（evidence_assembly.assemble_evidence）作为唯一答案数据源。
+    gate 仅以 open policy 旁路，不再判空/判档。
+    """
+    open_policy = GatePolicy(version="evidence-gate/open", high_support=1e-4,
+                             low_maybe=1e-4, require_support_signal=False)
+    return retrieve(query, top_k=top_k or max(settings.top_k * 3, 15),
+                    use_llm_grader=False, use_reranker=FROZEN_USE_RERANKER,
+                    policy=open_policy, trace=trace, **kw)

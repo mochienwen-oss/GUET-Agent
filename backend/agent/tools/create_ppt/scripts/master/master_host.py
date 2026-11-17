@@ -9,8 +9,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from agent.core.request_control import check_cancelled
+from agent.runtime import context_builder, registry
 from agent.runtime.loop import run_turn
-from agent.runtime import registry
+from core.config import settings
 from core.errors import ApiError
 from core.paths import BACKEND_ROOT
 from agent.tools.create_ppt.scripts.master.master_workspace import MasterWorkspace, SKILL_DIR, snapshot_bytes
@@ -25,7 +26,7 @@ PPT_PROMPT = (BACKEND_ROOT / 'prompts/ppt-agent.txt').read_text(encoding='utf-8'
 
 TOOL_STEPS = {'search_web': '查找公开资料', 'read_webpage': '阅读参考资料',
               'search_regulations': '检索校园资料', 'update_presentation_brief': '整理制作需求',
-              'set_revision_scope': '确定修改页面', 'read_file': '阅读制作资料',
+              'set_revision_scope': '确定修改页面', 'delete_presentation_pages': '删除指定页面', 'read_file': '阅读制作资料',
               'write_file': '制作页面与大纲', 'edit_file': '修改页面内容',
               'execute_python': '处理页面与导出文件'}
 
@@ -326,6 +327,8 @@ def _set_revision_scope(state, action, slide_ids, reason):
         raise ValueError('修改范围含有不属于当前作品的页面')
     if action == 'split' and len(ids) != 1:
         raise ValueError('一次拆分一页；其他页面修改可另用replace')
+    if action == 'delete' and len(ids) >= len(known):
+        raise ValueError('至少需要保留一页')
     if not set(state.get('stale_slide_ids') or []).issubset(ids):
         raise ValueError('已有引用材料改变，请将受影响页面包含在本轮修改中')
     revision = {'action': action, 'target_ids': ids, 'feedback': reason}
@@ -425,9 +428,17 @@ def advance(state, *, confirmation=None):
             '文件可使用当前项目绝对路径或@project/。本接口没有stdin通道，批量输入使用原版JSON文件方式。'
             '当前工作区承接聊天确认与页面预览，不另起独立服务器。')
         last_output = {}
+        read_run = {'key': None, 'results': [], 'stopped': False}
+        question_run = {'question': None}
 
         def execute(name, arguments):
             nonlocal files, last_output
+            if name == 'read_file':
+                key = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+                if key != read_run['key']:
+                    read_run.update(key=key, results=[])
+            else:
+                read_run.update(key=None, results=[])
             if name == 'search_regulations':
                 result = registry.call(name, arguments)
                 _collect_sources(state, result)
@@ -449,10 +460,14 @@ def advance(state, *, confirmation=None):
                     else:
                         session.pop('proposal_stage', None)
             last_output = result
+            if name == 'read_file':
+                read_run['results'].append(result)
             return result
 
         def progress(kind, data):
             if kind == 'request':
+                from agent.tools.create_ppt.scripts.execution import background
+                background.record_model_step()
                 session['api_requests'] += 1
                 state['_active_step'] = ('理解修改要求' if state.get('revision_pending') else
                     '制作页面' if 'stage2' in session['approved'] else '整理大纲与汇报思路')
@@ -481,7 +496,15 @@ def advance(state, *, confirmation=None):
             _save(state)
 
         def terminal(name, output):
-            return '页面已实际导出，接下来生成正式预览。' if not state.get('revision_pending') and _exported(session) else None
+            if not state.get('revision_pending') and _exported(session):
+                return '页面已实际导出，接下来生成正式预览。'
+            if name == 'request_revision_details' and output.get('status') == 'success':
+                question_run['question'] = output['data']['question']
+                return '已等待用户补充修订信息。'
+            if name == 'read_file' and len(read_run['results']) >= 3:
+                read_run['stopped'] = True
+                return '本轮重复读取已结束。'
+            return None
 
         def record_usage(usage):
             session['usage'].append(usage)
@@ -498,6 +521,9 @@ def advance(state, *, confirmation=None):
                     logger.info('ppt_context_folded task=%s step=%d folded=%d chars=%d->%d',
                                 state['task_id'], step + 1, folded['folded'],
                                 folded['before'], folded['after'])
+                # 与聊天共用同一模型硬上限；固定部分仍过大时明确停下，不发出超限请求。
+                context_builder.check(messages, tools, task='ppt',
+                                      soft_budget=settings.agent_ppt_context_soft_budget_tokens or None)
 
             emitted = {'chars': 0, 'saved_at': 0.0}
 
@@ -516,16 +542,71 @@ def advance(state, *, confirmation=None):
                 state['activity'] = '正在生成内容，已写出 %s 字符' % format(emitted['chars'], ',')
                 _save(state)
 
+            from agent.tools.create_ppt.scripts.execution import background
+            remaining = background.remaining_model_steps()
             result = run_turn(session['messages'], task='ppt', tools=tools, execute=execute,
-                              max_steps=40, max_calls=None, on_progress=progress,
+                              max_steps=min(40, remaining) if remaining is not None else 40,
+                              max_calls=None, on_progress=progress,
                               on_tool_result=terminal, on_usage=record_usage, prepare=prepare,
                               on_output=on_output)
         check_cancelled()
+        if question_run['question']:
+            message = '本轮修改尚未实际导出。' + question_run['question']
+            state.update(stage='paused', next_node='master', activity='等待补充修订信息')
+            chat_history.record(state, 'assistant', message)
+            _save(state)
+            return state
+        calls = result.get('calls') or []
+        outputs = result.get('results') or []
+        no_progress = bool(calls) and len(calls) == len(outputs) and all(
+            not ((output.get('data') or {}).get('new_coverage') or
+                 (output.get('data') or {}).get('artifact_changed')) and
+            (call['name'] == 'read_file' or call.get('status') in {'error', 'unavailable'} or
+             (output.get('data') or {}).get('unchanged_write'))
+            for call, output in zip(calls, outputs))
+        session['no_progress_segments'] = (session.get('no_progress_segments', 0) + 1
+                                           if no_progress else 0)
+        if result.get('paused') and session['no_progress_segments'] >= 2:
+            message = '连续多段未取得新进展，已暂停制作；请核对材料或补充要求后继续。'
+            state.update(stage='paused', next_node='master', activity='连续多段未取得新进展，已暂停')
+            state.setdefault('errors', []).append({'node': 'reading', 'detail': message,
+                                                    'user_message': message})
+            chat_history.record(state, 'assistant', message)
+            _save(state)
+            return state
+        if read_run['stopped']:
+            reads = read_run['results']
+            if any(item.get('status') == 'success' and
+                   (item.get('data') or {}).get('new_coverage') for item in reads):
+                state.update(stage='master_continue', next_node='master')
+            else:
+                error = (reads[-1].get('error') or {}).get('detail')
+                detail = error or '重复阅读未形成新方案，请核对材料或补充制作要求。'
+                message = '重复阅读未形成新方案，已暂停制作；请核对材料或补充要求后继续。'
+                state.update(stage='paused', next_node='master', activity='重复读取未取得新进展，已暂停')
+                state.setdefault('errors', []).append({'node': 'reading', 'detail': detail,
+                                                        'user_message': message})
+                chat_history.record(state, 'assistant', message)
+            _save(state)
+            return state
+        published = None
+        if not _exported(session) and not result['paused'] and not state.get('revision_pending'):
+            remaining = {p.name for p in (Path(session['project']) / 'svg_output').glob('*.svg')}
+            targets = {p['master_file'] for p in session.get('previous_pages') or []
+                       if p['slide_id'] in set(session.get('target_ids') or [])}
+            deleted_published = session.get('revision_action') == 'delete' and targets and not (targets & remaining)
+            deleted_draft = (not state.get('slides') and session.get('draft_pages_deleted')
+                             and len(remaining) == state.get('effective_page_count'))
+            if deleted_published or deleted_draft:
+                # publish 会真实执行原版检查与导出，并验证其输出。
+                state['activity'] = '正在检查并导出删除后的页面'
+                _save(state)
+                published = MasterWorkspace(session['project']).publish(state, session)
         if _exported(session) and not state.get('revision_pending') and {'stage1', 'stage2'}.issubset(session['approved']):
             state['activity'] = '正在导出并生成实际页面预览'
             state['_active_step'] = '导出与预览'
             _save(state)
-            state.update(MasterWorkspace(session['project']).publish(state, session), stage='draft', next_node=None,
+            state.update(published or MasterWorkspace(session['project']).publish(state, session), stage='draft', next_node=None,
                          activity='草稿已生成，可预览并修改页面')
             updated = _changed_pages(state)
             selected = state.get('selected_slide_id')
@@ -554,6 +635,12 @@ def advance(state, *, confirmation=None):
         elif result['paused']:
             state.update(stage='master_continue', next_node='master')
         else:
+            if session.get('revision_action') and not _exported(session):
+                message = '本轮修改尚未实际导出，原有成品保持不变。可以补充要求或继续制作。'
+                state.update(stage='paused', next_node='master', activity='修改尚未导出，已暂停')
+                chat_history.record(state, 'assistant', message)
+                _save(state)
+                return state
             if state.get('revision_pending'):
                 state.update(stage=state.pop('return_stage', 'draft'), next_node=None)
                 state.pop('revision_pending', None)

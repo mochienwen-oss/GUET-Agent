@@ -37,6 +37,8 @@ class Profile(BaseModel):
     base_url: str
     model: str = Field(min_length=1)
     api_key_env: str = Field(pattern=r'^[A-Z_][A-Z0-9_]*$')
+    #: 经核实的模型上下文硬上限；未配置时拒绝发送，不沿用“默认百万窗口”。
+    context_window_tokens: int | None = Field(default=None, gt=0)
     timeout_seconds: float = Field(default=120, gt=0)
     connect_timeout_seconds: float = Field(default=10, gt=0)
     parameters: dict = Field(default_factory=dict)

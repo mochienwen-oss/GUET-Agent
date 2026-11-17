@@ -92,7 +92,7 @@
 
           <section v-if="!auth.isAdmin" id="sec-school" class="p-sec tint-blue">
             <div class="sec-head">
-              <span class="sec-no">02</span>
+              <span class="sec-no">{{ sectionNo('sec-school') }}</span>
               <h2>学校账号</h2>
             </div>
 
@@ -101,20 +101,126 @@
               <div class="row-v"><span class="row-text">桂林电子科技大学统一身份认证（CAS）</span></div>
             </div>
             <div class="row">
+              <span class="row-k">会话状态</span>
+              <div class="row-v">
+                <span class="row-text" :class="{ 'school-off': schoolState && !schoolState.has_session }">
+                  {{ schoolState === null ? '—（暂时无法确认）' : schoolState.has_session ? '有效，可直接使用校园查询' : '未登录或已过期' }}
+                </span>
+              </div>
+            </div>
+            <div class="row">
               <span class="row-k">校园服务</span>
               <div class="row-v">
                 <span class="row-text">支持空教室查询：登录后直接提问，结果会作为一条消息返回</span>
               </div>
             </div>
 
+            <div class="row row-last">
+              <span class="row-k">重新认证</span>
+              <div class="row-v">
+                <button class="mini-btn" type="button" @click="emit('school-login')">重新认证</button>
+                <span class="hint">弹出登录卡，不离开当前页面</span>
+              </div>
+            </div>
+
             <p class="note">
-              学号与密码只用于学校统一身份认证，SAI 不保存你的密码；登录成功后，访问教务所需的会话凭据仅保存在服务端内存中（2 小时后自动失效），不会写入数据库；退出登录会立即清除。需要重新认证时，再次登录学校账号即可。
+              学号与密码只用于学校统一身份认证，SAI 不保存你的密码；登录成功后，访问教务所需的会话凭据仅保存在服务端内存中（24 小时后自动失效），不会写入数据库；退出登录会立即清除。需要重新认证时，再次登录学校账号即可。
             </p>
+          </section>
+
+          <!-- 长期记忆：列表不套卡片，条目可追溯（类型/状态/来源），删除在原位确认 -->
+          <section id="sec-memory" class="p-sec">
+            <div class="sec-head">
+              <span class="sec-no">{{ sectionNo('sec-memory') }}</span>
+              <h2>长期记忆</h2>
+              <span class="sec-note">它记住的事，随时可删</span>
+            </div>
+
+            <div class="mem-toolbar">
+              <label class="mem-search">
+                <Icon name="search" :size="14" />
+                <input v-model="memoryQuery" class="mem-input" type="search" placeholder="搜索记忆内容" aria-label="搜索记忆内容" />
+              </label>
+              <div class="seg mem-kind" role="radiogroup" aria-label="记忆类型">
+                <button
+                  v-for="opt in kindOptions"
+                  :key="opt.value"
+                  class="seg-btn"
+                  type="button"
+                  role="radio"
+                  :aria-checked="memoryKind === opt.value"
+                  :class="{ on: memoryKind === opt.value }"
+                  @click="memoryKind = opt.value"
+                >{{ opt.label }}</button>
+              </div>
+              <button class="icon-btn" type="button" title="刷新" aria-label="刷新记忆列表" @click="loadMemories(true)">
+                <Icon name="refresh" :size="14" />
+              </button>
+            </div>
+
+            <div v-if="memoryState === 'loading'" class="mem-state" aria-busy="true">
+              <span v-for="n in 3" :key="n" class="mem-skeleton"></span>
+            </div>
+            <div v-else-if="memoryState === 'error'" class="mem-state">
+              <p class="p-error" role="alert">{{ memoryError }}</p>
+              <button class="mini-btn ghost" type="button" @click="loadMemories(true)">重试</button>
+            </div>
+            <div v-else-if="filteredMemories.length === 0" class="mem-state">
+              <p class="mem-empty">
+                {{ memories.length === 0
+                  ? '还没有长期记忆。聊天中提到的偏好与背景，确认后会出现在这里。'
+                  : '没有符合筛选条件的记忆。' }}
+              </p>
+            </div>
+
+            <ul v-else class="mem-list">
+              <li v-for="m in filteredMemories" :key="m.id" class="mem-item">
+                <div v-if="confirmId === m.id" class="mem-confirm">
+                  <span class="mem-confirm-text">删除这条记忆？删除后不可恢复。</span>
+                  <button class="mini-btn danger" type="button" :disabled="memoryBusy" @click="doDelete(m)">删除</button>
+                  <button class="mini-btn ghost" type="button" @click="confirmId = ''">取消</button>
+                </div>
+                <template v-else>
+                  <div class="mem-row">
+                    <div class="mem-tags">
+                      <span class="tag" :data-kind="m.kind">{{ kindLabel(m.kind) }}</span>
+                      <span class="tag status" :data-status="m.status">{{ statusLabel(m.status) }}</span>
+                      <span v-if="m.valid_until" class="tag until" :title="`有效期至 ${m.valid_until}`">至 {{ m.valid_until }}</span>
+                    </div>
+                    <p class="mem-text">{{ m.text }}</p>
+                    <p class="mem-meta">
+                      <template v-if="m.source_message_ids?.length">来源消息 #{{ m.source_message_ids.join('、#') }}</template>
+                      <template v-else>早期条目，未记录来源</template>
+                      <template v-if="m.updated_at"> · 更新于 {{ formatDate(m.updated_at) }}</template>
+                    </p>
+                  </div>
+                  <button class="icon-btn mem-del" type="button" title="删除这条记忆" aria-label="删除这条记忆" @click="askDelete(m)">
+                    <Icon name="trash" :size="14" />
+                  </button>
+                </template>
+              </li>
+            </ul>
+
+            <div v-if="memoryState === 'ready' && memoryHasMore" class="mem-more">
+              <button class="link" type="button" @click="loadMemories(false)">加载更多</button>
+            </div>
+
+            <div v-if="memoryState === 'ready' && memories.length" class="mem-danger">
+              <div v-if="!confirmAll" class="mem-danger-row">
+                <span class="mem-danger-text"><Icon name="alert" :size="14" />全部清除会删除所有长期记忆，之后将不再记得这些事。</span>
+                <button class="link danger" type="button" @click="confirmAll = true">清除全部</button>
+              </div>
+              <div v-else class="mem-confirm">
+                <span class="mem-confirm-text">确定清除全部 {{ memories.length }} 条记忆？此操作不可恢复。</span>
+                <button class="mini-btn danger" type="button" :disabled="memoryBusy" @click="doForgetAll">确认清除</button>
+                <button class="mini-btn ghost" type="button" @click="confirmAll = false">取消</button>
+              </div>
+            </div>
           </section>
 
           <section id="sec-look" class="p-sec">
             <div class="sec-head">
-              <span class="sec-no">03</span>
+              <span class="sec-no">{{ sectionNo('sec-look') }}</span>
               <h2>外观</h2>
             </div>
 
@@ -146,7 +252,7 @@
 
           <section id="sec-data" class="p-sec">
             <div class="sec-head">
-              <span class="sec-no">04</span>
+              <span class="sec-no">{{ sectionNo('sec-data') }}</span>
               <h2>会话与登录</h2>
             </div>
 
@@ -167,6 +273,30 @@
             </div>
           </section>
 
+          <section id="sec-about" class="p-sec">
+            <div class="sec-head">
+              <span class="sec-no">{{ sectionNo('sec-about') }}</span>
+              <h2>关于</h2>
+            </div>
+
+            <div class="row">
+              <span class="row-k">版本</span>
+              <div class="row-v"><span class="row-text tabular">桂电 · SAI v1.4</span></div>
+            </div>
+            <div class="row">
+              <span class="row-k">隐私</span>
+              <div class="row-v">
+                <span class="row-text">学号与密码只用于学校统一身份认证，SAI 不保存密码；学校会话凭据仅保存在服务端内存，不写入数据库。</span>
+              </div>
+            </div>
+            <div class="row row-last">
+              <span class="row-k">记忆说明</span>
+              <div class="row-v">
+                <span class="row-text">长期记忆只用于个性化回答，可在上方随时删除；学校制度条文不会进入记忆。</span>
+              </div>
+            </div>
+          </section>
+
           <p class="p-foot">桂电 · SAI v1.4</p>
         </div>
       </div>
@@ -179,15 +309,17 @@
 //
 // 结构：左侧「身份 + 栏目条索引」，右侧四段事实。索引是**栏目条**（点哪去哪、
 // 滚动时高亮跟随），不是描述型目录 —— 描述会让索引变成第二份正文。
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '../components/common/Icon.vue'
+import { listMemories, forgetMemories, forgetAllMemories, type MemoryItem, type MemoryKind } from '../api/memories'
+import { campusSessionState } from '../api/campus'
 import { useAuthStore } from '../store/auth'
 import { useChatStore } from '../store/chat'
 import { useThemeStore, type ThemePref } from '../store/theme'
 
-defineProps<{ embedded?: boolean }>()
-const emit = defineEmits<{ (e: 'logout'): void }>()
+const props = defineProps<{ embedded?: boolean; initialSection?: string; schoolVersion?: number }>()
+const emit = defineEmits<{ (e: 'logout'): void; (e: 'school-login'): void }>()
 const auth = useAuthStore()
 const chat = useChatStore()
 const theme = useThemeStore()
@@ -200,19 +332,27 @@ const maskedUsername = computed(() => {
   return value.length > 4 ? value.slice(0, 2) + '****' + value.slice(-2) : value || '—'
 })
 
-const sections = computed(() => [
-  { id: 'sec-identity', no: '01', label: '身份' },
-  ...(!auth.isAdmin ? [{ id: 'sec-school', no: '02', label: '学校账号' }] : []),
-  { id: 'sec-look', no: '03', label: '外观' },
-  { id: 'sec-data', no: '04', label: '会话与登录' },
-])
+// 编号随渲染顺序生成：管理员少了学校账号一节时不再跳号
+const sections = computed(() => {
+  const list: { id: string; label: string }[] = [{ id: 'sec-identity', label: '身份' }]
+  if (!auth.isAdmin) list.push({ id: 'sec-school', label: '学校账号' })
+  list.push({ id: 'sec-memory', label: '长期记忆' })
+  list.push({ id: 'sec-look', label: '外观' })
+  list.push({ id: 'sec-data', label: '会话与登录' })
+  list.push({ id: 'sec-about', label: '关于' })
+  return list.map((s, i) => ({ ...s, no: String(i + 1).padStart(2, '0') }))
+})
+function sectionNo(id: string) {
+  return sections.value.find((s) => s.id === id)?.no || ''
+}
 const active = ref(sections.value[0].id)
 const scrollEl = ref<HTMLElement>()
 
 function jump(id: string) {
-  active.value = id
   const el = document.getElementById(id)
-  el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (!el) return // 管理员没有学校账号小节，菜单里点了就落空
+  active.value = id
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 // scroll-spy：用相对容器的位置判断，不用 offsetTop（offsetParent 未必是滚动容器）
@@ -287,6 +427,129 @@ async function removeAvatar() {
   }
 }
 
+// —— 学校会话状态：打开页面时查一次；重新认证成功后由外层 bump schoolVersion 触发刷新 ——
+const schoolState = ref<{ has_session: boolean } | null>(null)
+async function loadSchoolState() {
+  if (auth.isAdmin) return
+  try {
+    schoolState.value = await campusSessionState()
+  } catch {
+    schoolState.value = null // 未知不猜「有效」
+  }
+}
+watch(() => props.schoolVersion, () => { void loadSchoolState() })
+
+// —— 长期记忆：懒加载（首次滚到/直接定位到该节才请求），删除在原位确认 ——
+const memoryState = ref<'loading' | 'ready' | 'error'>('loading')
+const memoryError = ref('')
+const memories = ref<MemoryItem[]>([])
+const memoryHasMore = ref(false)
+const memoryNext = ref(0)
+const memoryLoaded = ref(false)
+const memoryQuery = ref('')
+const memoryKind = ref<'all' | MemoryKind>('all')
+const memoryBusy = ref(false)
+const confirmId = ref('')
+const confirmAll = ref(false)
+
+const kindOptions: { value: 'all' | MemoryKind; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'profile', label: '档案' },
+  { value: 'preference', label: '偏好' },
+  { value: 'ongoing_goal', label: '目标' },
+  { value: 'reference', label: '参考' },
+]
+function kindLabel(kind: string) {
+  return KIND_LABEL[kind] || kind
+}
+function statusLabel(status: string) {
+  return STATUS_LABEL[status] || status
+}
+const KIND_LABEL: Record<string, string> = {
+  profile: '档案', preference: '偏好', ongoing_goal: '目标', reference: '参考',
+}
+const STATUS_LABEL: Record<string, string> = {
+  active: '生效', legacy: '早期', disputed: '冲突', expired: '过期',
+}
+
+const filteredMemories = computed(() => {
+  const q = memoryQuery.value.trim().toLowerCase()
+  return memories.value.filter((m) => {
+    if (memoryKind.value !== 'all' && m.kind !== memoryKind.value) return false
+    return !q || m.text.toLowerCase().includes(q)
+  })
+})
+
+async function loadMemories(reset = true) {
+  if (reset) memoryState.value = 'loading'
+  memoryError.value = ''
+  try {
+    const page = await listMemories(reset ? 0 : memoryNext.value, 50)
+    if (page.status !== 'success') throw new Error('读取记忆列表失败')
+    memories.value = reset ? page.memories : [...memories.value, ...page.memories]
+    memoryHasMore.value = page.has_more
+    memoryNext.value = page.next_offset
+    memoryState.value = 'ready'
+  } catch (e: any) {
+    memoryError.value = e?.message || '读取记忆列表失败'
+    memoryState.value = 'error'
+  }
+}
+
+async function ensureMemories() {
+  if (memoryLoaded.value) return
+  memoryLoaded.value = true
+  await loadMemories(true)
+}
+
+// 滚动到该节才请求，避免每个打开个人中心的人都白拉一次列表
+watch(active, (id) => {
+  if (id === 'sec-memory') void ensureMemories()
+})
+
+function askDelete(item: MemoryItem) {
+  confirmAll.value = false
+  confirmId.value = item.id
+}
+
+async function doDelete(item: MemoryItem) {
+  if (memoryBusy.value) return
+  memoryBusy.value = true
+  try {
+    const res = await forgetMemories([item.id])
+    if (res.status !== 'success') throw new Error('删除失败，请重试')
+    memories.value = memories.value.filter((m) => m.id !== item.id)
+    confirmId.value = ''
+  } catch (e: any) {
+    memoryError.value = e?.message || '删除失败'
+  } finally {
+    memoryBusy.value = false
+  }
+}
+
+async function doForgetAll() {
+  if (memoryBusy.value) return
+  memoryBusy.value = true
+  try {
+    const res = await forgetAllMemories()
+    if (res.status !== 'success') throw new Error('清除失败，请重试')
+    memories.value = []
+    memoryHasMore.value = false
+    memoryNext.value = 0
+    confirmAll.value = false
+  } catch (e: any) {
+    memoryError.value = e?.message || '清除失败'
+  } finally {
+    memoryBusy.value = false
+  }
+}
+
+function formatDate(value?: string | null) {
+  if (!value) return ''
+  const d = new Date(value)
+  return isNaN(d.getTime()) ? value : d.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })
+}
+
 // —— 退出 ——
 async function onLogout() {
   await auth.logout()
@@ -302,7 +565,13 @@ const themeOptions: { value: ThemePref; label: string; icon: string }[] = [
 
 onMounted(() => {
   void chat.loadConversations()
+  void loadSchoolState()
   void nextTick(onScroll)
+  // 从头像菜单直接定位到某节：跳过去；目标是长期记忆时顺带触发懒加载
+  if (props.initialSection) {
+    jump(props.initialSection)
+    if (props.initialSection === 'sec-memory') void ensureMemories()
+  }
 })
 onBeforeUnmount(() => {
   /* 无全局监听，占位以保持生命周期显式 */
@@ -467,6 +736,12 @@ onBeforeUnmount(() => {
   border-color: var(--border);
 }
 .mini-btn.ghost:hover { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+.mini-btn.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.mini-btn.danger:hover { filter: brightness(0.94); }
+.mini-btn.danger:disabled { opacity: 0.5; filter: none; cursor: default; }
 .id-name {
   margin-top: 10px;
   font-size: 14px;
@@ -542,6 +817,7 @@ onBeforeUnmount(() => {
 .tint-blue {
   background: var(--tint-blue);
 }
+.school-off { color: var(--danger); }
 .sec-head {
   display: flex;
   align-items: baseline;
@@ -632,6 +908,150 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--danger);
 }
+
+/* —— 长期记忆 —— */
+.sec-note {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.mem-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0 4px;
+  flex-wrap: wrap;
+}
+.mem-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  min-width: 180px;
+  flex: 1 1 200px;
+  max-width: 320px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-faint);
+  transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease);
+}
+.mem-search:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.mem-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  color: var(--text);
+  outline: none;
+}
+.mem-kind { flex-shrink: 0; }
+.mem-state {
+  display: grid;
+  gap: 8px;
+  padding: 14px 0 12px;
+}
+.mem-skeleton {
+  height: 44px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: mem-shimmer 1.4s ease infinite;
+}
+@keyframes mem-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.mem-empty {
+  font-size: 13px;
+  color: var(--text-muted);
+  max-width: 46ch;
+}
+.mem-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+.mem-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.mem-row { flex: 1; min-width: 0; }
+.mem-tags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.tag {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+.tag.status[data-status='active'] { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-soft); }
+.tag.status[data-status='disputed'] { color: var(--warn-ink, var(--danger)); border-color: color-mix(in srgb, var(--danger) 30%, transparent); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.tag.status[data-status='expired'] { color: var(--text-faint); text-decoration: line-through; }
+.mem-text {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.mem-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.mem-del { flex-shrink: 0; opacity: 0; transition: opacity var(--fast) var(--ease); }
+.mem-item:hover .mem-del,
+.mem-item:focus-within .mem-del { opacity: 1; }
+@media (pointer: coarse) {
+  .mem-del { opacity: 1; }
+}
+.mem-confirm {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mem-confirm-text { font-size: 13px; color: var(--text); }
+.mem-more { padding: 10px 0 2px; text-align: center; }
+.mem-danger {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 5%, transparent);
+}
+.mem-danger-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mem-danger-text {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.mem-danger-text svg { color: var(--danger); flex-shrink: 0; }
 .p-foot {
   margin-top: 20px;
   padding-left: 4px;
@@ -698,17 +1118,13 @@ onBeforeUnmount(() => {
 .sec-head { align-items: center; }
 .row-count { font-size: 18px; color: var(--accent-ink); }
 .inline-input { max-width: 100%; }
+/* 嵌入弹窗：保持与整页一致的双栏档案版式；紧凑项只调页头，
+   窄屏折叠交给下方 880px 媒体查询（弹窗在窄屏下接近全宽）。 */
 .profile--embedded .p-scroll { padding-top: 24px; }
-.profile--embedded .p-head, .profile--embedded .p-body { padding-left: 20px; padding-right: 20px; }
-.profile--embedded .head-row { padding-right: 42px; }
+.profile--embedded .p-head, .profile--embedded .p-body { padding-left: 24px; padding-right: 24px; }
+.profile--embedded .head-row { padding-right: 48px; }
 .profile--embedded .head-row h1 { font-size: 22px; }
 .profile--embedded .head-mark { display: none; }
-.profile--embedded .p-body { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-.profile--embedded .p-aside { position: static; }
-.profile--embedded .p-index { display: flex; overflow-x: auto; gap: 4px; }
-.profile--embedded .index-row { flex-shrink: 0; min-height: 44px; }
-.profile--embedded .p-sec { padding: 18px 16px 8px; }
-.profile--embedded .row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 
 @media (max-width: 880px) {
   .p-head,

@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "SAI 桂林电子科技大学智能助手",
+  "short_name": "SAI",
+  "description": "校园问答、课表查询与演示文稿制作",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f6fa",
+  "theme_color": "#254b7d",
+  "icons": [
+    { "src": "/brand/app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/brand/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -21,13 +21,17 @@ class SchoolChallengeBody(BaseModel):
 class SchoolLoginBody(LoginBody):
     challenge_id: str = Field(min_length=1, max_length=100)
     captcha: str = Field(default='', max_length=40)
+    reauth_code: str = Field(default='', max_length=40)
+
+
+class SchoolReauthCodeBody(SchoolChallengeBody):
+    challenge_id: str = Field(min_length=1, max_length=100)
 
 
 # ---- chat ----
 class ChatBody(BaseModel):
     message: str
     conversation_id: Optional[int] = None
-    ppt_task_id: Optional[str] = None  # 仅显式选择「继续制作 PPT」时发送
     # 本轮附带的会话文件（上传的表格），由后端再次校验归属后才交给模型。
     attachments: list[str] = Field(default_factory=list, max_length=5)
 
@@ -47,6 +51,13 @@ class DocumentCreate(BaseModel):
     source_type: Optional[str] = "txt"
     category: Optional[str] = ""
     content: str
+    # 解析接口返回的服务器资产标识（原始 PDF 已由服务器保存）；不透明字符串，
+    # 不是文件路径。入库成功后绑定到最终文档版本（规格 4.B）。
+    asset_id: Optional[str] = None
+    # ★ 解析期页级问题（阶段一问题 2）：前端透传 parse 返回的状态摘要
+    #   {failed_pages, empty_pages, layout_degraded}，随最终版本保存 ——
+    #   保存后查询仍可表达，不是上传时的一次性提示。
+    parse_issues: Optional[dict] = None
 
 
 class DocumentUpdate(BaseModel):
@@ -67,29 +78,5 @@ class CategoryRename(BaseModel):
 
 
 class RetrievalTest(BaseModel):
-    # ★ 2026-10-01：检索参数已**冻结为标定常量**（后台不再可调），这里的可选字段
-    #   仅为向后兼容保留，后端**不再读取**它们（见 admin.test_retrieval）。
+    # 检索参数冻结为标定常量（retrieve_frozen 单一入口），调试台只传查询。
     query: str
-    # ★ 2026-10-02 新增：`ungated` —— **唯一**一个后端会读的调试开关。
-    #   门控判空时 `contexts` 为空，**排序信息就丢了**，复标阈值时拿不到分数
-    #  （分不清「库里没有」与「有但被阈值判空」）。它把 crag_low / rerank_low 压到 0，
-    #   低档判空分支永不触发 → 拿到的是**门控前的 top-k 与 best 分**。
-    #   只用于标定与排查，**不改变聊天链路**（chat.py 仍走 retrieve_frozen）。
-    ungated: bool = False
-    top_k: Optional[int] = None
-    crag_high_score: Optional[float] = None
-    crag_low_score: Optional[float] = None
-    use_llm_grader: Optional[bool] = None
-    use_reranker: Optional[bool] = None
-    rerank_high_score: Optional[float] = None
-    rerank_low_score: Optional[float] = None
-
-
-class AdminSettings(BaseModel):
-    retrieval_top_k: Optional[int] = None
-    crag_high_score: Optional[float] = None
-    crag_low_score: Optional[float] = None
-    use_llm_grader: Optional[bool] = None
-    use_reranker: Optional[bool] = None
-    rerank_high_score: Optional[float] = None
-    rerank_low_score: Optional[float] = None

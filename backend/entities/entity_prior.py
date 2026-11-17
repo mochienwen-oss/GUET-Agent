@@ -130,14 +130,3 @@ def invalid_prior_entities(context: PriorContext, catalog_names: dict[str, str])
         if catalog_names.get(entity.entity_id) != entity.canonical_name:
             bad.append(entity.entity_id)
     return bad
-
-
-def validate_prior_context(context: PriorContext, catalog_names: dict[str, str]) -> None:
-    """装载门：任何不可信/被篡改的前序实体都拒绝；不静默修。"""
-    bad = invalid_prior_entities(context, catalog_names)
-    if bad:
-        raise ValueError("prior_confirmed_entities 的 entity_id 不在 catalog 或名称不符：%s"
-                         % bad)
-    for fact in context.facts:
-        if fact.source not in TRUSTED_FACT_SOURCES:
-            raise ValueError("prior fact 来源不可信：%s" % fact.source)

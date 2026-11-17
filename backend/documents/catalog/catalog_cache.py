@@ -33,7 +33,7 @@ def read_catalog(path):
             return json.loads(cached)
     except Exception:
         return json.loads(path.read_text(encoding='utf-8-sig'))
-    # One backend process is the supported configuration for InMemorySaver.
+    # One backend process is the supported configuration for the in-process catalog cache.
     with _lock:
         try:
             cached = client.get(key)

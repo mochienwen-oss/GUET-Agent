@@ -170,31 +170,6 @@ export interface PptTaskSummary {
   conversation_id: number | null
 }
 
-export interface PptAnalysisRequest {
-  material_id: string
-  operation: string
-  field: string | null
-  group_by: string | null
-  denominator_field: string | null
-  denominator_aggregation: string | null
-  filters: Record<string, string>
-  unit: string
-  chart_type: string
-}
-
-export interface PptAnalysisResult {
-  categories: string[]
-  values: string[]
-  unit: string
-}
-
-export interface PptRevisionRequest {
-  expected_revision?: number
-  feedback: string
-  target_ids: string[] | null
-  action: string
-}
-
 /** 页面里的单个可编辑文字块；id 由后端按 SVG 内顺序生成。 */
 export interface PptPageText {
   id: string

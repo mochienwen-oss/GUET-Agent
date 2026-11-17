@@ -23,7 +23,8 @@
 #   模型会拿一份不相干的文件冒充依据（正是红线要防的编造）。所以运行时按名字
 #   （`coverage.load_corpus_index` 的 `ids`）解析，重库后照样对。
 #   ⚠️ 副作用：白名单的键必须与 `coverage._norm` 同口径，写错键 = **静默失效**
-#      （查不到、不报错）→ 用 `python -m refs --check` 自检（在服务器上跑，能连 Qdrant 时）。
+#      （查不到、不报错）→ 用本模块的 `--check` 自检（在服务器上跑，能连向量库时）：
+#      `python -m agent.tools.search_regulations.scripts.recall.reference_follow --check`
 #
 # ⚠️ 白名单是**新文件，部署必须一起拷**（`backend/data/ref_allowlist.json`）。
 #    拷不到 = 空白名单 = 跟随与「缺失提示」**整个自动关闭**（铁律 12：失败开放）。
@@ -176,7 +177,7 @@ def corpus_ids() -> dict:
       ⚠️ 失败时**故意不用旧缓存**：Qdrant 不可用多半意味着库正在重建，这时拿旧 id
       去跟就是「跟错文档」，比不跟更糟（见模块头）。
     ★ **重新入库后要重启服务**（或调 `reset_cache()`）—— document_id 会全变。
-      `start_all.sh` 的流程本就是入库后重启，这一步不用额外加。
+      现有部署流程本就是入库后重启，这一步不用额外加。
     """
     global _IDS
     if _IDS is not None:
@@ -299,8 +300,8 @@ def follow_refs(chunks: list[dict], *, max_docs: int = _MAX_DOCS,
 
 
 # ── 自检入口（在服务器上跑，要连 Qdrant）────────────────────────────────────
-# `python -m refs --norm "《桂林电子科技大学本科生课程认定暂行办法》"` → 打印归一名（白名单的键）
-# `python -m refs --check`  → 逐条报告白名单里**在库里找不到**的键（静默失效的唯一防线）
+# `python -m agent.tools.search_regulations.scripts.recall.reference_follow --norm "《桂林电子科技大学本科生课程认定暂行办法》"` → 打印归一名（白名单的键）
+# `python -m agent.tools.search_regulations.scripts.recall.reference_follow --check`  → 逐条报告白名单里**在库里找不到**的键（静默失效的唯一防线）
 if __name__ == "__main__":
     import sys
     sys.stdout.reconfigure(encoding="utf-8")

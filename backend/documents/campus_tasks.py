@@ -2,7 +2,7 @@
 """校园服务任务的持久化（轻量 JSON，不建表）。
 
 对应实施计划 3.4：任务至少关联 task_id、用户、会话、服务类型与用户明确的条件。
-状态只由桌面端回报真实页面情况，服务端与模型都不下发 URL / 选择器 / 脚本。
+状态由查询链回报真实情况，服务端与模型都不下发 URL / 选择器 / 脚本。
 """
 from __future__ import annotations
 
@@ -19,6 +19,13 @@ from core.paths import BACKEND_ROOT
 ROOT = BACKEND_ROOT / "data" / "campus_tasks"
 SERVICES = {"empty_classroom": "空教室查询"}
 _lock = RLock()
+
+# (user_id, conversation_id) -> {task_id: record}。latest() 是聊天热路径，
+# 不能每次全量读盘；所有写入都经 _write，索引随写随新。
+_index: dict[tuple[int, int], dict[str, dict]] = {}
+_index_ready = False
+#: 任务文件保留期：create 时顺手清理更旧的同用户任务，避免目录无界增长。
+_RETENTION_DAYS = 90
 
 
 def _synchronized(fn):
@@ -52,7 +59,7 @@ def _path(task_id: str) -> Path:
 def _write(record: dict) -> None:
     """原子写，且临时文件名唯一。
 
-    早先用固定的 `<task_id>.tmp`，桌面端连续回传两个状态时会撞在同一个临时文件上，
+    早先用固定的 `<task_id>.tmp`，客户端连续回传两个状态时会撞在同一个临时文件上，
     Windows 直接抛 PermissionError（写一个、替换另一个）。改成唯一名后不再互相踩。
     """
     target = _path(str(record["task_id"]))
@@ -63,6 +70,38 @@ def _write(record: dict) -> None:
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
+    with _lock:
+        key = (int(record["user_id"]), int(record["conversation_id"]))
+        _index.setdefault(key, {})[str(record["task_id"])] = record
+
+
+def _build_index() -> None:
+    global _index_ready
+    _index.clear()
+    if ROOT.exists():
+        for path in ROOT.glob('*.json'):
+            try:
+                record = json.loads(path.read_text(encoding='utf-8'))
+                key = (int(record['user_id']), int(record['conversation_id']))
+                _index.setdefault(key, {})[str(record['task_id'])] = record
+            except (ValueError, OSError, KeyError, TypeError):
+                continue
+    _index_ready = True
+
+
+def _prune_old() -> None:
+    cutoff = datetime.now(timezone.utc).timestamp() - _RETENTION_DAYS * 86400
+    for key, tasks in list(_index.items()):
+        for task_id, record in list(tasks.items()):
+            try:
+                created = datetime.fromisoformat(record['created_at']).timestamp()
+            except (ValueError, KeyError, TypeError):
+                continue
+            if created < cutoff:
+                _path(task_id).unlink(missing_ok=True)
+                del tasks[task_id]
+        if not tasks:
+            del _index[key]
 
 
 def create(*, user_id: int, conversation_id: int, service: str,
@@ -77,6 +116,10 @@ def create(*, user_id: int, conversation_id: int, service: str,
     if query:
         record["query"] = query
     _write(record)
+    with _lock:
+        if not _index_ready:
+            _build_index()
+        _prune_old()
     return record
 
 
@@ -115,7 +158,7 @@ def add_instruction(task_id: str, *, user_id: int, instruction: str) -> dict:
 
 @_synchronized
 def set_query(task_id: str, *, user_id: int, query: dict) -> dict:
-    """把翻译好的结构化查询条件写进任务（桌面端据此直接调接口）。"""
+    """把翻译好的结构化查询条件写进任务（服务端据此代查学校接口）。"""
     record = load(task_id, user_id=user_id)
     record['query'] = query if isinstance(query, dict) else {}
     _write(record)
@@ -124,7 +167,7 @@ def set_query(task_id: str, *, user_id: int, query: dict) -> dict:
 
 @_synchronized
 def save_result(task_id: str, *, user_id: int, date: str, units: list, summary: dict, query: dict | None = None) -> dict:
-    """桌面端查询成功后回传的结构化结果（不含任何凭据）。"""
+    """学校查询成功后回传的结构化结果（不含任何凭据）。"""
     record = load(task_id, user_id=user_id)
     if query and query != record.get('query'):
         raise ValueError('查询条件已更新，请重新查询')
@@ -156,13 +199,8 @@ def public(record: dict) -> dict:
 
 
 def latest(*, user_id: int, conversation_id: int) -> dict | None:
-    records = []
-    if ROOT.exists():
-        for path in ROOT.glob('*.json'):
-            try:
-                record = json.loads(path.read_text(encoding='utf-8'))
-            except (ValueError, OSError):
-                continue
-            if record.get('user_id') == user_id and record.get('conversation_id') == conversation_id:
-                records.append(record)
-    return max(records, key=lambda item: item['created_at']) if records else None
+    with _lock:
+        if not _index_ready:
+            _build_index()
+        tasks = _index.get((int(user_id), int(conversation_id))) or {}
+        return max(tasks.values(), key=lambda item: item['created_at']) if tasks else None

@@ -1,0 +1,1687 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>培养方案审核台 · 二期</title>
+<style>
+*{box-sizing:border-box}
+:root{
+ --bg:#f6f7f9; --panel:#fff; --line:#e3e6ea; --ink:#1c2128; --muted:#5b6572;
+ --accent:#1f6feb; --accent-soft:#e8f0fe; --ok:#1a7f37; --ok-soft:#e6f4ea;
+ --warn:#9a6700; --warn-soft:#fff8e1; --bad:#b42318; --bad-soft:#fdecea;
+}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:6px;padding:3px 9px}
+button:hover{border-color:#c3c9d1;background:#fafbfc}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{background:#1a5fd0}
+button.ghost{border-color:transparent;background:transparent;color:var(--muted)}
+button.ghost:hover{background:#eef0f3;color:var(--ink)}
+button:disabled{opacity:.45;cursor:not-allowed}
+input[type=text],input[type=search],select{font:inherit;border:1px solid var(--line);border-radius:6px;padding:4px 8px;background:#fff;color:var(--ink);outline:none}
+input[type=text]:focus,input[type=search]:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+header{position:sticky;top:0;z-index:20;display:flex;gap:14px;align-items:center;flex-wrap:wrap;
+ padding:9px 16px;background:#fff;border-bottom:1px solid var(--line)}
+.brand{font-weight:650;letter-spacing:.3px}
+.brand small{font-weight:400;color:var(--muted);margin-left:6px}
+.stat{display:flex;gap:6px;align-items:baseline;padding:2px 9px;border:1px solid var(--line);border-radius:999px;background:#fbfcfd}
+.stat b{font-variant-numeric:tabular-nums}
+.stat.p b{color:var(--warn)} .stat.v b{color:var(--ok)} .stat.h b{color:var(--accent)}
+.bar{flex:1;min-width:140px;height:7px;background:#eceff3;border-radius:999px;overflow:hidden;display:flex}
+.bar i{display:block;height:100%} .bar i.v{background:#2da44e} .bar i.h{background:#8fb8ff}
+.hdr-actions{display:flex;gap:6px;margin-left:auto}
+main{display:grid;grid-template-columns:344px minmax(0,1fr) clamp(520px,37vw,820px);gap:12px;padding:12px;align-items:start}
+aside,section.tabwrap{background:var(--panel);border:1px solid var(--line);border-radius:10px}
+aside{position:sticky;top:64px;max-height:calc(100vh - 78px);display:flex;flex-direction:column;overflow:hidden}
+aside h3{margin:0;padding:9px 11px;font-size:12px;font-weight:650;color:var(--muted);border-bottom:1px solid var(--line);
+ display:flex;align-items:center;gap:6px;text-transform:none}
+aside h3 .sp{margin-left:auto;display:flex;gap:4px}
+.tree{overflow:auto;padding:6px}
+.mod{display:flex;gap:6px;align-items:flex-start;padding:3px 6px;border-radius:6px;cursor:pointer;border:1px solid transparent}
+.mod:hover{background:#f3f5f8}
+.mod.sel{background:var(--accent-soft);border-color:#bcd4fb}
+.mod .nm{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.35;padding-top:1px}
+.mod .cnt{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;padding-top:1px}
+.mod .flag{font-size:10px;line-height:14px;padding:0 4px;border-radius:4px;background:#f1f3f5;color:var(--muted);border:1px solid #dde2e7;cursor:help;margin-top:1px}
+.mod .flag.warn{background:var(--warn-soft);color:var(--warn);border-color:#f0dca4}
+.mod .cnt.has{color:var(--warn)}
+.mod .tg{width:12px;min-width:12px;text-align:center;color:var(--muted);font-size:10px;user-select:none}
+.mod.root .nm{font-weight:600}
+.mod .lv{font-size:10px;line-height:14px;padding:0 3px;border-radius:4px;background:#eef2f6;color:#5b6572;border:1px solid #dde2e7;margin-top:1px;font-variant-numeric:tabular-nums;cursor:help}
+.mod .lv.off{background:var(--warn-soft);color:var(--warn);border-color:#f0dca4;font-weight:600}
+.mod .lv.unk{background:#f1f3f5;color:var(--muted);border-style:dashed}
+aside h3 .head{font-size:11px;font-weight:400;color:var(--muted);margin-left:6px}
+aside h3 .head.bad{color:var(--warn);font-weight:600}
+.mod .edit,.mod .mv,.mod .mg,.mod .del{opacity:0;border:none;background:transparent;padding:0 3px;color:var(--muted)}
+.mod:hover .edit,.mod:hover .mv,.mod:hover .mg,.mod:hover .del{opacity:1}
+.mod .mv:hover,.mod .mg:hover{color:var(--accent)}
+.mod .del:hover{color:var(--warn)}
+.tabs{display:flex;gap:2px;padding:8px 10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.tab{border:1px solid transparent;border-bottom:none;background:transparent;border-radius:8px 8px 0 0;padding:6px 11px;color:var(--muted)}
+.tab:hover{background:#f3f5f8;color:var(--ink)}
+.tab.on{background:var(--panel);border-color:var(--line);color:var(--ink);font-weight:600;margin-bottom:-1px}
+.tab .n{display:inline-block;margin-left:6px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:9px 12px;border-bottom:1px solid var(--line);background:#fbfcfd}
+.toolbar .tgt{display:flex;align-items:center;gap:6px;padding:2px 8px;border:1px dashed #c3c9d1;border-radius:999px;color:var(--muted);max-width:420px}
+.toolbar .tgt.has{border-style:solid;border-color:#bcd4fb;background:var(--accent-soft);color:var(--ink)}
+.toolbar .tgt .x{border:none;background:transparent;padding:0 2px;color:var(--muted)}
+.toolbar label.sw{display:flex;gap:5px;align-items:center;color:var(--muted);user-select:none}
+.list{padding:8px 10px 14px;display:flex;flex-direction:column;gap:7px;min-height:120px}
+.row{display:flex;gap:9px;padding:7px 9px;border:1px solid var(--line);border-radius:9px;background:#fff}
+.row .ops button{padding:3px 9px;font-size:12px}
+.row:hover{border-color:#cdd4dd;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.row.focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.row .chk{padding-top:2px}
+.row .b{flex:1;min-width:0}
+.row .l1{display:flex;gap:7px;align-items:baseline;flex-wrap:wrap}
+.row .code{font-family:ui-monospace,Consolas,monospace;color:var(--muted);font-size:12px}
+.row .nm{font-weight:600}
+.row .l2{color:var(--muted);font-size:12px;margin-top:2px;display:flex;gap:8px;flex-wrap:wrap}
+.row .l2 .inf{color:#0b4bb5}
+.row .l3{margin-top:4px;display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.row .l3 .chip{font-size:11px;padding:0 8px;line-height:18px}
+.row .ops{display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap;justify-content:flex-end;max-width:240px}
+.bg{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
+.bg.ok{background:var(--ok-soft);color:var(--ok);border-color:#b7e0c1}
+.bg.amb{background:var(--warn-soft);color:var(--warn);border-color:#f0dca4}
+.bg.none{background:#f1f3f5;color:var(--muted);border-color:#dde2e7}
+.bg.hi{background:var(--accent-soft);color:var(--accent);border-color:#bcd4fb}
+.bg.dup{background:#fdecea;color:#b3382c;border-color:#f3c9c4;cursor:help}
+.chip{border:1px solid #d7dce2;background:#fff;border-radius:999px;padding:1px 9px;font-size:12px;color:var(--ink)}
+.chip:hover{border-color:var(--accent);background:var(--accent-soft)}
+.chip.cur{border-color:var(--accent);background:var(--accent-soft);color:#0b4bb5}
+.chip s{color:var(--muted);text-decoration:none;margin-left:5px;font-size:11px}
+.pdffocus{padding:6px 11px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);line-height:1.5}
+.pdffocus .pf1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pdffocus .pf2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:#5b6572;margin-top:1px}
+.pdffocus b{color:var(--ink);font-weight:600}
+.sidepdf{flex:1;overflow:auto;padding:6px;background:#eef1f5;text-align:center}
+.sidepdf img{display:block;margin:0 auto;max-width:100%;height:auto;background:#fff;border:1px solid var(--line);border-radius:4px;cursor:zoom-in}
+.sidepdfempty{padding:34px 12px;color:var(--muted);font-size:12px;line-height:1.9}
+.sidepdfnav{display:flex;gap:6px;align-items:center;justify-content:center;padding:6px 8px;border-top:1px solid var(--line);background:#fbfcfd;font-size:12px;color:var(--muted)}
+.mini{width:100%;border-collapse:collapse;font-size:12px}
+.mini td,.mini th{border-bottom:1px solid var(--line);padding:4px 5px;text-align:left;vertical-align:top}
+.mini th{color:var(--muted);font-weight:500}
+.mini tr.f td{background:#fff8e1}
+.empty{padding:28px 12px;text-align:center;color:var(--muted)}
+#toasts{position:fixed;right:16px;bottom:16px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:380px}
+.toast{background:#1f2937;color:#fff;border-radius:9px;padding:9px 12px;box-shadow:0 8px 22px rgba(0,0,0,.22);
+ display:flex;gap:10px;align-items:center;animation:in .18s ease-out}
+.toast .m{flex:1}
+.toast button{border-color:rgba(255,255,255,.35);background:transparent;color:#fff;padding:2px 9px}
+.toast button:hover{background:rgba(255,255,255,.14)}
+.toast.ok{background:#125a2a} .toast.bad{background:#7a2018}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:520px;max-width:94vw;background:#fff;border-left:1px solid var(--line);
+ box-shadow:-14px 0 36px rgba(16,24,40,.12);z-index:60;display:flex;flex-direction:column;transform:translateX(102%);
+ transition:transform .2s ease}
+.drawer.on{transform:none}
+.drawer .hd{padding:11px 14px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+.drawer .hd b{font-size:14px}
+.drawer .bd{overflow:auto;padding:6px 10px 20px}
+.act{border-bottom:1px solid var(--line);padding:8px 4px;display:flex;gap:8px}
+.act .t{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;padding-top:1px}
+.act .c{flex:1;min-width:0}
+.act .op{font-weight:600}
+.act .tg{color:var(--ink);word-break:break-all}
+.act .ra{color:var(--muted);font-size:12px;margin-top:2px}
+.act.done{opacity:.5}
+.mask{position:fixed;inset:0;background:rgba(16,24,40,.42);z-index:50;display:none}
+.mask.on{display:block}
+.dlg{position:fixed;z-index:70;left:50%;top:50%;transform:translate(-50%,-50%);background:#fff;border-radius:12px;
+ box-shadow:0 22px 60px rgba(16,24,40,.28);width:560px;max-width:94vw;max-height:88vh;display:none;flex-direction:column;overflow:hidden}
+.dlg.on{display:flex}
+.dlg .hd{padding:12px 16px;border-bottom:1px solid var(--line);font-weight:650}
+.dlg .bd{padding:14px 16px;overflow:auto}
+.dlg .ft{padding:11px 16px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end;background:#fbfcfd}
+.dlg label.o{display:flex;gap:8px;align-items:flex-start;padding:7px 0}
+.pdfbox{position:fixed;inset:0;z-index:75;background:rgba(12,16,22,.86);display:none;flex-direction:column}
+.pdfbox.on{display:flex}
+.pdfbar{padding:8px 14px;color:#fff;display:flex;gap:10px;align-items:center;background:rgba(0,0,0,.4)}
+.pdfbar .sp{flex:1}
+.pdfbar button{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.28);color:#fff}
+.pdfwrap{flex:1;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:14px}
+.pdfwrap img{max-width:100%;background:#fff;border-radius:4px;box-shadow:0 12px 32px rgba(0,0,0,.5)}
+.kbd{display:flex;gap:10px;flex-wrap:wrap;padding:7px 12px;border-top:1px solid var(--line);color:var(--muted);font-size:11px;background:#fbfcfd}
+.kbd kbd{font-family:ui-monospace,Consolas,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:#fff;color:var(--ink);font-size:11px}
+@media(max-width:1450px){main{grid-template-columns:316px minmax(0,1fr) clamp(480px,36vw,660px)}}
+@media(max-width:1200px){main{grid-template-columns:300px minmax(0,1fr)}aside#right{display:none}}
+@media(max-width:860px){main{grid-template-columns:1fr}aside#left{position:static;max-height:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">培养方案审核台<small>二期 · 可回退 / 有日志</small></div>
+  <select id="planSel" title="选择培养方案"></select>
+  <div class="stat p" title="待审课程"><span>待审</span><b id="stPend">-</b></div>
+  <div class="stat v" title="已核课程（含人工与自动）"><span>已核</span><b id="stVer">-</b></div>
+  <div class="stat h" title="人工裁定行"><span>人工</span><b id="stHuman">-</b></div>
+  <div class="bar" id="bar" title="本方案审核进度"><i class="v" id="barV" style="width:0"></i><i class="h" id="barH" style="width:0"></i></div>
+  <div class="hdr-actions">
+    <button id="btnLog" title="审核日志与撤销 (L)">日志</button>
+    <button id="btnReset" title="把人工裁定退回待审（可回退）">重置人工</button>
+    <button class="ghost" id="btnRefresh" title="重新载入">刷新</button>
+  </div>
+</header>
+
+<main>
+  <aside id="left">
+    <h3>模块树 <span class="head" id="treeHead" title="以「十一、培养计划学时学分统计表」的 canonical 路径为准"></span><span class="sp"><button class="ghost" id="btnLevel" title="层级体检：找出名字是二级模块却挂在根的模块">层级</button><button class="ghost" id="btnNewRoot" title="新建一级根模块（也可在弹窗里直接选父模块）">＋根模块</button></span></h3>
+    <div style="padding:8px 9px;border-bottom:1px solid var(--line)">
+      <input type="search" id="modFilter" placeholder="过滤模块名 / 路径" style="width:100%">
+      <div style="display:flex;gap:6px;margin-top:6px">
+        <button class="ghost" id="btnExpandAll" style="flex:1;font-size:11px" title="展开全部模块">展开全部</button>
+        <button class="ghost" id="btnCollapseAll" style="flex:1;font-size:11px" title="只留一级模块">折叠全部</button>
+      </div>
+    </div>
+    <div class="tree" id="tree"></div>
+  </aside>
+
+  <section class="tabwrap">
+    <div class="tabs" id="tabs"></div>
+    <div class="toolbar" id="toolbar"></div>
+    <div class="list" id="list"></div>
+
+  </section>
+
+  <aside id="right">
+    <h3>PDF 原页 <span class="sp"><button class="ghost" id="sidePdfToggle" title="在聚焦切片与整页之间切换（聚焦=自动裁到当前课程附近，字号更大）">整页</button><button class="ghost" id="btnPdfBig" title="独立弹窗查看整页">弹窗</button></span></h3>
+    <div class="pdffocus" id="pdfFocus">选中一行课程，自动跳转到对应页</div>
+    <div class="sidepdf" id="sidePdfWrap">
+      <div class="sidepdfempty" id="sidePdfEmpty">选中一行课程<br>自动显示 PDF 原页</div>
+      <img id="sidePdfImg" alt="PDF 原页" title="点击放大" style="display:none">
+    </div>
+    <div class="sidepdfnav">
+      <button id="sidePdfPrev" title="上一页">上一页</button>
+      <span id="sidePdfPage">—</span>
+      <button id="sidePdfNext" title="下一页">下一页</button>
+    </div>
+  </aside>
+</main>
+
+<div id="toasts"></div>
+<div class="mask" id="mask"></div>
+
+<div class="drawer" id="drawer">
+  <div class="hd">
+    <b>审核日志</b>
+    <select id="logScope"><option value="plan">本方案</option><option value="all">全部方案</option></select>
+    <span class="sp" style="flex:1"></span>
+    <button class="ghost" id="btnLogClose">关闭</button>
+  </div>
+  <div class="bd" id="logList"></div>
+</div>
+
+<div class="dlg" id="dlg">
+  <div class="hd" id="dlgTitle">确认</div>
+  <div class="bd" id="dlgBody"></div>
+  <div class="ft" id="dlgFoot"></div>
+</div>
+
+<div class="pdfbox" id="pdf">
+  <div class="pdfbar">
+    <b id="pdfTitle">PDF</b>
+    <span class="sp"></span>
+    <button id="pdfPrev">上一页</button>
+    <span id="pdfPage"></span>
+    <button id="pdfNext">下一页</button>
+    <button id="pdfClose">关闭</button>
+  </div>
+  <div class="pdfwrap"><img id="pdfImg" alt="PDF 页面"></div>
+</div>
+
+<script>
+var TABS = [
+  {k:'ingest', t:'入库审核'},
+  {k:'pending_courses', t:'待审课程'},
+  {k:'human_reviewed', t:'人工裁定'},
+  {k:'requirement_modules', t:'说明归属'},
+  {k:'duplicate_modules', t:'重复模块'},
+  {k:'pending_rules', t:'待核规则'},
+  {k:'scope_requirements', t:'学分要求'},
+  {k:'audit', t:'疑点'}
+];
+var OPLABEL = {course_module:'确认归属', course_override:'改判覆盖', course_inferred:'确认推断',
+  reset_pending:'重置为待审', rule_verify:'规则核准', requirement_scope:'要求定界',
+  module_rename:'模块改名', module_merge:'模块合并', module_create:'新建模块',
+  module_move:'模块挂父', module_move_batch:'批量挂父',
+  module_reassign:'碎片归位', module_delete:'删除模块', undo:'撤销'};
+var state = {plans:[], plan:null, tab:'pending_courses', modules:[], audit:null, target:null,
+  sel:{}, rows:[], focus:-1, pdf:{page:1, hl:'', full:false}, log:[], counts:{},
+  collapsed:{}, collapsedPlan:null,
+  drafts:[], draft:null, sources:[], user:null, index:null};
+
+function $(s){ return document.querySelector(s); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function api(path, opts){
+  opts = opts || {};
+  if (opts.body && typeof opts.body !== 'string') { opts.body = JSON.stringify(opts.body); }
+  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers||{});
+  return fetch(path, opts).then(function(r){
+    return r.text().then(function(t){
+      var v = null; try { v = t ? JSON.parse(t) : null; } catch(e) { v = t; }
+      if (!r.ok) {
+        if (r.status === 401) { location.href = '/login'; }
+        var msg = (v && v.detail) ? (typeof v.detail === 'string' ? v.detail : JSON.stringify(v.detail)) : ('HTTP ' + r.status);
+        throw new Error(msg);
+      }
+      return v;
+    });
+  });
+}
+function post(path, body){ return api(path, {method:'POST', body:body}); }
+
+function toast(msg, kind, undoId){
+  var box = document.createElement('div');
+  box.className = 'toast ' + (kind||'');
+  box.innerHTML = '<span class="m">' + esc(msg) + '</span>';
+  if (undoId) {
+    var u = document.createElement('button');
+    u.textContent = '撤销';
+    u.onclick = function(){ box.remove(); doUndo(undoId); };
+    box.appendChild(u);
+  }
+  var x = document.createElement('button');
+  x.textContent = '×';
+  x.onclick = function(){ box.remove(); };
+  box.appendChild(x);
+  $('#toasts').appendChild(box);
+  setTimeout(function(){ if (box.parentNode) box.remove(); }, undoId ? 12000 : 6000);
+}
+
+function dialog(title, bodyHtml, buttons){
+  $('#dlgTitle').textContent = title;
+  $('#dlgBody').innerHTML = bodyHtml;
+  var ft = $('#dlgFoot'); ft.innerHTML = '';
+  buttons.forEach(function(b){
+    var el = document.createElement('button');
+    el.textContent = b.label;
+    if (b.cls) el.className = b.cls;
+    el.onclick = function(){ b.onClick(el); };
+    ft.appendChild(el);
+  });
+  $('#dlg').classList.add('on'); $('#mask').classList.add('on');
+}
+function closeDialog(){ $('#dlg').classList.remove('on'); $('#mask').classList.remove('on'); }
+$('#mask').onclick = function(){ closeDialog(); closeLog(); };
+
+function loadOverview(){
+  return api('/api/overview').then(function(d){
+    state.plans = d.plans || [];
+    state.overviewTotals = d.totals || {};
+    var sel = $('#planSel'), cur = state.plan;
+    sel.innerHTML = '';
+    state.plans.forEach(function(p){
+      var o = document.createElement('option');
+      o.value = p.plan_id;
+      o.textContent = p.plan_id + ' · ' + p.major + ' ' + p.year + '（待审 ' + p.pending_courses + '）';
+      sel.appendChild(o);
+    });
+    if (cur == null) cur = (state.plans[0] || {}).plan_id;
+    var want = null;
+    try { want = new URLSearchParams(location.search).get('plan'); } catch (e) {}
+    if (want && state.plans.some(function(x){ return String(x.plan_id) === String(want); })) cur = +want;
+    sel.value = cur;
+    state.plan = +cur;
+    var p = state.plans.filter(function(x){ return x.plan_id === state.plan; })[0] || {};
+    state.counts = p;
+    $('#stPend').textContent = p.pending_courses || 0;
+    $('#stVer').textContent = p.verified_courses || 0;
+    $('#stHuman').textContent = p.human_courses || 0;
+    var tot = p.total_courses || 1;
+    var hv = Math.round(((p.verified_courses||0) - (p.human_courses||0)) / tot * 1000)/10;
+    var hh = Math.round((p.human_courses||0) / tot * 1000)/10;
+    $('#barV').style.width = Math.max(0, hv) + '%';
+    $('#barH').style.width = hh + '%';
+    $('#bar').title = '已核 ' + (p.verified_courses||0) + ' / ' + tot + '（其中人工 ' + (p.human_courses||0) + '）';
+  });
+}
+
+function treeCollapseKey(){ return 'modCollapsed:' + state.plan; }
+function loadCollapse(){
+  try { state.collapsed = JSON.parse(localStorage.getItem(treeCollapseKey()) || '{}') || {}; }
+  catch (e) { state.collapsed = {}; }
+}
+function saveCollapse(){
+  try { localStorage.setItem(treeCollapseKey(), JSON.stringify(state.collapsed)); } catch (e) {}
+}
+
+function loadModules(){
+  return Promise.all([
+    api('/api/plans/' + state.plan + '/modules'),
+    api('/api/plans/' + state.plan + '/tree_audit').catch(function(){ return null; })
+  ]).then(function(res){
+    state.modules = res[0] || [];
+    state.audit = res[1];
+    if (state.collapsedPlan !== state.plan) { state.collapsedPlan = state.plan; loadCollapse(); }
+    renderTree();
+  });
+}
+
+function auditOf(m){
+  var a = state.audit;
+  if (!a || !a.available || !a.items) return null;
+  return a.items[String(m.id)] || null;
+}
+
+function renderTreeHead(rootCount){
+  var el = $('#treeHead');
+  if (!el) return;
+  var a = state.audit;
+  if (!a || !a.available) { el.className = 'head'; el.textContent = ''; el.title = ''; return; }
+  var bad = a.roots_actual !== a.roots_expected;
+  el.className = 'head' + (bad ? ' bad' : '');
+  var tail = [];
+  if (a.misplaced) tail.push('错层 ' + a.misplaced);
+  if (a.unmatched) tail.push('未对上 ' + a.unmatched);
+  el.textContent = '根 ' + rootCount + '/' + a.roots_expected +
+    (tail.length ? '（' + tail.join('，') + '）' : '');
+  el.title = '「十一」canonical 目标：' + a.roots_expected + ' 个一级模块、共 ' +
+    a.targets + ' 个模块；当前 ' + rootCount + ' 个根' +
+    (a.misplaced ? '、' + a.misplaced + ' 个层级错位' : '') +
+    (a.unmatched ? '、' + a.unmatched + ' 个对不上十一' : '');
+}
+
+function treeModel(){
+  var byId = {}, kids = {}, roots = [];
+  state.modules.forEach(function(m){ byId[m.id] = m; });
+  state.modules.forEach(function(m){
+    if (m.parent_id && byId[m.parent_id]) (kids[m.parent_id] = kids[m.parent_id] || []).push(m);
+    else roots.push(m);
+  });
+  function agg(m){
+    var all = m.n_courses || 0, pend = (m.n_courses || 0) - (m.n_verified || 0);
+    (kids[m.id] || []).forEach(function(k){ var a = agg(k); all += a.all; pend += a.pend; });
+    m._all = all; m._pend = pend;
+    return {all: all, pend: pend};
+  }
+  roots.forEach(agg);
+  return {roots: roots, kids: kids, byId: byId};
+}
+
+function renderTree(){
+  var q = ($('#modFilter').value || '').trim().toLowerCase();
+  var t = treeModel();
+  var box = $('#tree');
+  box.innerHTML = '';
+  var vis = null;
+  if (q) {
+    vis = {};
+    (function walk(m){
+      var ok = (m.name || '').toLowerCase().indexOf(q) >= 0 ||
+               (m.path || '').toLowerCase().indexOf(q) >= 0;
+      var hitKid = false;
+      (t.kids[m.id] || []).forEach(function(k){ if (walk(k)) hitKid = true; });
+      if (ok || hitKid) vis[m.id] = true;
+      return ok || hitKid;
+    });
+    t.roots.forEach(walk);
+  }
+  var shown = 0;
+  function draw(m, depth){
+    if (vis && !vis[m.id]) return;
+    var kk = t.kids[m.id] || [];
+    var collapsed = !!state.collapsed[m.id];
+    if (q) collapsed = false;
+    var d = document.createElement('div');
+    d.className = 'mod' + (depth === 0 ? ' root' : '') +
+      (state.target && state.target.module_id === m.id ? ' sel' : '');
+    d.style.paddingLeft = (4 + depth * 12) + 'px';
+    var tot = kk.length ? (m._all || 0) : (m.n_courses || 0);
+    var pend = kk.length ? (m._pend || 0) : ((m.n_courses || 0) - (m.n_verified || 0));
+    var tip = m.path + (kk.length ? ('（本模块 ' + (m.n_courses||0) + ' 门，含子模块共 ' + tot + ' 门）') : '');
+    d.innerHTML = '<span class="tg">' + (kk.length ? (collapsed ? '▸' : '▾') : '') + '</span>' +
+      '<span class="nm" title="' + esc(tip) + '">' + esc(m.name) + '</span>' + fragFlag(m) + lvBadge(m, depth) +
+      '<span class="cnt' + (pend>0?' has':'') + '">' + tot + (pend>0 ? '/' + pend + '?' : '') + '</span>' +
+      '<button class="mv" title="挂到别的模块下 / 提升为一级（' + (m.parent_id ? '当前在子级' : '当前是一级根') + '）">⇅</button>' +
+      '<button class="mg" title="合并到另一个模块：课程/子模块整体迁过去（可顺手拼接断裂的模块名）">⇄</button>' +
+      '<button class="edit" title="改名（修复错字/断字）">✎</button>' +
+      '<button class="del" title="删除空碎片（0 课程、0 子模块；有内容的请用 ⇄ 合并）">✕</button>';
+    d.querySelector('.tg').onclick = function(ev){
+      ev.stopPropagation();
+      if (!kk.length) return;
+      state.collapsed[m.id] = !collapsed;
+      saveCollapse(); renderTree();
+    };
+    d.onclick = function(ev){
+      if (ev.target.tagName === 'BUTTON' || ev.target.className === 'tg') return;
+      setTarget(m.id, m.name);
+    };
+    d.querySelector('.edit').onclick = function(ev){ ev.stopPropagation(); renameModule(m); };
+    d.querySelector('.mv').onclick = function(ev){ ev.stopPropagation(); moveModule(m); };
+    d.querySelector('.mg').onclick = function(ev){ ev.stopPropagation(); mergeModule(m); };
+    d.querySelector('.del').onclick = function(ev){ ev.stopPropagation(); deleteModule(m); };
+    box.appendChild(d);
+    shown++;
+    if (!collapsed) kk.forEach(function(k){ draw(k, depth + 1); });
+  }
+  t.roots.forEach(function(m){ draw(m, 0); });
+  if (!shown) box.innerHTML = '<div class="empty">' + (q ? '没有匹配的模块' : '无模块') + '</div>';
+  renderTreeHead(t.roots.length);
+}
+
+function lvBadge(m, depth){
+  var a = auditOf(m);
+  if (!a) return '';
+  if (a.exp_depth === null || a.exp_depth === undefined) {
+    return '<span class="lv unk" title="对不上「十一」的 canonical 路径：模块名可能是碎片，需要合并到正确模块">未对上</span>';
+  }
+  var exp = a.exp_depth + 1, off = (a.exp_depth !== depth);
+  var tip = '「十一」要求：第 ' + exp + ' 级' + (a.canonical_path ? ('，路径 ' + a.canonical_path) : '');
+  if (a.rename_to) tip += '；模块名应为「' + a.rename_to + '」';
+  if (off) tip += '　现状挂在第 ' + (depth + 1) + ' 级，需用 ⇅ 调整';
+  return '<span class="lv' + (off ? ' off' : '') + '" title="' + esc(tip) + '">L' + exp + '</span>';
+}
+
+function fragFlag(m){
+  var nm = m.name || '';
+  if (nm.length <= 2) {
+    return '<span class="flag warn" title="模块名只有 ' + nm.length + ' 个字，可能是竖排/跨页识别被切碎的残片：用 ⇄ 合并到正确模块（可拼接名称），或 ✎ 改名">碎</span>';
+  }
+  if (!(m.n_courses || 0) && !(m.n_children || 0)) {
+    return '<span class="flag" title="空模块：0 课程、0 子模块。可能是识别残片：可 ✕ 删除，或 ⇄ 合并到相邻模块">空</span>';
+  }
+  return '';
+}
+
+function setTarget(mid, name){
+  state.target = (mid == null) ? null : {module_id:mid, name:name};
+  if (state.target) {
+    var byId = {};
+    state.modules.forEach(function(m){ byId[m.id] = m; });
+    var cur = byId[state.target.module_id], guard = 0;
+    while (cur && cur.parent_id && byId[cur.parent_id] && guard++ < 30) {
+      delete state.collapsed[cur.parent_id];
+      cur = byId[cur.parent_id];
+    }
+    saveCollapse();
+  }
+  renderTree(); renderToolbar();
+  if (state.rows.length) renderList();
+}
+
+function renameModule(m){
+  dialog('模块改名：' + m.name,
+    '<div style="color:#5b6572;margin-bottom:8px">当前路径：' + esc(m.path) + '</div>' +
+    '<input type="text" id="rnName" style="width:100%" value="' + esc(m.name) + '">' +
+    '<div style="color:#5b6572;font-size:12px;margin-top:8px">改名会按旧路径前缀同步子模块的 path；可在日志里撤销。</div>',
+    [{label:'取消', onClick: closeDialog},
+     {label:'确定改名', cls:'primary', onClick: function(btn){
+        var nm = ($('#rnName').value || '').trim();
+        if (!nm) return;
+        btn.disabled = true;
+        post('/api/decide/module_rename', {plan_id: state.plan, module_id: m.id, name: nm,
+            rationale: '控制台改名：' + m.name + '→' + nm})
+          .then(function(r){ closeDialog(); toast('模块改名：' + r.old_name + '→' + r.name, 'ok', r.action_id);
+            if (state.target && state.target.module_id === m.id) state.target.name = r.name;
+            return loadModules().then(loadTab); })
+          .catch(function(e){ btn.disabled = false; toast('改名失败：' + e.message, 'bad'); });
+     }}]);
+}
+
+function openLevelAudit(){
+  api('/api/level_audit?plan_id=' + state.plan).then(function(d){
+    var rows = d.plan || [];
+    var tf = d.plan_totals || {};
+    var gt = d.totals || {};
+    var html = '<div style="color:#5b6572;font-size:12px;margin-bottom:8px">' +
+      '全库可疑根模块 <b>' + (gt.suspect_modules||0) + '</b> 个 / 涉及课程 <b>' + (gt.suspect_courses||0) +
+      '</b> 行；本方案 <b>' + (tf.suspects||0) + '</b> 个（可自动挂父 ' + (tf.fixable||0) + ' 个，涉及 ' + (tf.courses||0) + ' 行课程）。' +
+      '判定依据：该模块名在其他方案里多数以“某父 / 自己”的二级形态出现。</div>';
+    if (!rows.length) {
+      html += '<div class="empty">本方案没有发现疑似错层的根模块</div>';
+    } else {
+      html += '<div id="lvList">';
+      rows.forEach(function(x){
+        html += '<div class="lvrow" data-mid="' + x.module_id + '" style="display:flex;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--line)">' +
+          '<span class="nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">' + esc(x.name) +
+          '</span><span class="cnt" style="color:var(--muted);font-size:11px">' + x.n_courses + ' 课</span>' +
+          '<span style="color:#5b6572;font-size:12px">→ ' + esc(x.suggest_parent) + '</span>' +
+          (x.target_id
+            ? '<button class="lvgo" data-mid="' + x.module_id + '" data-tid="' + x.target_id + '" data-par="' + esc(x.suggest_parent) + '">挂父</button>'
+            : '<button class="lvcreate" data-mid="' + x.module_id + '" data-par="' + esc(x.suggest_parent) + '" title="本方案还没有「' + esc(x.suggest_parent) + '」模块：先建一级模块，再把这个挂进去">建父并挂</button>') +
+          '</div>';
+      });
+      html += '</div>';
+    }
+    dialog('层级体检 · 本方案', html,
+      [{label:'关闭', onClick: closeDialog},
+       {label:'一键修复可自动的（' + (tf.fixable||0) + '）', cls:'primary', onClick: function(btn){
+          var items = rows.filter(function(x){ return x.target_id; })
+            .map(function(x){ return {module_id: x.module_id, new_parent_id: x.target_id}; });
+          if (!items.length) { toast('没有可自动修复的项', 'bad'); return; }
+          btn.disabled = true;
+          post('/api/decide/module_move_batch', {plan_id: state.plan, items: items,
+              rationale: '层级体检一键挂父（' + items.length + ' 个）', confirm_large: true})
+            .then(function(r){ closeDialog(); toast('已挂父 ' + r.moved + ' 个模块', 'ok', r.action_id);
+              return loadModules().then(loadTab); })
+            .catch(function(e){ btn.disabled = false; toast('修复失败：' + e.message, 'bad'); });
+       }}]);
+    Array.prototype.forEach.call(document.querySelectorAll('#lvList .lvcreate'), function(b){
+      b.onclick = function(){
+        var mid = +b.getAttribute('data-mid'), par = b.getAttribute('data-par');
+        b.disabled = true;
+        post('/api/decide/module_create', {plan_id: state.plan, name: par, parent_id: null,
+            rationale: '层级体检：补齐缺失的父模块「' + par + '」'})
+          .then(function(cr){
+            return post('/api/decide/module_move', {plan_id: state.plan, module_id: mid,
+                new_parent_id: cr.module_id, rationale: '层级体检：挂到新建的「' + par + '」'})
+              .then(function(mv){ return {cr: cr, mv: mv}; });
+          })
+          .then(function(x){ closeDialog();
+            toast('已建父「' + x.cr.name + '」并挂入：' + x.mv.path, 'ok', x.mv.action_id);
+            return loadModules().then(loadTab); })
+          .catch(function(e){ b.disabled = false; toast('失败：' + e.message, 'bad'); });
+      };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('#lvList .lvgo'), function(b){
+      b.onclick = function(){
+        var mid = +b.getAttribute('data-mid'), tid = +b.getAttribute('data-tid');
+        var nm = b.getAttribute('data-par');
+        b.disabled = true;
+        post('/api/decide/module_move', {plan_id: state.plan, module_id: mid,
+            new_parent_id: tid, rationale: '层级体检：挂到「' + nm + '」'})
+          .then(function(r){ closeDialog(); toast('已挂父：' + r.path, 'ok', r.action_id);
+            return loadModules().then(loadTab); })
+          .catch(function(e){ b.disabled = false; toast('失败：' + e.message, 'bad'); });
+      };
+    });
+  }).catch(function(e){ toast('层级体检失败：' + e.message, 'bad'); });
+}
+
+function parentOptions(selId, exclude){
+  var opts = ['<option value=""' + (selId == null ? ' selected' : '') + '>（一级根模块）</option>'];
+  state.modules.slice().sort(function(a,b){
+    return String(a.path||'').localeCompare(String(b.path||''), 'zh');
+  }).forEach(function(x){
+    if (exclude && x.id === exclude.id) return;
+    if (exclude && String(x.path||'').indexOf(exclude.path + ' / ') === 0) return;
+    if (selId === x.id) return;
+    var d = x.depth || 0;
+    var lab = (d ? new Array(d + 1).join('　') + '└ ' : '') + (x.name || x.path);
+    opts.push('<option value="' + x.id + '" title="' + esc(x.path || x.name) + '">' + esc(lab) + '</option>');
+  });
+  return opts.join('');
+}
+
+function createModule(parent){
+  var defParent = parent ? parent.module_id : null;
+  dialog('新建模块',
+    '<div style="color:#5b6572;font-size:12px;margin-bottom:6px">父模块（留空 = 一级根模块）</div>' +
+    '<select id="nmParent" style="width:100%;margin-bottom:8px">' + parentOptions(defParent) + '</select>' +
+    '<input type="text" id="nmName" placeholder="模块名，例如 专业类基础课程" style="width:100%">' +
+    '<div style="color:#5b6572;font-size:12px;margin-top:8px">用于补齐被竖排切碎、整体缺失的模块；当前勾选的待审课程会迁入新模块。创建后自动选中该模块，可直接「确认当前行 → 目标模块」。</div>',
+    [{label:'取消', onClick: closeDialog},
+     {label:'创建', cls:'primary', onClick: function(btn){
+        var nm = ($('#nmName').value || '').trim();
+        if (!nm) return;
+        btn.disabled = true;
+        var pv = $('#nmParent').value;
+        var codes = selCodes();
+        post('/api/decide/module_create', {plan_id: state.plan, name: nm,
+            parent_id: pv ? +pv : null, move_course_codes: codes,
+            rationale: '控制台新建模块：' + nm})
+          .then(function(r){ closeDialog();
+            toast('已新建模块 ' + r.path + (r.moved_courses ? '，并迁入 ' + r.moved_courses + ' 门课' : ''), 'ok', r.action_id);
+            state.sel = {};
+            state.target = {module_id: r.module_id, name: r.name};
+            return loadModules().then(loadTab).then(loadOverview); })
+          .catch(function(e){ btn.disabled = false; toast('新建失败：' + e.message, 'bad'); });
+     }}]);
+}
+
+function moveModule(m){
+  dialog('调整层级：' + m.path,
+    '<div style="color:#5b6572;font-size:12px;margin-bottom:6px">挂到哪个父模块下（改空 = 提升为一级根模块）</div>' +
+    '<select id="mvParent" style="width:100%">' + parentOptions(m.parent_id, m) + '</select>' +
+    '<div style="color:#5b6572;font-size:12px;margin-top:8px">整棵子树的 path 会同步重写；子模块不能挂到自己的子孙下。可在日志一键撤销。</div>',
+    [{label:'取消', onClick: closeDialog},
+     {label:'调整层级', cls:'primary', onClick: function(btn){
+        var pv = $('#mvParent').value;
+        var pid = pv ? +pv : null;
+        if (pid === (m.parent_id || null)) { toast('层级没有变化', 'bad'); return; }
+        btn.disabled = true;
+        post('/api/decide/module_move', {plan_id: state.plan, module_id: m.id,
+            new_parent_id: pid,
+            rationale: '控制台调整层级：' + m.path + ' → ' + (pid ? ('挂在 #' + pid + ' 下') : '一级根')})
+          .then(function(r){ closeDialog();
+            toast('层级已调整：' + r.path + (r.moved_children ? '（同步 ' + r.moved_children + ' 个子模块）' : ''), 'ok', r.action_id);
+            if (state.target && state.target.module_id === m.id) state.target.name = r.name;
+            return loadModules().then(loadTab); })
+          .catch(function(e){ btn.disabled = false; toast('调整失败：' + e.message, 'bad'); });
+     }}]);
+}
+
+function mergeModule(m){
+  var others = state.modules.filter(function(x){
+    return x.id !== m.id && String(x.path || '').indexOf(m.path + ' / ') !== 0;
+  }).map(function(x){
+    var s = Math.abs((x.source_page || 0) - (m.source_page || 0));
+    // 跨页断字：前缀通常在前一页，后缀在下一页；同等距离优先选前一页
+    if ((x.source_page || 0) === (m.source_page || 0) - 1) s -= 5;
+    if (m.parent_id && x.parent_id === m.parent_id) s -= 50;
+    s += 8 * (String(x.path || '').split(' / ').length - 1); // 优先同级根模块，避免把课程并进别人的子模块
+    return {m: x, s: s};
+  }).sort(function(a,b){
+    return a.s - b.s || String(a.m.path||'').localeCompare(String(b.m.path||''), 'zh');
+  });
+  if (!others.length) { toast('本方案没有可合并的目标模块', 'bad'); return; }
+  var opts = others.map(function(o){
+    var x = o.m;
+    return '<option value="' + x.id + '" data-name="' + esc(x.name) + '"' +
+      (o === others[0] ? ' selected' : '') + '>' + esc(x.path) + '</option>';
+  }).join('');
+  dialog('合并模块：' + m.name,
+    '<div style="color:#5b6572;font-size:12px;line-height:1.7;margin-bottom:8px">' +
+      '把本模块作为<b>源</b>并入目标：课程、子模块、学分要求整体迁移，源模块删除（可在日志撤销）。' +
+      '<br>用于同一段文字被识别成两截（如「实践教学」+「课程」）、或重复的同名模块。</div>' +
+    '<select id="mgTarget" style="width:100%;margin-bottom:8px">' + opts + '</select>' +
+    '<label style="display:flex;gap:6px;align-items:center;font-size:13px">' +
+      '<input type="checkbox" id="mgJoin" checked> 拼接名称：目标名 + 源名（修复断字）</label>' +
+    '<div id="mgPreview" style="margin-top:8px;font-size:13px;color:#0b4bb5"></div>' +
+    '<div style="color:#5b6572;font-size:12px;margin-top:8px">顺序：目标「实践教学」+ 源「课程」=「实践教学课程」。如果预览顺序反了，交换两个模块再操作。</div>',
+    [{label:'取消', onClick: closeDialog},
+     {label:'合并', cls:'primary', onClick: function(btn){
+        var sel = $('#mgTarget'), tid = +sel.value;
+        var tn = sel.options[sel.selectedIndex].getAttribute('data-name');
+        var join = $('#mgJoin').checked;
+        var newName = tn + m.name;
+        btn.disabled = true;
+        post('/api/decide/module_merge', {plan_id: state.plan, source_module_id: m.id,
+            target_module_id: tid,
+            rationale: '控制台合并：' + m.name + ' → ' + tn + (join ? '，拼接名 ' + newName : '')})
+          .then(function(r){
+            if (!join) return {merge: r};
+            return post('/api/decide/module_rename', {plan_id: state.plan,
+                module_id: tid, name: newName,
+                rationale: '合并后拼接断裂名称：' + tn + ' + ' + m.name + ' = ' + newName})
+              .then(function(rn){ return {merge: r, rename: rn}; });
+          })
+          .then(function(x){
+            closeDialog();
+            var aid = x.rename ? x.rename.action_id : x.merge.action_id;
+            toast('已合并 ' + m.name + ' → ' + tn + (x.rename ? '，并改名为 ' + x.rename.name : ''),
+                  'ok', aid);
+            if (state.target && state.target.module_id === m.id) state.target = null;
+            return loadModules().then(loadOverview).then(loadTab);
+          })
+          .catch(function(e){ btn.disabled = false; toast('合并失败：' + e.message, 'bad'); });
+     }}]);
+  function preview(){
+    var sel = $('#mgTarget');
+    var tn = sel.options[sel.selectedIndex].getAttribute('data-name');
+    $('#mgPreview').textContent = '合并后模块名：' + (tn + ($('#mgJoin').checked ? m.name : ''));
+  }
+  $('#mgTarget').onchange = preview;
+  $('#mgJoin').onchange = preview;
+  preview();
+}
+
+function deleteModule(m){
+  if ((m.n_courses || 0) + (m.n_children || 0) > 0) {
+    dialog('不能直接删除：' + m.name,
+      '<div style="color:#5b6572;font-size:12px;line-height:1.8">' +
+        '路径：' + esc(m.path) + '<br>本模块还有 <b>' + (m.n_courses || 0) + ' 门课程、' + (m.n_children || 0) + ' 个子模块</b>。' +
+        '<br>直接删除会把课程变成未归属，所以只允许删除空碎片。' +
+        '<br>请用「合并」：课程/子模块会整体迁到目标模块，不会丢。</div>',
+      [{label:'取消', onClick: closeDialog},
+       {label:'改为合并到…', cls:'primary', onClick: function(){ closeDialog(); mergeModule(m); }}]);
+    return;
+  }
+  dialog('删除模块：' + m.name,
+    '<div style="color:#5b6572;font-size:12px;line-height:1.7">' +
+      '路径：' + esc(m.path) + '<br>本模块：' + (m.n_courses || 0) + ' 门课程，' + (m.n_children || 0) + ' 个子模块。' +
+      '<br><br>只有 <b>0 课程且 0 子模块</b> 的空碎片才能直接删除（例如竖排字被切成单独一行的残片）。' +
+      '有内容请先「⇄ 合并」到目标模块，课程不会丢。</div>',
+    [{label:'取消', onClick: closeDialog},
+     {label:'确认删除', cls:'primary', onClick: function(btn){
+        btn.disabled = true;
+        post('/api/decide/module_delete', {plan_id: state.plan, module_id: m.id,
+            rationale: '控制台删除碎片模块：' + m.path})
+          .then(function(r){ closeDialog(); toast('已删除模块 ' + r.name, 'ok', r.action_id);
+            if (state.target && state.target.module_id === m.id) state.target = null;
+            return loadModules().then(loadOverview).then(loadTab); })
+          .catch(function(e){ btn.disabled = false; closeDialog(); toast(e.message, 'bad'); });
+     }}]);
+}
+
+function loadTab(){
+  if (state.tab === 'ingest') { return loadIngest(); }
+  var pid = state.plan;
+  return api('/api/plans/' + pid + '/items?kind=' + state.tab).then(function(d){
+    state.rows = Array.isArray(d) ? d : (d.items || []);
+    state.focus = state.rows.length ? 0 : -1;
+    var keep = state.sel; state.sel = {};
+    state.rows.forEach(function(r){ if (keep[r.course_code]) state.sel[r.course_code] = true; });
+    renderTabs(); renderToolbar(); renderList();
+    if (state.rows.length) showPdfFor(state.rows[0]);
+  }).catch(function(e){
+    state.rows = []; renderList(); toast('载入失败：' + e.message, 'bad');
+  });
+}
+
+function tabCount(k){
+  var p = state.counts || {};
+  if (k === 'ingest') return (state.drafts || []).filter(function(d){ return d.status === 'draft'; }).length;
+  if (k === 'pending_courses') return p.pending_courses || 0;
+  if (k === 'human_reviewed') return p.human_courses || 0;
+  if (k === 'requirement_modules') return p.requirement_open || 0;
+  if (k === 'duplicate_modules') return p.duplicate_modules || 0;
+  if (k === 'pending_rules') return p.pending_rules || 0;
+  if (k === 'scope_requirements') return p.scope_open || 0;
+  if (k === 'audit') return p.audit_suspects || 0;
+  return 0;
+}
+
+function renderTabs(){
+  var box = $('#tabs'); box.innerHTML = '';
+  TABS.forEach(function(t){
+    var b = document.createElement('button');
+    b.className = 'tab' + (state.tab === t.k ? ' on' : '');
+    b.innerHTML = esc(t.t) + '<span class="n">' + tabCount(t.k) + '</span>';
+    b.onclick = function(){ state.tab = t.k; state.sel = {}; loadTab(); };
+    box.appendChild(b);
+  });
+}
+
+function selCodes(){
+  return Object.keys(state.sel);
+}
+
+function renderToolbar(){
+  var tb = $('#toolbar'); tb.innerHTML = '';
+  if (state.tab === 'ingest') { return renderIngestToolbar(tb); }
+  if (state.tab === 'pending_courses' || state.tab === 'human_reviewed') {
+    var all = state.rows.map(function(r){ return r.course_code; });
+    var n = selCodes().length;
+    var mk = function(label, fn, cls, title){
+      var b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
+      if (title) b.title = title; b.onclick = fn; tb.appendChild(b); return b;
+    };
+    mk(n === all.length && all.length ? '取消全选' : '全选', function(){
+      if (n === all.length) state.sel = {}; else { state.sel = {}; all.forEach(function(c){ state.sel[c] = true; }); }
+      renderToolbar(); renderList();
+    });
+    var span = document.createElement('span'); span.style.color = '#5b6572'; span.textContent = '已选 ' + n + ' / ' + state.rows.length;
+    tb.appendChild(span);
+
+    var tgt = document.createElement('span');
+    tgt.className = 'tgt' + (state.target ? ' has' : '');
+    if (state.target) {
+      tgt.innerHTML = '目标：<b>' + esc(state.target.name) + '</b>';
+      var x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.title = '清除目标';
+      x.onclick = function(){ setTarget(null); };
+      tgt.appendChild(x);
+    } else {
+      tgt.textContent = '目标：未选择';
+    }
+    tb.appendChild(tgt);
+
+    if (state.tab === 'pending_courses') {
+      var lb = document.createElement('label'); lb.className = 'sw';
+      lb.innerHTML = '<input type="checkbox" id="ovr"> 允许改判（覆盖已核行）';
+      tb.appendChild(lb);
+      var inferOk = state.rows.filter(function(r){ return r.inferred_state === 'ok'; }).length;
+      var fr = state.rows[state.focus];
+      if (n) mk('确认所选推断（' + n + ' 条）', confirmInferred, '', '只处理勾选行：按「当前推断=」解析出的模块逐条落库');
+      else mk('一键确认全部可推断（' + inferOk + ' 条）', confirmInferred, inferOk ? 'primary' : '', '把本方案所有「推断可一键」的行按推断模块落库，执行后可在日志整次撤销');
+      mk(n ? '确认所选（' + n + '）→ 目标模块' : (fr ? '确认当前行 → 目标模块' : '确认所选 → 目标模块'),
+         batchDecide, state.target ? 'primary' : '', '把课程归到左侧选中的目标模块（跨表/跨类别会强制二次确认）');
+      mk('新建子模块', function(){ createModule(state.target); }, '',
+         '在左侧目标模块下新建子模块（先点模块树选中目标）；要建一级模块请用模块树的「＋根模块」');
+    } else {
+      mk('撤回所选人工裁定', function(){ resetCourses(selCodes()); }, '', '退回 pending，保留原待审理由；可撤销');
+    }
+    if (state.counts && state.counts.pending_courses) {
+      var nx = document.createElement('button'); nx.className = 'ghost'; nx.textContent = '下一条';
+      nx.onclick = function(){ moveFocus(1); }; tb.appendChild(nx);
+    }
+  } else {
+    var info = document.createElement('span');
+    info.style.color = '#5b6572';
+    info.textContent = '共 ' + state.rows.length + ' 行（只读视图；批量改动请回「待审课程」页）';
+    tb.appendChild(info);
+  }
+}
+
+function dupOf(r){
+  if (!r.code_rows || r.code_rows < 2) return '';
+  return '<span class="bg dup" title="本方案里课程码 ' + esc(r.course_code) + ' 共出现 ' + r.code_rows +
+    ' 行（其中已验证 ' + (r.code_verified || 0) + ' 行）。确认只改当前这一行，不会动其它行。">同码 ' +
+    r.code_rows + ' 行</span>';
+}
+
+function badgeOf(r){
+  if (r.inferred_state === 'ok') return '<span class="bg ok">推断可一键</span>';
+  if (r.inferred_state === 'ambiguous') return '<span class="bg amb">推断命中多个</span>';
+  return '<span class="bg none">无推断</span>';
+}
+
+function candChips(r){
+  var cs = (r.candidates || []).slice(0, 4);
+  if (!cs.length) return '';
+  return cs.map(function(c){
+    var cur = state.target && state.target.module_id === c.module_id ? ' cur' : '';
+    return '<button class="chip' + cur + '" data-mid="' + c.module_id + '" data-name="' + esc(c.name) +
+      '" title="' + esc(c.name + (c.why ? '（' + c.why + '）' : '')) + '">' + esc(c.name) + '</button>';
+  }).join('');
+}
+
+function renderList(){
+  var box = $('#list'); box.innerHTML = '';
+  if (state.tab === 'ingest') { return renderIngest(box); }
+  if (state.tab === 'requirement_modules') { return renderRequirements(box); }
+  if (!state.rows.length) {
+    box.innerHTML = '<div class="empty">' + (state.tab === 'pending_courses' ? '本方案没有待审课程 🎉' : '没有数据') + '</div>';
+    return;
+  }
+  if (state.tab === 'pending_courses') {
+    state.rows.forEach(function(r, i){
+      var card = document.createElement('div');
+      card.className = 'row' + (state.focus === i ? ' focus' : '');
+      card.dataset.i = i;
+      var checked = state.sel[r.course_code] ? ' checked' : '';
+      card.innerHTML =
+        '<label class="chk"><input type="checkbox" data-code="' + esc(r.course_code) + '"' + checked + '></label>' +
+        '<div class="b">' +
+          '<div class="l1"><span class="code">' + esc(r.course_code) + '</span>' +
+            '<span class="nm">' + esc(r.course_name) + '</span>' + badgeOf(r) + dupOf(r) + '</div>' +
+          '<div class="l2"><span>' + esc(r.credits) + ' 学分</span><span>' + esc(r.course_category) + '</span>' +
+            '<span>' + esc(r.course_nature) + '</span><span>学期 ' + esc(r.semester_raw) + '</span>' +
+            '<span>p' + esc(r.source_page) + '</span>' +
+            (r.inferred_raw ? '<span class="inf" title="系统推断（可一键确认）">→ ' + esc(r.inferred_raw) + '</span>' : '') +
+          '</div>' +
+          (candChips(r) ? '<div class="l3">' + candChips(r) + '</div>' : '') +
+        '</div>' +
+        '<div class="ops">' +
+          '<button data-act="confirm"' + (state.target || r.inferred_state === 'ok' ? ' class="primary"' : '') + '>' +
+            (state.target ? '确认到目标' : (r.inferred_state === 'ok' ? '确认推断' : '确认')) + '</button>' +
+          '<button data-act="ctx">PDF</button>' +
+        '</div>';
+      box.appendChild(card);
+    });
+    box.querySelectorAll('input[type=checkbox]').forEach(function(cb){
+      cb.onchange = function(){
+        if (cb.checked) state.sel[cb.dataset.code] = true; else delete state.sel[cb.dataset.code];
+        renderToolbar();
+      };
+    });
+    box.querySelectorAll('.chip').forEach(function(ch){
+      ch.onclick = function(ev){
+        ev.stopPropagation();
+        var mid = +ch.dataset.mid, name = ch.dataset.name;
+        setTarget(mid, name);
+        var card = ch.closest('.row');
+        var code = card.querySelector('input[type=checkbox]').dataset.code;
+        var rr = state.rows[+card.dataset.i];
+        decideCodes([code], rr && rr.id ? {rowIds: [rr.id]} : {});
+      };
+    });
+    box.querySelectorAll('.row').forEach(function(card){
+      var i = +card.dataset.i;
+      card.onclick = function(ev){
+        if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'BUTTON') return;
+        focusRow(i);
+      };
+      card.querySelector('[data-act=ctx]').onclick = function(){ focusRow(i); };
+      card.querySelector('[data-act=confirm]').onclick = function(){
+        var r = state.rows[i];
+        if (state.target) {
+          decideCodes([r.course_code], {rowIds: [r.id]});
+        } else if (r.inferred_state === 'ok' && r.inferred_module_id) {
+          post('/api/decide/course_inferred', {plan_id: state.plan, course_codes: [r.course_code],
+              rationale: '确认推断：' + (r.inferred_raw || '')})
+            .then(function(res){ afterAction('已确认推断：' + r.course_name, res.action_id); })
+            .catch(function(e){ toast('失败：' + e.message, 'bad'); });
+        } else {
+          toast('这行没有可一键的推断：先在左侧选目标模块或点候选芯片', 'bad');
+        }
+      };
+    });
+  } else if (state.tab === 'human_reviewed') {
+    state.rows.forEach(function(r, i){
+      var card = document.createElement('div');
+      card.className = 'row' + (state.focus === i ? ' focus' : '');
+      card.dataset.i = i;
+      var checked = state.sel[r.course_code] ? ' checked' : '';
+      card.innerHTML =
+        '<label class="chk"><input type="checkbox" data-code="' + esc(r.course_code) + '"' + checked + '></label>' +
+        '<div class="b"><div class="l1"><span class="code">' + esc(r.course_code) + '</span>' +
+          '<span class="nm">' + esc(r.course_name) + '</span><span class="bg hi">' + esc(r.module_name || ('#' + r.module_id)) + '</span></div>' +
+          '<div class="l2"><span>' + esc(r.credits) + ' 学分</span><span>' + esc(r.course_category) + '</span>' +
+          '<span>p' + esc(r.source_page) + '</span></div>' +
+          '</div>' +
+        '<div class="ops"><button data-act="reset">撤回</button><button data-act="ctx">PDF</button></div>';
+      box.appendChild(card);
+    });
+    box.querySelectorAll('input[type=checkbox]').forEach(function(cb){
+      cb.onchange = function(){
+        if (cb.checked) state.sel[cb.dataset.code] = true; else delete state.sel[cb.dataset.code];
+        renderToolbar();
+      };
+    });
+    box.querySelectorAll('.row').forEach(function(card){
+      var i = +card.dataset.i;
+      card.onclick = function(ev){ if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'BUTTON') return; focusRow(i); };
+      card.querySelector('[data-act=ctx]').onclick = function(){ focusRow(i); };
+      card.querySelector('[data-act=reset]').onclick = function(){ resetCourses([state.rows[i].course_code]); };
+    });
+  } else {
+    box.innerHTML = genericTable(state.rows);
+  }
+}
+
+function genericTable(rows){
+  if (!rows.length) return '<div class="empty">没有数据</div>';
+  var cols = Object.keys(rows[0]);
+  var h = '<table class="mini"><tr>' + cols.map(function(c){ return '<th>' + esc(c) + '</th>'; }).join('') + '</tr>';
+  rows.slice(0, 300).forEach(function(r){
+    h += '<tr>' + cols.map(function(c){
+      var v = r[c];
+      if (v && typeof v === 'object') v = JSON.stringify(v);
+      return '<td>' + esc(String(v == null ? '' : v)).slice(0, 240) + '</td>';
+    }).join('') + '</tr>';
+  });
+  h += '</table>';
+  return h;
+}
+
+function focusRow(i){
+  state.focus = i;
+  renderList();
+  var r = state.rows[i];
+  if (r) showPdfFor(r);
+}
+
+function renderSidePdf(){
+  var page = state.pdf.page || 1, hl = state.pdf.hl || '';
+  var focusMode = !!(hl && !state.pdf.full);
+  var src = '/api/pdf_page?plan_id=' + state.plan + '&page=' + page +
+    (hl ? '&hl=' + encodeURIComponent(hl) : '') + (focusMode ? '&crop=1' : '') + '&t=' + Date.now();
+  var img = $('#sidePdfImg');
+  $('#sidePdfEmpty').style.display = 'none';
+  img.style.display = 'block';
+  img.src = src;
+  $('#sidePdfPage').textContent = '第 ' + page + ' 页' + (focusMode ? ' · 聚焦' : ' · 整页');
+  $('#sidePdfToggle').textContent = state.pdf.full ? '聚焦' : '整页';
+  $('#pdfImg').src = src;
+  $('#pdfPage').textContent = '第 ' + page + ' 页';
+}
+
+function showPdfFor(r){
+  if (!r) return;
+  state.pdf.page = r.source_page || 1;
+  state.pdf.hl = r.course_code || r.course_name || '';
+  var mpath = r.module_path || r.module_name || '';
+  var mtxt = mpath ? '模块：' + esc(String(mpath).replace(/ \/ /g, ' › '))
+                   : (r.inferred_name ? '模块：未归属（推断 ' + esc(r.inferred_name) + '）' : '模块：未归属');
+  $('#pdfFocus').innerHTML = '<div class="pf1"><b>' + esc(r.course_name) + '</b> · ' + esc(r.course_code) +
+    ' · p' + esc(r.source_page || '?') + '</div><div class="pf2">' + mtxt + '</div>';
+  renderSidePdf();
+}
+
+function sideNav(d){
+  var p = (state.pdf.page || 1) + d;
+  if (p < 1) return;
+  state.pdf.page = p;
+  renderSidePdf();
+}
+
+function decideCodes(codes, opts){
+  if (!codes.length) { toast('先勾选课程', 'bad'); return; }
+  if (!state.target) { toast('先在左侧模块树或候选芯片里指定目标模块', 'bad'); return; }
+  opts = opts || {};
+  var body = {plan_id: state.plan, course_codes: codes, module_id: state.target.module_id,
+    rationale: '人工裁定：' + state.target.name, allow_override: !!opts.override,
+    confirm_mixed: !!opts.confirmMixed};
+  if (opts.rowIds && opts.rowIds.length) body.row_ids = opts.rowIds;
+  post('/api/decide/course', body).then(function(res){
+    if (res && res.blocked) {
+      handleBlocked(res, codes, opts);
+      return;
+    }
+    afterAction('已归入「' + res.module + '」：' + codes.length + ' 门课', res.action_id);
+  }).catch(function(e){ toast('失败：' + e.message, 'bad'); });
+}
+
+function handleBlocked(res, codes, opts){
+  if (res.kind === 'mixed') {
+    dialog('跨表 / 跨类别，需二次确认',
+      '<div style="line-height:1.7">' + esc(res.detail) + '</div>' +
+      '<div style="margin-top:10px;color:#5b6572">建议先逐行确认可疑的跨类别行；确实要整批套用时再点「仍然继续」。</div>',
+      [{label:'取消', onClick: closeDialog},
+       {label:'改为逐行（只确认第一行）', onClick: function(){ closeDialog(); decideCodes([codes[0]], Object.assign({}, opts, {confirmMixed:false})); }},
+       {label:'仍然继续', cls:'primary', onClick: function(){ closeDialog(); decideCodes(codes, Object.assign({}, opts, {confirmMixed:true})); }}]);
+    return;
+  }
+  if (res.kind === 'not_pending') {
+    dialog('包含已裁定行',
+      '<div style="line-height:1.7">' + esc(res.detail) + '</div>',
+      [{label:'取消', onClick: closeDialog},
+       {label:'启用改判并重试', cls:'primary', onClick: function(){ closeDialog(); decideCodes(codes, Object.assign({}, opts, {override:true})); }}]);
+    return;
+  }
+  toast(res.detail || '被拦截', 'bad');
+}
+
+function confirmInferred(){
+  var codes = selCodes();
+  if (!codes.length) {
+    codes = state.rows.filter(function(r){ return r.inferred_state === 'ok'; }).map(function(r){ return r.course_code; });
+  }
+  if (!codes.length) { toast('没有可确认的推断', 'bad'); return; }
+  if (codes.length > 10 && !selCodes().length) {
+    dialog('确认 ' + codes.length + ' 条推断？',
+      '<div style="line-height:1.7">将按每行 review_reason 里的「当前推断=」逐条落库（不做跨表合并）。<br>' +
+      '执行后可在日志里整次撤销。</div>',
+      [{label:'取消', onClick: closeDialog},
+       {label:'确认落库', cls:'primary', onClick: function(){ closeDialog(); sendInferred(codes); }}]);
+    return;
+  }
+  sendInferred(codes);
+}
+
+function sendInferred(codes){
+  post('/api/decide/course_inferred', {plan_id: state.plan, course_codes: codes, rationale: '确认推断（控制台批量）'})
+    .then(function(res){ afterAction('确认推断：成功 ' + res.updated + ' 条', res.action_id); })
+    .catch(function(e){ toast('失败：' + e.message, 'bad'); });
+}
+
+function batchDecide(){
+  var codes = selCodes();
+  if (!codes.length) {
+    var fr = state.rows[state.focus];
+    if (fr) codes = [fr.course_code];
+  }
+  if (!codes.length) { toast('先勾选课程，或点选一行（当前行）', 'bad'); return; }
+  var ovr = $('#ovr') && $('#ovr').checked;
+  decideCodes(codes, {override: !!ovr});
+}
+
+function resetCourses(codes){
+  if (!codes.length) { toast('先勾选课程', 'bad'); return; }
+  dialog('退回待审',
+    '<div style="line-height:1.7">把 ' + codes.length + ' 门课退回 pending：模块清空、裁量理由截断到原始待审理由。' +
+    '这一步同样会写日志，可一键撤销。</div>' +
+    '<div style="margin-top:8px"><input type="text" id="rsWhy" style="width:100%" value="撤回人工裁定，等待重审"></div>',
+    [{label:'取消', onClick: closeDialog},
+     {label:'确定退回', cls:'primary', onClick: function(btn){
+        btn.disabled = true;
+        post('/api/reset/course', {plan_id: state.plan, course_codes: codes,
+            rationale: ($('#rsWhy').value || '撤回人工裁定').trim()})
+          .then(function(r){ closeDialog(); toast('已退回待审：' + r.reset + ' 行', 'ok', r.action_id);
+            state.sel = {}; return loadTab().then(loadOverview); })
+          .catch(function(e){ btn.disabled = false; toast('失败：' + e.message, 'bad'); });
+     }}]);
+}
+
+function afterAction(msg, actionId){
+  toast(msg, 'ok', actionId);
+  state.sel = {};
+  loadTab().then(loadOverview);
+}
+
+function doUndo(id){
+  post('/api/undo/' + id, {}).then(function(r){
+    toast('已撤销 #' + id + (r.op ? '（' + (OPLABEL[r.op] || r.op) + '）' : ''), 'ok');
+    loadTab().then(loadOverview).then(loadModules);
+    if ($('#drawer').classList.contains('on')) loadLog();
+  }).catch(function(e){ toast('撤销失败：' + e.message, 'bad'); });
+}
+
+function loadLog(){
+  var scope = $('#logScope').value;
+  var q = '/api/log?limit=200' + (scope === 'plan' ? ('&plan_id=' + state.plan) : '');
+  api(q).then(function(rows){
+    state.log = rows || [];
+    var box = $('#logList');
+    if (!rows.length) { box.innerHTML = '<div class="empty">还没有审核动作</div>'; return; }
+    box.innerHTML = rows.map(function(a){
+      var when = (a.ts || '').replace('T', ' ').slice(0, 19);
+      var undone = a.undone ? ' done' : '';
+      var canUndo = !a.undone && a.op !== 'undo';
+      return '<div class="act' + undone + '">' +
+        '<div class="t">' + esc(when.slice(5)) + '</div>' +
+        '<div class="c"><div class="op">' + esc(OPLABEL[a.op] || a.op) +
+          '<span style="color:#5b6572;font-weight:400;font-size:11px"> #' + a.id +
+          (a.undone ? ' · 已撤销' : '') + (a.plan_id ? ' · 方案 ' + a.plan_id : '') + '</span></div>' +
+          '<div class="tg">' + esc(a.target || '') + '</div>' +
+          '<div class="ra">' + esc(a.rationale || '') + '</div></div>' +
+        (canUndo ? '<div><button data-undo="' + a.id + '">撤销</button></div>' : '') +
+        '</div>';
+    }).join('');
+    box.querySelectorAll('[data-undo]').forEach(function(b){
+      b.onclick = function(){
+        var id = +b.dataset.undo;
+        dialog('撤销这次操作？', '<div>撤销 #' + id + ' 会把相关数据回滚到操作前，并写一条「撤销」日志。</div>',
+          [{label:'取消', onClick: closeDialog},
+           {label:'撤销', cls:'primary', onClick: function(){ closeDialog(); doUndo(id); }}]);
+      };
+    });
+  });
+}
+
+function openLog(){ $('#drawer').classList.add('on'); $('#mask').classList.add('on'); loadLog(); }
+function closeLog(){ $('#drawer').classList.remove('on'); if (!$('#dlg').classList.contains('on')) $('#mask').classList.remove('on'); }
+
+function openPdf(page, hl){
+  state.pdf.page = page || 1;
+  if (hl) state.pdf.hl = hl;
+  renderSidePdf();
+  $('#pdfTitle').textContent = '方案 ' + state.plan + ' · PDF';
+  $('#pdf').classList.add('on');
+}
+function pdfNav(d){
+  var p = (state.pdf.page || 1) + d;
+  if (p < 1) return;
+  state.pdf.page = p;
+  renderSidePdf();
+}
+
+function resetAll(){
+  dialog('重置人工审核结果',
+    '<div style="line-height:1.7">把人工裁定的行退回 pending（模块清空、理由截断）。自动归属的行不动。</div>' +
+    '<label class="o"><input type="radio" name="rs" value="plan" checked> 仅本方案（方案 ' + state.plan + '，' +
+      (state.counts.human_courses || 0) + ' 行）</label>' +
+    '<label class="o"><input type="radio" name="rs" value="all"> 全部方案（全库共 ' + ((state.overviewTotals || {}).human_courses || 0) + ' 行人工裁定）</label>' +
+    '<div style="color:#5b6572;font-size:12px;margin-top:8px">先点「预演」看影响行数；执行后可立即在日志里撤销整次重置。</div>',
+    [{label:'取消', onClick: closeDialog},
+     {label:'预演', onClick: function(btn){
+        var all = document.querySelector('input[name=rs]:checked').value === 'all';
+        btn.disabled = true;
+        post('/api/reset/course', {plan_id: all ? null : state.plan, all_plans: all,
+            rationale: '整体重置人工裁定', dry_run: true})
+          .then(function(r){ btn.disabled = false;
+            toast('预演：将退回 ' + r.reset + ' 行' + (all ? '（全部方案）' : ''), 'ok'); })
+          .catch(function(e){ btn.disabled = false; toast('预演失败：' + e.message, 'bad'); });
+     }},
+     {label:'执行重置', cls:'primary', onClick: function(btn){
+        var all = document.querySelector('input[name=rs]:checked').value === 'all';
+        btn.disabled = true;
+        post('/api/reset/course', {plan_id: all ? null : state.plan, all_plans: all,
+            rationale: '整体重置人工裁定'})
+          .then(function(r){ closeDialog(); toast('已重置 ' + r.reset + ' 行', 'ok', r.action_id);
+            return loadOverview().then(loadModules).then(loadTab); })
+          .catch(function(e){ btn.disabled = false; toast('重置失败：' + e.message, 'bad'); });
+     }}]);
+}
+
+function moveFocus(d){
+  if (!state.rows.length) return;
+  var i = state.focus < 0 ? (d > 0 ? 0 : state.rows.length - 1) : state.focus + d;
+  i = Math.max(0, Math.min(state.rows.length - 1, i));
+  focusRow(i);
+  var card = document.querySelector('.row[data-i="' + i + '"]');
+  if (card) card.scrollIntoView({block:'nearest'});
+}
+
+document.addEventListener('keydown', function(ev){
+  var tag = (ev.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+  if ($('#dlg').classList.contains('on') || $('#pdf').classList.contains('on')) {
+    if (ev.key === 'Escape') { closeDialog(); $('#pdf').classList.remove('on'); }
+    return;
+  }
+  var k = ev.key;
+  if (k === 'j') { moveFocus(1); ev.preventDefault(); }
+  else if (k === 'k') { moveFocus(-1); ev.preventDefault(); }
+  else if (k === 'u') {
+    ev.preventDefault();
+    var last = (state.log || [])[0] || null;
+    if (last) { doUndo(last.id); return; }
+    api('/api/log?limit=5').then(function(rows){
+      var t = (rows || []).filter(function(a){ return !a.undone && a.op !== 'undo'; })[0];
+      if (t) doUndo(t.id); else toast('没有可撤销的操作', 'bad');
+    });
+  }
+  else if (k === 'l') { openLog(); ev.preventDefault(); }
+  else if (k === ' ') {
+    var r = state.rows[state.focus];
+    if (r) { if (state.sel[r.course_code]) delete state.sel[r.course_code]; else state.sel[r.course_code] = true;
+      renderToolbar(); renderList(); ev.preventDefault(); }
+  } else if (k === 'Enter') {
+    var row = state.rows[state.focus];
+    if (row) {
+      if (state.target) {
+        decideCodes([row.course_code], {rowIds: row.id ? [row.id] : []});
+      } else if (row.inferred_state === 'ok' && row.inferred_module_id) {
+        post('/api/decide/course_inferred', {plan_id: state.plan, course_codes: [row.course_code],
+            rationale: '确认推断：' + (row.inferred_raw || '')})
+          .then(function(res){ afterAction('已确认推断：' + row.course_name, res.action_id); })
+          .catch(function(e){ toast('失败：' + e.message, 'bad'); });
+      } else {
+        toast('这行没有可一键的推断：先选目标模块', 'bad');
+      }
+      ev.preventDefault();
+    }
+  }
+});
+
+$('#planSel').onchange = function(){
+  state.plan = +this.value; state.sel = {}; state.target = null;
+  state.pdf = {page:1, hl:'', full:false};
+  $('#sidePdfEmpty').style.display = '';
+  $('#sidePdfImg').style.display = 'none';
+  $('#sidePdfPage').textContent = '—';
+  $('#pdfFocus').textContent = '选中一行课程，自动跳转到对应页';
+  loadOverview().then(loadModules).then(loadTab);
+};
+$('#btnRefresh').onclick = function(){ loadOverview().then(loadModules).then(loadTab); };
+$('#btnLog').onclick = openLog;
+$('#btnLogClose').onclick = closeLog;
+$('#logScope').onchange = loadLog;
+$('#btnReset').onclick = resetAll;
+$('#btnNewRoot').onclick = function(){ createModule(null); };
+$('#btnLevel').onclick = openLevelAudit;
+$('#modFilter').oninput = renderTree;
+$('#btnExpandAll').onclick = function(){ state.collapsed = {}; saveCollapse(); renderTree(); };
+$('#btnCollapseAll').onclick = function(){
+  var hasKid = {};
+  state.modules.forEach(function(m){ if (m.parent_id) hasKid[m.parent_id] = true; });
+  state.collapsed = {};
+  Object.keys(hasKid).forEach(function(id){ state.collapsed[id] = true; });
+  saveCollapse(); renderTree();
+};
+$('#pdfPrev').onclick = function(){ pdfNav(-1); };
+$('#pdfNext').onclick = function(){ pdfNav(1); };
+$('#pdfClose').onclick = function(){ $('#pdf').classList.remove('on'); };
+$('#btnPdfBig').onclick = function(){ openPdf(state.pdf.page, state.pdf.hl); };
+$('#sidePdfImg').onclick = function(){ openPdf(state.pdf.page, state.pdf.hl); };
+$('#sidePdfPrev').onclick = function(){ sideNav(-1); };
+$('#sidePdfNext').onclick = function(){ sideNav(1); };
+$('#sidePdfToggle').onclick = function(){ state.pdf.full = !state.pdf.full; renderSidePdf(); };
+
+loadOverview().then(function(){ return loadModules(); }).then(function(){ return loadTab(); })
+  .catch(function(e){ toast('初始化失败：' + e.message, 'bad'); });
+// ---------- 表内说明的模块归属 ----------
+
+function renderRequirements(box){
+  box.innerHTML = '';
+  if (!state.rows.length){
+    box.innerHTML = '<div class="empty">本方案没有说明行</div>';
+    return;
+  }
+  var head = document.createElement('div');
+  head.style.cssText = 'display:flex;gap:10px;padding:6px 12px;font-size:11px;color:#6b7280;' +
+    'border-bottom:1px solid #eef1f5;background:#fafbfc';
+  head.innerHTML = '<span style="width:44px">状态</span><span style="flex:1">原文 / 金额</span>' +
+    '<span style="width:210px">当前模块</span><span style="width:90px">操作</span>';
+  box.appendChild(head);
+
+  state.rows.forEach(function(r){
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;padding:7px 12px;font-size:12px;' +
+      'border-bottom:1px solid #f4f6f9;align-items:flex-start';
+    var badge = r.has_module
+      ? '<span style="color:#067647">已挂</span>'
+      : '<span style="color:#b42318">未挂</span>';
+    var cur = r.has_module
+      ? '<span title="' + esc(r.module_path || '') + '">' + esc(r.module_path || r.module_name) + '</span>'
+      : '<span style="color:#b42318">（无）</span>';
+    var sug = (!r.has_module && r.suggest_module_name)
+      ? '<div style="color:#1f6feb;font-size:11px">建议：' + esc(r.suggest_module_name) + '</div>' : '';
+    var amt = (r.amount === null || r.amount === undefined) ? ''
+      : ' <span style="font-variant-numeric:tabular-nums;color:#1f2937">' + esc(String(r.amount)) + '</span>';
+    row.innerHTML =
+      '<span style="width:44px">' + badge + '</span>' +
+      '<span style="flex:1"><div>' + esc(r.raw_head) + amt + '</div>' +
+        '<div style="color:#9aa3af;font-size:11px">p' + (r.page || '?') + ' · ' +
+        esc(r.requirement_type || '') + ' · ' + esc(r.review_status || '') + '</div>' + sug + '</span>' +
+      '<span style="width:210px;color:#374151">' + cur + '</span>';
+
+    var act = document.createElement('span');
+    act.style.cssText = 'width:90px';
+    var b = document.createElement('button');
+    b.textContent = '指派';
+    b.style.cssText = 'font-size:11px;padding:3px 8px;border:1px solid #d8dde5;border-radius:6px;' +
+      'background:#fff;cursor:pointer';
+    b.onclick = function(){ pickRequirementModule(r, row); };
+    act.appendChild(b);
+    row.appendChild(act);
+    box.appendChild(row);
+  });
+}
+
+function pickRequirementModule(r, row){
+  var old = document.getElementById('reqPick');
+  if (old) old.remove();
+  var wrap = document.createElement('div');
+  wrap.id = 'reqPick';
+  wrap.style.cssText = 'padding:8px 12px 12px 54px;background:#fafbfc;border-bottom:1px solid #eef1f5';
+
+  var sel = document.createElement('select');
+  sel.style.cssText = 'max-width:430px;padding:4px 6px;border:1px solid #d8dde5;' +
+    'border-radius:6px;font-size:12px';
+  var pub = document.createElement('option');
+  pub.value = ''; pub.textContent = '选择目标模块（共 ' + state.modules.length + ' 个）';
+  sel.appendChild(pub);
+  state.modules.slice().sort(function(a, b){
+    return String(a.path || '').localeCompare(String(b.path || ''));
+  }).forEach(function(m){
+    var o = document.createElement('option');
+    o.value = m.id;
+    o.textContent = m.path || m.name;
+    sel.appendChild(o);
+  });
+  wrap.appendChild(sel);
+
+  var ok = document.createElement('button');
+  ok.textContent = '确定';
+  ok.style.cssText = 'margin-left:8px;padding:4px 12px;border:0;border-radius:6px;' +
+    'background:#1f6feb;color:#fff;font-size:12px;cursor:pointer';
+  ok.onclick = function(){
+    var mid = +sel.value;
+    if (!mid){ toast('先选一个模块', 'bad'); return; }
+    var why = prompt('裁定依据（记入审核日志）', '按表内分组/文本证据归位');
+    if (why === null) return;
+    ok.disabled = true;
+    post('/api/decide/requirement_module', {
+      plan_id: state.plan, requirement_ids: [r.id], module_id: mid,
+      scope: 'module', rationale: why
+    }).then(function(){
+      toast('已归位', 'ok');
+      loadTab();
+    }).catch(function(e){ toast('归位失败：' + e.message, 'bad'); ok.disabled = false; });
+  };
+  wrap.appendChild(ok);
+
+  var cancel = document.createElement('button');
+  cancel.textContent = '取消';
+  cancel.style.cssText = 'margin-left:6px;padding:4px 10px;border:1px solid #d8dde5;' +
+    'border-radius:6px;background:#fff;font-size:12px;cursor:pointer';
+  cancel.onclick = function(){ wrap.remove(); };
+  wrap.appendChild(cancel);
+
+  row.after(wrap);
+}
+
+// ---------- 入库审核：程序只解析，人工确认后才发布 ----------
+
+function loadIngest(){
+  return Promise.all([api('/api/drafts'), api('/api/draft_sources'),
+                      api('/api/me').catch(function(){ return null; }),
+                      api('/api/index/status').catch(function(){ return null; })])
+    .then(function(res){
+      state.drafts = res[0] || [];
+      state.sources = res[1] || [];
+      state.user = res[2];
+      state.index = res[3];
+      renderTabs(); renderIngestToolbar($('#toolbar')); renderIngest($('#list'));
+    })
+    .catch(function(e){
+      renderIngest($('#list'));
+      toast('载入草稿失败：' + e.message, 'bad');
+    });
+}
+
+function renderIngestToolbar(tb){
+  tb.innerHTML = '';
+  var sel = document.createElement('select');
+  sel.style.cssText = 'max-width:430px;padding:4px 6px;border:1px solid #d8dde5;border-radius:6px;font-size:12px';
+  var ph = document.createElement('option');
+  ph.value = ''; ph.textContent = '选择源文件（培养方案 PDF / 规章制度 md）';
+  sel.appendChild(ph);
+  state.sources.forEach(function(s){
+    var o = document.createElement('option');
+    o.value = s.path; o.textContent = '[' + s.kind + '] ' + s.name;
+    sel.appendChild(o);
+  });
+  tb.appendChild(sel);
+
+  var b = document.createElement('button');
+  b.className = 'primary';
+  b.textContent = '解析（不入库）';
+  b.title = '程序只做解析与切块，写入草稿；确认后才发布到正式表';
+  b.onclick = function(){
+    var p = sel.value;
+    if (!p) { toast('先选一个源文件', 'bad'); return; }
+    b.disabled = true; b.textContent = '解析中…';
+    post('/api/drafts/parse', {path: p}).then(function(d){
+      toast('已生成草稿 #' + d.draft_id + '（' + d.chunk_count + ' 块）', 'ok');
+      return loadIngest();
+    }).catch(function(e){ toast('解析失败：' + e.message, 'bad'); })
+      .then(function(){ b.disabled = false; b.textContent = '解析（不入库）'; });
+  };
+  tb.appendChild(b);
+
+  var idx = state.index || {};
+  var vb = document.createElement('button');
+  vb.textContent = idx.bm25_ready ? '词表就绪·重建' : '⚠ 建 BM25 词表';
+  vb.title = idx.bm25_ready
+    ? 'BM25 词表已存在（' + Math.round((idx.bm25_bytes || 0) / 1024) + ' KB），点击可重建'
+    : '缺 BM25 词表时无法入库；点击从 final-md 语料重建';
+  vb.style.cssText = 'font-size:11px;padding:4px 9px;border:1px solid ' +
+    (idx.bm25_ready ? '#d8dde5' : '#f3c0c0') + ';border-radius:6px;background:' +
+    (idx.bm25_ready ? '#fff' : '#fff5f5') + ';color:' +
+    (idx.bm25_ready ? '#374151' : '#b42318') + ';cursor:pointer';
+  vb.onclick = function(){
+    if (!confirm('从 final-md 全量语料重建 BM25 词表？\n（培养方案 63 + 规章制度 27，可能需要一两分钟）')) return;
+    vb.disabled = true; vb.textContent = '建表中…';
+    post('/api/index/bm25', {}).then(function(r){
+      toast('词表已建：' + r.terms + ' 个词项，' + r.seconds + 's', 'ok');
+      loadIngest();
+    }).catch(function(e){ toast('建表失败：' + e.message, 'bad'); vb.disabled = false; });
+  };
+  tb.appendChild(vb);
+
+  var info = document.createElement('span');
+  info.style.cssText = 'margin-left:auto;color:#5b6572;font-size:12px';
+  var pending = state.drafts.filter(function(d){ return d.status === 'draft'; }).length;
+  info.textContent = '草稿 ' + state.drafts.length + ' · 待审 ' + pending +
+    ' · 已入库 ' + (idx.documents || 0) + ' 文档 / ' + (idx.chunks || 0) + ' 块' +
+    (state.user ? ' · ' + state.user.username : '');
+  tb.appendChild(info);
+}
+
+function _draftStatus(st){
+  return st === 'draft' ? '待审' : (st === 'published' ? '已发布' : '已驳回');
+}
+
+function renderIngest(box){
+  box.innerHTML = '';
+  if (!state.drafts.length){
+    box.innerHTML = '<div class="empty">还没有草稿。<br>选择源文件点「解析（不入库）」生成草稿；' +
+      '程序不会自动写正式表，必须人工确认后发布。</div>';
+    return;
+  }
+  state.drafts.forEach(function(d){
+    var wrap = document.createElement('div');
+    wrap.style.cssText = 'border:1px solid #e5e8ee;border-radius:8px;margin:8px 10px;background:#fff';
+
+    var head = document.createElement('div');
+    head.style.cssText = 'display:flex;gap:10px;align-items:center;padding:9px 11px;font-size:13px';
+    var stColor = d.status === 'published' ? '#067647' : (d.status === 'rejected' ? '#b42318' : '#1f6feb');
+    head.innerHTML =
+      '<b>#' + d.id + '</b>' +
+      '<span style="font-weight:600">' + esc(d.title) + '</span>' +
+      '<span style="color:#6b7280;font-size:11px">' + esc(d.doc_type) + ' · ' +
+        (d.chunk_count || 0) + ' 块 · ' + (d.pages || 0) + ' 页</span>' +
+      (d.n_warn ? '<span style="color:#b45309;font-size:11px">告警 ' + d.n_warn + '</span>' : '') +
+      '<span style="margin-left:auto;color:' + stColor + ';font-weight:600;font-size:12px">' +
+        _draftStatus(d.status) + '</span>';
+
+    var body = document.createElement('div');
+    body.style.cssText = 'display:none;border-top:1px solid #eef1f5';
+
+    var btns = document.createElement('div');
+    btns.style.cssText = 'display:flex;gap:6px;margin-left:10px';
+    var mk = function(label, fn, color){
+      var b = document.createElement('button');
+      b.textContent = label;
+      b.style.cssText = 'font-size:11px;padding:3px 8px;border:1px solid #d8dde5;border-radius:6px;' +
+        'background:#fff;cursor:pointer;color:' + (color || '#374151');
+      b.onclick = function(ev){ ev.stopPropagation(); fn(b); };
+      btns.appendChild(b);
+      return b;
+    };
+    head.appendChild(btns);
+
+    mk('查看/审核', function(btn){
+      if (body.style.display === 'none'){
+        body.style.display = ''; btn.textContent = '收起';
+        openDraft(d.id, body);
+      } else {
+        body.style.display = 'none'; btn.textContent = '查看/审核';
+      }
+    });
+    if (d.status === 'draft'){
+      mk('发布入库', function(btn){ publishDraft(d.id, btn); }, '#067647');
+    }
+    mk('删除', function(btn){
+      if (!confirm('删除草稿 #' + d.id + '？只删草稿，不影响已入库数据。')) return;
+      api('/api/drafts/' + d.id, {method:'DELETE'}).then(function(){ loadIngest(); })
+        .catch(function(e){ toast('删除失败：' + e.message, 'bad'); });
+    }, '#b42318');
+
+    head.onclick = function(){ head.querySelector('button').click(); };
+    wrap.appendChild(head);
+    wrap.appendChild(body);
+    box.appendChild(wrap);
+  });
+}
+
+function openDraft(id, box){
+  box.innerHTML = '<div style="padding:10px;color:#6b7280;font-size:12px">载入中…</div>';
+  api('/api/drafts/' + id).then(function(d){
+    box.innerHTML = '';
+
+    // 统计 + 警告
+    var meta = document.createElement('div');
+    meta.style.cssText = 'padding:10px 12px;font-size:12px;color:#374151;line-height:1.9';
+    meta.innerHTML =
+      '<div>块 ' + d.chunk_count + ' · 类型 ' + Object.keys(d.types).map(function(k){
+        return esc(k) + ' ' + d.types[k]; }).join(' / ') + '</div>' +
+      '<div>块字符：最小 ' + d.chars_min + ' · 平均 ' + d.chars_avg + ' · 最大 ' + d.chars_max +
+        ' · 全文 ' + d.markdown_chars + ' 字</div>' +
+      (d.published_document_id ? '<div style="color:#067647">已发布为 document_id=' +
+        d.published_document_id + '</div>' : '') +
+      (d.reviewed_by ? '<div style="color:#6b7280">审核人 ' + esc(d.reviewed_by) + ' @ ' +
+        esc(d.reviewed_at || '') + '</div>' : '');
+    box.appendChild(meta);
+
+    if ((d.warnings || []).length){
+      var warn = document.createElement('div');
+      warn.style.cssText = 'margin:0 12px 10px;padding:8px 10px;background:#fffbeb;border:1px solid #fde68a;' +
+        'border-radius:8px;font-size:12px;color:#92400e';
+      warn.innerHTML = d.warnings.map(function(w){ return '· ' + esc(w); }).join('<br>');
+      box.appendChild(warn);
+    }
+
+    // 块大小调整
+    var tune = document.createElement('div');
+    tune.style.cssText = 'display:flex;gap:8px;align-items:center;margin:0 12px 10px;font-size:12px';
+    tune.innerHTML = '<span>段落块上限</span>';
+    var inp = document.createElement('input');
+    inp.type = 'number'; inp.min = 0; inp.value = d.max_paragraph_chars || 0;
+    inp.style.cssText = 'width:90px;padding:4px 6px;border:1px solid #d8dde5;border-radius:6px;font-size:12px';
+    tune.appendChild(inp);
+    var hint = document.createElement('span');
+    hint.style.cssText = 'color:#6b7280';
+    hint.textContent = '0 = 不限制；只影响超长段落，表格块不拆';
+    tune.appendChild(hint);
+    var rb = document.createElement('button');
+    rb.textContent = '按此上限重新切块';
+    rb.style.cssText = 'font-size:11px;padding:4px 9px;border:1px solid #d8dde5;border-radius:6px;' +
+      'background:#fff;cursor:pointer';
+    rb.onclick = function(){
+      rb.disabled = true;
+      post('/api/drafts/' + id + '/rechunk', {max_paragraph_chars: +inp.value || 0})
+        .then(function(r){
+          toast('已重切：' + r.chunk_count + ' 块，最大 ' + r.chars_max + ' 字符', 'ok');
+          openDraft(id, box); if (state.tab === 'ingest') loadIngest();
+        })
+        .catch(function(e){ toast('重切失败：' + e.message, 'bad'); rb.disabled = false; });
+    };
+    tune.appendChild(rb);
+    if (d.status !== 'published') box.appendChild(tune);
+
+    // 块列表
+    var list = document.createElement('div');
+    list.style.cssText = 'max-height:300px;overflow:auto;border-top:1px solid #eef1f5';
+    d.chunks.forEach(function(c){
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;padding:5px 12px;border-bottom:1px solid #f4f6f9;' +
+        'font-size:12px;cursor:pointer;align-items:baseline';
+      var flag = (c.flags && c.flags.length)
+        ? '<span style="color:#b45309">⚑' + c.flags.length + '</span>' : '';
+      row.innerHTML = '<span style="color:#9aa3af;width:34px">#' + c.i + '</span>' +
+        '<span style="color:#6b7280;width:64px">' + esc(c.type) + '</span>' +
+        '<span style="font-variant-numeric:tabular-nums;width:52px;text-align:right">' +
+          c.chars + ' 字</span>' + flag +
+        '<span style="color:#374151;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+          esc(c.head) + '</span>';
+      var pane = document.createElement('div');
+      pane.style.cssText = 'display:none;padding:8px 12px 12px 58px;white-space:pre-wrap;' +
+        'font-size:12px;color:#374151;background:#fafbfc;border-bottom:1px solid #eef1f5';
+      row.onclick = function(){
+        if (pane.style.display === 'block'){ pane.style.display = 'none'; return; }
+        if (!pane.dataset.loaded){
+          api('/api/drafts/' + id + '/chunk/' + c.i).then(function(x){
+            pane.textContent = x.text; pane.dataset.loaded = '1'; pane.style.display = 'block';
+          }).catch(function(e){ pane.textContent = '载入失败：' + e.message; pane.style.display = 'block'; });
+        } else { pane.style.display = 'block'; }
+      };
+      list.appendChild(row); list.appendChild(pane);
+    });
+    box.appendChild(list);
+
+    // 正文预览
+    var md = document.createElement('details');
+    md.style.cssText = 'padding:6px 12px 10px;font-size:12px';
+    md.innerHTML = '<summary style="cursor:pointer;color:#6b7280">解析出的正文（前 4000 字）</summary>' +
+      '<pre style="white-space:pre-wrap;max-height:240px;overflow:auto;background:#fafbfc;' +
+      'border:1px solid #eef1f5;border-radius:8px;padding:8px;font-size:11px">' +
+      esc(d.markdown_head) + '</pre>';
+    box.appendChild(md);
+
+    // 发布 / 驳回
+    if (d.status === 'draft'){
+      var foot = document.createElement('div');
+      foot.style.cssText = 'display:flex;gap:8px;padding:10px 12px;border-top:1px solid #eef1f5';
+      var ok = document.createElement('button');
+      ok.textContent = '确认无误，发布入库';
+      ok.style.cssText = 'padding:6px 14px;border:0;border-radius:6px;background:#067647;color:#fff;' +
+        'font-size:12px;font-weight:600;cursor:pointer';
+      ok.onclick = function(){ publishDraft(id, ok, box); };
+      foot.appendChild(ok);
+      var no = document.createElement('button');
+      no.textContent = '驳回';
+      no.style.cssText = 'padding:6px 14px;border:1px solid #f3c0c0;border-radius:6px;background:#fff;' +
+        'color:#b42318;font-size:12px;cursor:pointer';
+      no.onclick = function(){
+        var why = prompt('驳回原因（会记在草稿里）', '解析结果不符合预期');
+        if (why === null) return;
+        post('/api/drafts/' + id + '/reject', {note: why}).then(function(){
+          toast('已驳回', 'ok'); loadIngest();
+        }).catch(function(e){ toast('驳回失败：' + e.message, 'bad'); });
+      };
+      foot.appendChild(no);
+      box.appendChild(foot);
+    }
+  }).catch(function(e){
+    box.innerHTML = '<div style="padding:10px;color:#b42318;font-size:12px">载入失败：' + esc(e.message) + '</div>';
+  });
+}
+
+function publishDraft(id, btn, box){
+  if (!confirm('发布草稿 #' + id + '？\n\n将写入向量库、表格结构与业务表（培养方案）。' +
+               '发布后不可在本页撤销，请确认已核对该方案的块与说明。')) return;
+  btn.disabled = true; btn.textContent = '入库中…';
+  post('/api/drafts/' + id + '/publish', {}).then(function(r){
+    toast('已入库：document_id=' + r.document_id +
+          (r.plan_id ? ' · plan_id=' + r.plan_id : '') +
+          ' · ' + r.chunk_count + ' 块', 'ok');
+    loadIngest();
+    if (box) box.style.display = 'none';
+  }).catch(function(e){
+    toast('入库失败：' + e.message, 'bad');
+    btn.disabled = false; btn.textContent = '发布入库';
+  });
+}
+
+</script>
+</body>
+</html>

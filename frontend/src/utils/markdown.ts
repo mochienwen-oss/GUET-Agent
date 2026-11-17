@@ -11,6 +11,7 @@
 //   中文规章里 `$` 和金额容易撞车，误判比不渲染更糟。
 import { marked, Marked } from 'marked'
 import katex from 'katex'
+import DOMPurify from 'dompurify'
 import 'katex/dist/katex.min.css'
 
 type Delim = { re: RegExp; display: boolean }
@@ -56,10 +57,36 @@ const katexExt = {
 }
 
 // marked v12 的扩展类型定义对自定义 token 收得很紧，这里显式放开
-marked.use({ extensions: [katexExt] } as unknown as Parameters<typeof marked.use>[0])
+function escapeHtml(value: string) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+const rawHtmlAsText = {
+  html(value: string) {
+    return escapeHtml(value)
+  },
+  image(href: string, _title: string | null, text: string) {
+    const label = `图片：${text || '查看图片'}`
+    try {
+      const url = new URL(href, window.location.href)
+      if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+        return `<a href="${escapeHtml(url.href)}" rel="noopener noreferrer" target="_blank">${escapeHtml(label)}</a>`
+      }
+    } catch { /* Invalid URLs are displayed as text. */ }
+    return escapeHtml(label)
+  },
+}
+marked.use({ extensions: [katexExt], renderer: rawHtmlAsText } as unknown as Parameters<typeof marked.use>[0])
+
+function sanitize(html: string): string {
+  return DOMPurify.sanitize(html, {
+    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'img', 'math', 'link', 'meta', 'template', 'foreignObject', 'animate', 'animateMotion', 'animateTransform', 'use'],
+    FORBID_ATTR: ['src', 'srcset', 'srcdoc', 'formaction', 'xlink:href'],
+    ALLOW_DATA_ATTR: false,
+  })
+}
 
 export function renderMarkdown(text: string): string {
-  return marked.parse(text || '', { breaks: true }) as string
+  return sanitize(marked.parse(text || '', { breaks: true }) as string)
 }
 
 // ★ 流式期间的轻量渲染：**独立实例，不挂 KaTeX 扩展**。
@@ -72,7 +99,8 @@ export function renderMarkdown(text: string): string {
 //   逐帧排版；正文一旦定稿，MessageBubble 会立即切回完整渲染，公式与引用
 //   一个都不会少。
 const lite = new Marked({ breaks: true })
+lite.use({ renderer: rawHtmlAsText })
 
 export function renderMarkdownLite(text: string): string {
-  return lite.parse(text || '') as string
+  return sanitize(lite.parse(text || '') as string)
 }

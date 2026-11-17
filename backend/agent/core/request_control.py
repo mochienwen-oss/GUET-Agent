@@ -38,6 +38,18 @@ def remaining_seconds(limit):
     return min(limit, max(0.001, deadline - time.monotonic())) if deadline else limit
 
 
+@contextmanager
+def tool_deadline(seconds):
+    current = _DEADLINE.get()
+    deadline = time.monotonic() + seconds
+    token = _DEADLINE.set(min(current, deadline) if current else deadline)
+    try:
+        yield
+        check_cancelled()
+    finally:
+        _DEADLINE.reset(token)
+
+
 async def bounded_stream(stream, seconds):
     """One deadline across all awaits, including a silent model response."""
     inherited = _CANCEL.get()
@@ -86,17 +98,11 @@ class ConversationLease:
         from database.db import engine
         from sqlalchemy import text
         self.connection = engine.connect()
-        self.name = "guet:conversation:%s" % conversation_id
         self.conversation_id = int(conversation_id)
-        self.postgresql = engine.dialect.name == 'postgresql'
         try:
-            if self.postgresql:
-                result = self.connection.execute(
-                    text("SELECT pg_try_advisory_lock(:namespace, :conversation_id)"),
-                    {"namespace": 1196778836, "conversation_id": self.conversation_id}).scalar()
-            else:
-                result = self.connection.execute(text("SELECT GET_LOCK(:name, 0)"),
-                                                 {"name": self.name}).scalar()
+            result = self.connection.execute(
+                text("SELECT pg_try_advisory_lock(:namespace, :conversation_id)"),
+                {"namespace": 1196778836, "conversation_id": self.conversation_id}).scalar()
             if not result:
                 from core.errors import ApiError
                 raise ApiError(409, "该会话已有请求正在处理，请完成或停止后重试")
@@ -111,11 +117,8 @@ class ConversationLease:
         from sqlalchemy import text
         connection, self.connection = self.connection, None
         try:
-            if self.postgresql:
-                connection.execute(text("SELECT pg_advisory_unlock(:namespace, :conversation_id)"),
-                                   {"namespace": 1196778836, "conversation_id": self.conversation_id})
-            else:
-                connection.execute(text("SELECT RELEASE_LOCK(:name)"), {"name": self.name})
+            connection.execute(text("SELECT pg_advisory_unlock(:namespace, :conversation_id)"),
+                               {"namespace": 1196778836, "conversation_id": self.conversation_id})
         except BaseException:
             connection.invalidate()  # Do not return a connection holding a lease to the pool.
             raise
@@ -127,22 +130,30 @@ def is_controlled():
     return _CANCEL.get() is not None
 
 
-async def run_request(function, request, *args, **kwargs):
+async def run_request(function, request, *args, timeout_seconds=None, **kwargs):
+    """请求内执行慢函数：断连/超时 → 协作取消（执行点调用 check_cancelled 生效）。
+
+    ``timeout_seconds`` 覆盖全局 ``agent_request_timeout_seconds`` —— 个别端点
+    （如 PDF 解析+OCR）本就耗时超过全局值，单独放宽；其余调用行为不变。
+    """
     from core.config import settings
-    with request_scope(settings.agent_request_timeout_seconds):
+    seconds = float(timeout_seconds) if timeout_seconds else settings.agent_request_timeout_seconds
+    with request_scope(seconds):
         async def execute():
             task = asyncio.create_task(run_sync(function, *args, **kwargs))
             try:
                 while not task.done():
                     await asyncio.wait({task}, timeout=0.1)
-                    if not task.done() and await request.is_disconnected():
+                    # request=None（测试直调端点函数）→ 无断连检查可做
+                    if (request is not None and not task.done()
+                            and await request.is_disconnected()):
                         task.cancel()
                         raise asyncio.CancelledError()
                 return await task
             finally:
                 if not task.done():
                     task.cancel()
-        return await asyncio.wait_for(execute(), settings.agent_request_timeout_seconds)
+        return await asyncio.wait_for(execute(), seconds)
 
 
 async def run_sync(function, *args, **kwargs):

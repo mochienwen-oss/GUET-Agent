@@ -99,6 +99,84 @@ def _table_to_md(rows: list, cells: list | None = None) -> str:
     return "\n".join(out + ["</table>"])
 
 
+def _cluster_axis(values, tol: float = 0.6) -> list:
+    """把相邻的单元格边界并成一个坐标；浮点误差不应造成多余的列。"""
+    out: list[float] = []
+    for v in sorted({round(float(x), 2) for x in values}):
+        if not out or v - out[-1] > tol:
+            out.append(v)
+    return out
+
+
+def _table_to_md_geometry(page, tb) -> str:
+    """按单元格真实矩形逐格取字，生成带 rowspan/colspan 的 HTML。
+
+    不能用 tb.extract() 的二维数组给格子填字：它返回的是逻辑行，而合并单元格、
+    竖排表头会把一个物理格拆成多个逻辑行（例如「学时比例」变成「学时比」「例%」），
+    拿逻辑行下标去索引物理网格必然错位。
+
+    这里只信任 tb.rows[*].cells 的矩形：先按矩形边界聚类出物理行列，再对每个
+    唯一矩形调用 page.get_textbox()。每个格的文字来自它自己的几何区域，因此
+    合并格、竖排格、跨页断行都不需要额外猜测。
+    """
+    import html
+
+    import pymupdf as fitz
+
+    cells = [row.cells for row in tb.rows]
+    if not cells:
+        return _table_to_md(tb.extract(), cells)
+
+    rects: list[tuple[float, ...]] = []
+    seen_rects: set[tuple[float, ...]] = set()
+    for row in cells:
+        for box in row:
+            if not box:
+                continue
+            rect = tuple(round(float(v), 2) for v in box)
+            if rect[2] <= rect[0] or rect[3] <= rect[1]:
+                continue
+            if rect not in seen_rects:
+                seen_rects.add(rect)
+                rects.append(rect)
+    if not rects:
+        return _table_to_md(tb.extract(), cells)
+
+    xs = _cluster_axis([v for r in rects for v in (r[0], r[2])])
+    ys = _cluster_axis([v for r in rects for v in (r[1], r[3])])
+
+    def index_of(value: float, axis: list[float]) -> int:
+        return min(range(len(axis)), key=lambda i: abs(axis[i] - value))
+
+    origins: dict[tuple[int, int], tuple[int, int, str]] = {}
+    covered: set[tuple[int, int]] = set()
+    for rect in rects:
+        rr = index_of(rect[1], ys)
+        cc = index_of(rect[0], xs)
+        rs = index_of(rect[3], ys) - rr
+        cs = index_of(rect[2], xs) - cc
+        if rs <= 0 or cs <= 0 or (rr, cc) in origins:
+            continue
+        value = page.get_textbox(fitz.Rect(rect))
+        value = re.sub(r"[ \t]*\n[ \t]*", "\n", value).strip()
+        origins[rr, cc] = (rs, cs, value)
+        covered.update((y, x) for y in range(rr, rr + rs)
+                       for x in range(cc, cc + cs))
+
+    out = ["<table>"]
+    for r in range(len(ys) - 1):
+        out.append("<tr>")
+        for c in range(len(xs) - 1):
+            if (r, c) in origins:
+                rs, cs, value = origins[r, c]
+                value = html.escape(value).replace("\n", "<br>")
+                out.append(f'<td rowspan="{rs}" colspan="{cs}">{value}</td>')
+            elif (r, c) not in covered:
+                raise ValueError("PDF 表格网格存在未覆盖位置，需要人工确认")
+        out.append("</tr>")
+    return "\n".join(out + ["</table>"])
+
+
 def _join(a: str, b: str) -> str:
     """合并两行文字。
 
@@ -230,8 +308,7 @@ def _page_items(page, body_hint: float | None = None, repeated: set | None = Non
     try:
         for tb in page.find_tables().tables:
             bbox = list(tb.bbox)
-            _cells = [r.cells for r in tb.rows]
-            md = _table_to_md(tb.extract(), _cells)
+            md = _table_to_md_geometry(page, tb)
             if not md:
                 if stats is not None:
                     stats["tables_rejected"] = stats.get("tables_rejected", 0) + 1
@@ -422,8 +499,12 @@ def _heading_counts(md: str) -> dict:
     return dict(c)
 
 
-def to_markdown_pages(content: bytes, ocr_images: bool = False) -> tuple[list[str], dict]:
+def to_markdown_pages(content: bytes, ocr_images: bool = False,
+                      page_errors: dict | None = None) -> tuple[list[str], dict]:
     """逐页产出 markdown（与 PDF 页码一一对应，纯扫描页为 ""）+ stats。
+
+    ``page_errors``：调用方提供的 dict；单页解析失败时填 `{页码: "ErrType: msg"}`、
+    该页产物置空 —— 页级隔离，不连坐整文档。不传时错误进 stats["page_parse_errors"]。
 
     ★ 为什么需要「逐页」而不是整篇：混合文档（正文有文字层 + 个别页是扫描件）
       必须**只把扫描那几页换成 OCR 结果**，其余页保持版面分析。整篇 API 的页边界
@@ -444,6 +525,7 @@ def to_markdown_pages(content: bytes, ocr_images: bool = False) -> tuple[list[st
         #   小字号单元格主导（众数 9.9），于是封面信息条、正文（11~12pt）统统被判成
         #   「大于正文×1.12」的标题——培养方案标题数从 18 涨到 124，还把封面信息条
         #   粘进了文档标题。逐页自算反而自校准：散文页的众数就是散文字号。
+        err_sink = page_errors if page_errors is not None else stats.setdefault("page_parse_errors", {})
         for pi, page in enumerate(pages):
             n = len((page.get_text() or "").strip())
             stats["text_chars"] += n
@@ -451,11 +533,17 @@ def to_markdown_pages(content: bytes, ocr_images: bool = False) -> tuple[list[st
                 stats["scan_pages"].append(pi + 1)
             if n == 0:
                 stats["empty_pages"].append(pi + 1)
-            items, body = _page_items(page, repeated=repeated,
-                                      ocr_images=ocr_images, stats=stats)
-            if n < _TEXT_LAYER_MIN and any(item[0] == "image" for item in items):
-                stats.setdefault("unprocessed_scan_pages", []).append(pi+1)
-            text = _emit(items, body)
+            try:
+                items, body = _page_items(page, repeated=repeated,
+                                          ocr_images=ocr_images, stats=stats)
+                if n < _TEXT_LAYER_MIN and any(item[0] == "image" for item in items):
+                    stats.setdefault("unprocessed_scan_pages", []).append(pi+1)
+                text = _emit(items, body)
+            except Exception as error:
+                # 单页版面/表格解析失败：只牺牲该页（置空 + 记录原因），不连坐整文档。
+                # 调用方（scan_ocr）据此把该页退回纯文本层并给出可见占位。
+                text = ""
+                err_sink[pi + 1] = f"{type(error).__name__}: {error}"
             page_mds.append(text)
     finally:
         doc.close()
@@ -497,12 +585,3 @@ def to_markdown(content: bytes, ocr_images: bool = False) -> str:
     需要质量信号（扫描页 / 被丢图片 / 表格计数）时用 to_markdown_report()。
     """
     return to_markdown_report(content, ocr_images=ocr_images)[0]
-
-
-def to_markdown_with_fallback(content: bytes, ocr_images: bool = False) -> str:
-    """PyMuPDF 不可用时退回 mdify 的 pypdf 路径，保证链路不断。"""
-    try:
-        return to_markdown(content, ocr_images=ocr_images)
-    except Exception:
-        from documents.ingest import mdify
-        return mdify._extract_pdf_pypdf(content)

@@ -5,15 +5,15 @@ import logging
 from contextlib import aclosing
 from datetime import datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from agent.runtime import graph as agent_graph
+from agent.runtime import context_builder, tool_results
 from agent.runtime.retrieval_reply import RETRIEVAL_REPLIES
 from conversations import conversation_context_store as context_store
-from llm import llm_client
-from agent.tools.create_ppt import tool as ppt_tool
+from llm import cost_budget, llm_client
 from conversations import titles
 from security.auth import require_auth
 from core.config import settings
@@ -61,7 +61,7 @@ async def _auto_title(conversation_id: int, question: str, placeholder: str,
         cur = s.query(Conversation).filter(Conversation.id == conversation_id).first()
         if not cur or cur.title != placeholder:
             return ""
-        new_title = await llm_client.generate_title(question)
+        new_title = await llm_client.generate_title(question, user_id=cur.user_id, conversation_id=conversation_id)
         if not new_title:
             return ""
         cur.title = new_title
@@ -75,7 +75,7 @@ async def _auto_title(conversation_id: int, question: str, placeholder: str,
 
 
 @router.post("/chat")
-def chat(body: ChatBody, user: User = Depends(require_auth), db: Session = Depends(get_db)):
+def chat(body: ChatBody, request: Request, user: User = Depends(require_auth), db: Session = Depends(get_db)):
     if not (body.message or "").strip():
         raise ApiError(400, "请输入问题")
     if not body.conversation_id:
@@ -88,35 +88,22 @@ def chat(body: ChatBody, user: User = Depends(require_auth), db: Session = Depen
     _get_conv(db, user, body.conversation_id)
     lease = ConversationLease(body.conversation_id)
     try:
-        return _chat(body, user, db, lease)
+        # 鉴权中间件会写入学校会话令牌；单元测试直接调用时按无会话处理。
+        return _chat(body, user, db, lease,
+                     session_token=getattr(request.state, 'sai_session_token', ''))
     except BaseException:
         if lease:
             lease.close()
         raise
 
 
-def _chat(body, user, db, lease):
+def _chat(body, user, db, lease, *, session_token=''):
     question = (body.message or "").strip()
     if not question:
         raise ApiError(400, "请输入问题")
 
-    placeholder = titles.placeholder_title(question) or "新对话"
-
-    if body.conversation_id:
-        conv = _get_conv(db, user, body.conversation_id)
-    else:
-        conv = Conversation(user_id=user.id, title=placeholder)
-        db.add(conv)
-        db.commit()
-        db.refresh(conv)
-
+    conv = _get_conv(db, user, body.conversation_id)
     conversation_id = conv.id
-
-    resume_stage = None
-    ppt_task_id = None
-    if body.ppt_task_id:
-        ppt_tool.owned_state(body.ppt_task_id, user.id)
-        raise ApiError(409, "请在演示文稿工作区继续任务；旧版补问任务请重新创建")
 
     # 附件先验归属：只把确实属于本会话、本用户的文件交给模型。
     attachments, attachment_refs = [], []
@@ -130,10 +117,24 @@ def _chat(body, user, db, lease):
 
     from database.db import MemoryControl
     control = db.get(MemoryControl, 1) if settings.database_url else None
-    history = context_store.recent_history(db, conv.id, after_id=control.cutoff_message_id if control else 0)
+    after_id = control.cutoff_message_id if control else 0
     if settings.database_url:
-        from agent.runtime.history_memory import history as prepare_history
-        history = prepare_history(history, question, user.id, conv.id)
+        try:
+            from agent.runtime.history_memory import covered_id
+            # 已进入摘要的消息不再载入，避免每轮全量读取后再过滤。
+            after_id = max(after_id, covered_id(user.id, conv.id))
+        except Exception:
+            pass
+    history = context_store.recent_history(db, conv.id, after_id=after_id)
+    if settings.database_url:
+        from agent.runtime.history_memory import history as prepare_history, _tokens
+        from agent.runtime.registry import schemas
+        from llm.llm_api_config import get_api_config
+        from llm.llm_client import SYSTEM_PROMPT
+        # Reserve room for trusted instructions, schemas, recalled memory and the response.
+        reserve = (_tokens(SYSTEM_PROMPT) + _tokens(json.dumps(schemas(), ensure_ascii=False))
+                   + settings.memory_recall_token_budget + get_api_config().tasks['planning'].max_output_tokens)
+        history = prepare_history(history, question, user.id, conv.id, reserve_tokens=reserve)
     else:
         history = [{'role': row['role'], 'content': row['content']} for row in history]
     contexts = []
@@ -156,16 +157,16 @@ def _chat(body, user, db, lease):
         agent_done = False
         agent_answer = None
         terminal_reply = False
+        memory_eligible = False
         result_files: list = []
 
         async def _delta_source():
-            nonlocal n_refs, agent_done, agent_answer, terminal_reply
+            nonlocal n_refs, agent_done, agent_answer, terminal_reply, memory_eligible
             ppt_announced = False
             async for ev, payload in agent_graph.run_stream(
                     history, question, conversation_id=conversation_id,
-                    ppt_task_id=ppt_task_id, resume_stage=resume_stage,
-                    owner_id=user.id, attachments=tuple(attachments),
-                    attachment_refs=tuple(attachment_refs)):
+                    owner_id=user.id, user_message_id=user_message_id, attachments=tuple(attachments),
+                    attachment_refs=tuple(attachment_refs), session_token=session_token):
                 if ev == "delta":
                     yield ("delta", payload)
                 elif ev == 'replace':
@@ -186,11 +187,12 @@ def _chat(body, user, db, lease):
                     agent_done = True
                     agent_answer = payload.get("answer")
                     terminal_reply = bool(payload.get('terminal'))
+                    memory_eligible = bool(payload.get('memory_eligible'))
                     contexts.extend(agent_answer["contexts"] if agent_answer else payload["contexts"])
                     n_refs = payload.get("n_refs", len(contexts))
                     agent_calls.extend(payload["calls"])
                     logger.info("[chat] agent calls=%s ctx=%d",
-                                payload["calls"], len(payload["contexts"]))
+                                [call.get('name') for call in payload['calls']], len(payload["contexts"]))
 
 
         try:
@@ -221,6 +223,9 @@ def _chat(body, user, db, lease):
         except ApiError as exc:
             failed = True
             yield f"data: {json.dumps({'error': exc.message}, ensure_ascii=False)}\n\n"
+        except (context_builder.ContextBudgetError, cost_budget.BudgetExceeded) as exc:
+            failed = True
+            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
         except (TimeoutError, asyncio.TimeoutError):
             failed = True
             yield f"data: {json.dumps({'error': RETRIEVAL_REPLIES['error']}, ensure_ascii=False)}\n\n"
@@ -267,7 +272,8 @@ def _chat(body, user, db, lease):
                             for call in agent_calls):
                         from agent.runtime.user_memory import enqueue
                         enqueue(s, user_id=user.id, conversation_id=conversation_id,
-                                user_message_id=user_message_id, assistant_message_id=saved.id)
+                                user_message_id=user_message_id, assistant_message_id=saved.id,
+                                completed=memory_eligible)
                     s.commit()
                     yield f"data: {json.dumps({'message_id': saved.id, 'retrieved_docs': saved.retrieved_docs}, ensure_ascii=False)}\n\n"
                 finally:
@@ -372,8 +378,8 @@ def delete_conversation(conversation_id: int, user: User = Depends(require_auth)
             delete_summary(user.id, conversation_id)
         db.delete(conv)  # messages / chat_files 由外键 CASCADE 连带删除
         db.commit()
-        agent_graph.forget_conversation(user.id, conversation_id)
         chat_files.drop_conversation_folder(conversation_id)  # 会话自己的文件目录，失败不影响删除结果
+        tool_results.drop_conversation(conversation_id, user.id)
     finally:
         lease.close()
     return {"ok": True}

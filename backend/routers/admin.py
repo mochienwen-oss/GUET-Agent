@@ -8,13 +8,12 @@ from sqlalchemy.orm import Session
 from documents.ingest import mdify
 from documents.catalog.document_chunks import VERSION as CHUNKING_VERSION, build_chunks
 from agent.tools.search_regulations import tool as rag
-from agent.tools.search_regulations import tool as vector
 from security.auth import require_admin
+from security.uploads import read_limited, validate_office_archive
 from core.config import settings
-from database.db import (Conversation, Document, Message, User, get_db,
-                get_setting_bool, get_setting_float, get_setting_int, set_setting)
+from database.db import (Conversation, Document, Message, User, get_db)
 from core.errors import ApiError
-from routers.schemas import AdminSettings, CategoryRename, DocumentCreate, DocumentUpdate, RetrievalTest, SourceMetadataBody
+from routers.schemas import CategoryRename, DocumentCreate, DocumentUpdate, RetrievalTest, SourceMetadataBody
 from sqlalchemy import func
 
 router = APIRouter()
@@ -23,26 +22,94 @@ logger = logging.getLogger("uvicorn.error")
 
 @router.post("/documents/parse")
 async def parse_document(request: Request, file: UploadFile = File(...), user: User = Depends(require_admin)):
-    """上传文件，仅解析为 Markdown 文本返回（不向量化入库）。"""
-    content = await file.read()
+    """上传文件解析为 Markdown（不向量化入库）。
+
+    ★ PDF 走**按页管线**（documents.ingest.scan_ocr）：有文字层的页用现有版面
+      与表格解析，真正没有文字层的扫描页才整页 OCR（RapidOCR，CPU）；混合 PDF
+      按原页序合并。OCR 表格经坐标重建但属于**待人工核验**——结果随 warnings
+      明确告知，不得当作已完整识别。OCR 可能耗时（CPU 每页数秒），超过请求
+      超时会如实失败，不存在"看似失败但后台继续"的误导。
+    """
+    content = await read_limited(file, 20 * 1024 * 1024)
     if not content:
         raise ApiError(400, "文件为空")
     filename = (file.filename or "未命名").strip()
+    validate_office_archive(filename, content)
+    source_type = mdify.source_type_of(filename)
     try:
-        def parse():
-            markdown, stats = mdify.to_markdown_report(filename, content)
-            return markdown, stats, build_chunks(markdown)
-        markdown, stats, units = await run_request(parse, request)
+        if source_type == "pdf":
+            from documents.ingest import plan_source, scan_ocr
+
+            # ★ 培养方案：只解析十/十一两板块（plan_source 定位失败会自动回退全量）；
+            #   其余 PDF 走通用按页管线，行为不变。
+            plan_pdf = "培养方案" in filename
+
+            def parse():
+                if plan_pdf:
+                    markdown, stats = plan_source.convert_plan_pdf(content, log=logger.info)
+                else:
+                    markdown, stats = scan_ocr.convert_document(
+                        content, rebuild_tables=True, log=logger.info)
+                return markdown, stats, build_chunks(markdown)
+        else:
+            def parse():
+                markdown, stats = mdify.to_markdown_report(filename, content)
+                return markdown, stats, build_chunks(markdown)
+        markdown, stats, units = await run_request(parse, request, timeout_seconds=600)
     except ValueError as e:
         raise ApiError(400, str(e))
     except Exception as e:
         raise ApiError(500, f"文件解析失败：{e}")
     warnings = mdify.quality_reasons(markdown, pages=stats.get("pages"), stats=stats)
     warnings.extend(sorted({f for u in units for f in u["review_flags"]}))
+    if source_type == "pdf" and stats.get("scan_pages"):
+        warnings.append(
+            f"扫描页 {len(stats['scan_pages'])} 页已 OCR（第 {'、'.join(map(str, stats['scan_pages']))} 页）；"
+            f"识别表格 {stats.get('ocr_tables_unverified', 0)} 张**待人工核验**，"
+            "空白/失败页以占位标注，请核对后再保存。")
+    if source_type == "pdf" and stats.get("failed_pages"):
+        warnings.append(f"OCR 失败页：{'、'.join(map(str, stats['failed_pages']))}（见正文占位）。")
+    if source_type == "pdf" and stats.get("empty_pages"):
+        warnings.append(
+            f"未识别出内容的页：{'、'.join(map(str, stats['empty_pages']))}"
+            "（无文字层且 OCR 无结果，**是否空白需人工确认**，不得当作空白页）。")
+    if source_type == "pdf" and stats.get("layout_degraded"):
+        warnings.append(
+            "文字页版面/表格解析不可用，已退回纯文本 —— 表格结构**未解析**，"
+            "不是完整识别结果。")
+    if stats.get("source", "").startswith("plan") and stats.get("located"):
+        section_pages = (stats.get("section_pages") or {}).get("pages") or []
+        if section_pages:
+            warnings.append(
+                f"培养方案板块裁剪：仅保留十、十一板块所在页（第 {min(section_pages)}–"
+                f"{max(section_pages)} 页，共 {len(section_pages)} 页），"
+                "其余章节未入库、不可检索。")
+    if stats.get("page_parse_errors"):
+        broken = "、".join(str(key) for key in sorted(stats["page_parse_errors"]))
+        warnings.append(f"第 {broken} 页表格解析失败，已退回纯文本层（见正文占位），请人工确认。")
+    if stats.get("multimodal_fallback_pages"):
+        patched = "、".join(map(str, stats["multimodal_fallback_pages"]))
+        warnings.append(f"第 {patched} 页为多模态兜底结果，属待核验内容，请人工确认。")
+    if stats.get("multimodal_fallback_skipped"):
+        warnings.append(f"板块内存在 OCR 失败页且多模态兜底不可用：{stats['multimodal_fallback_skipped']}")
+    # ★ 原始 PDF 由服务器保存为候选资产（规格 4.B）：解析返回不透明 asset_id，
+    #   保存（入库）时由管理端透传并绑定到最终文档版本。路径不进任何契约。
+    #   保存失败**不是静默成功**：warnings 显式告知来源不可回看。
+    asset_id, asset_saved = None, False
+    if mdify.source_type_of(filename) == "pdf":
+        try:
+            from documents.catalog import table_repository
+            asset_id = table_repository.save_asset(filename, content,
+                                                   parsed_markdown=markdown)
+            asset_saved = True
+        except Exception:
+            logger.exception("原始文件保存失败（解析结果照常返回）：%s", filename)
+            warnings.append("原始 PDF 未能保存，保存后无法按原文位置回看（来源不可用）。")
     return {"filename": filename, "source_type": mdify.source_type_of(filename), "markdown": markdown,
             "chunking_version": CHUNKING_VERSION, "chunk_count": len(units),
             "table_rows": sum(u["block_type"] == "table" for u in units),
-            "warnings": warnings, "parse_stats": stats}
+            "warnings": warnings, "parse_stats": stats,
+            "asset_id": asset_id, "asset_saved": asset_saved}
 
 
 @router.post("/documents/preview")
@@ -64,14 +131,18 @@ def _ingest_document(title: str, task) -> None:
     但服务端线程照常写完（`2025级人工智能专业培养方案(主修)` 39 块就是这么进库的）。
     搬到后台后请求立刻返回，这类**假失败**从根上消失。
 
-    add_document 获取维护锁后才写 processing，成功改 ready、失败改 failed。
+    prepare_add_document 获取维护锁后才写 processing，成功改 ready、失败改 failed。
     重启时将中断任务标为 failed，不自动恢复可查询状态。
+
+    ★ 任务四.2：结构化发布已移入 `_add_document` 的 **writer_lock + mutation
+    窗口内（同事务）**——这里不再事后补发布；Markdown（无资产）与带资产 PDF
+    都在同一事务里得到结构化版本。发布失败 → 文档标 failed，不开放混合状态。
     """
     try:
         task()
     except Exception:
-        # The writer lease/status belongs to add_document, not the queued task.
-        # 后台任务没有请求上下文可以把错误抛回去（add_document 已把该行标成 failed），
+        # The writer lease/status belongs to _add_document, not the queued task.
+        # 后台任务没有请求上下文可以把错误抛回去（_add_document 已把该行标成 failed），
         # 只留日志，免得异常在响应之后冒出来把线程池日志冲掉
         logger.exception("后台入库失败：%s", title)
 
@@ -103,8 +174,10 @@ def create_document(body: DocumentCreate, background: BackgroundTasks,
         raise ApiError(400, str(exc))
     from documents.catalog.document_availability import SourceUnavailable
     try:
-        task = vector.prepare_add_document(title, content, body.source_type or "txt", body.category or "",
-                                           source_filename=body.source_filename)
+        task = rag.prepare_add_document(title, content, body.source_type or "txt", body.category or "",
+                                           source_filename=body.source_filename,
+                                           asset_id=body.asset_id,
+                                           parse_issues=body.parse_issues)
     except SourceUnavailable as exc:
         raise ApiError(409, str(exc)) from exc
     background.add_task(_ingest_document, title, task)
@@ -183,7 +256,7 @@ def delete_document(document_id: int, user: User = Depends(require_admin), db: S
     if not doc:
         raise ApiError(404, "文档不存在")
     try:
-        vector.delete_document(document_id)
+        rag.delete_document(document_id)
     except Exception as e:
         raise ApiError(500, f"删除失败：{e}")
     return {"ok": True}
@@ -192,7 +265,7 @@ def delete_document(document_id: int, user: User = Depends(require_admin), db: S
 @router.post("/documents/{document_id}/reindex")
 def reindex_document(document_id: int, user: User = Depends(require_admin)):
     try:
-        vector.reindex_document(document_id)
+        rag.reindex_document(document_id)
     except Exception as e:
         raise ApiError(500, f"重建失败：{e}")
     return {"ok": True}
@@ -201,27 +274,10 @@ def reindex_document(document_id: int, user: User = Depends(require_admin)):
 @router.post("/reindex")
 def reindex_all(user: User = Depends(require_admin)):
     try:
-        vector.reindex_all()
+        rag.reindex_all()
     except Exception as e:
         raise ApiError(500, f"全量重建失败：{e}")
     return {"ok": True}
-
-
-@router.post("/documents/sync")
-def sync_documents(user: User = Depends(require_admin)):
-    """对账：把**灌库脚本写进 Qdrant、却没进 `documents` 表**的文档补出来。
-
-    为什么需要：`scripts/knowledge/ingest_local.py` 直接调 `vector._index_document()` 写 Qdrant
-    （document_id 取 crc32），全程不碰 MySQL；而本页的文档列表与总览的文档数都读 MySQL。
-    结果是灌完库只看得见向量数、看不见任何文档（bug③）。详见 `vector.sync_documents`。
-
-    **只增不删**：缺失的补上，MySQL 有而 Qdrant 没有的只作为 `orphans` 报告，
-    不在这里顺手删除 —— 删是破坏性的，得由人明确发起。
-    """
-    try:
-        return vector.sync_documents()
-    except Exception as e:
-        raise ApiError(500, f"同步失败：{e}")
 
 
 @router.get("/stats")
@@ -229,7 +285,7 @@ def stats(user: User = Depends(require_admin), db: Session = Depends(get_db)):
     total_messages = db.query(Message).count()
     total_conversations = db.query(Conversation).count()
     total_chunks = db.query(func.sum(Document.chunk_count)).scalar() or 0
-    rag_stats = vector.get_stats()
+    rag_stats = rag.get_stats()
     return {
         "total_messages": total_messages,
         "total_conversations": total_conversations,
@@ -239,81 +295,23 @@ def stats(user: User = Depends(require_admin), db: Session = Depends(get_db)):
     }
 
 
-def _read_settings(db: Session) -> dict:
-    return {
-        "retrieval_top_k": get_setting_int(db, "retrieval_top_k", settings.top_k),
-        "crag_high_score": get_setting_float(db, "crag_high_score", 0.6),
-        "crag_low_score": get_setting_float(db, "crag_low_score", 0.3),
-        "use_llm_grader": get_setting_bool(db, "use_llm_grader", False),
-        "use_reranker": get_setting_bool(db, "use_reranker", True),
-        "rerank_high_score": get_setting_float(db, "rerank_high_score", rag.DEFAULT_RERANK_HIGH),
-        "rerank_low_score": get_setting_float(db, "rerank_low_score", rag.DEFAULT_RERANK_LOW),
-    }
-
-
-@router.get("/settings")
-def get_settings(user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    return _read_settings(db)
-
-
-def _check_range(value: float, lo: float, hi: float, label: str) -> None:
-    if value < lo or value > hi:
-        raise ApiError(400, f"{label}需在 {lo}~{hi} 之间")
-
-
-@router.put("/settings")
-def update_settings(body: AdminSettings, user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    if body.retrieval_top_k is not None:
-        _check_range(body.retrieval_top_k, 1, 20, "top_k 召回数")
-        set_setting(db, "retrieval_top_k", str(body.retrieval_top_k))
-    if body.crag_high_score is not None:
-        _check_range(body.crag_high_score, 0, 1, "cRAG 高相关阈值")
-        set_setting(db, "crag_high_score", str(body.crag_high_score))
-    if body.crag_low_score is not None:
-        _check_range(body.crag_low_score, 0, 1, "cRAG 低相关阈值")
-        set_setting(db, "crag_low_score", str(body.crag_low_score))
-    if body.rerank_high_score is not None:
-        _check_range(body.rerank_high_score, 0, 1, "reranker 高相关阈值")
-        set_setting(db, "rerank_high_score", str(body.rerank_high_score))
-    if body.rerank_low_score is not None:
-        _check_range(body.rerank_low_score, 0, 1, "reranker 低相关阈值")
-        set_setting(db, "rerank_low_score", str(body.rerank_low_score))
-    if body.use_llm_grader is not None:
-        set_setting(db, "use_llm_grader", "1" if body.use_llm_grader else "0")
-    if body.use_reranker is not None:
-        set_setting(db, "use_reranker", "1" if body.use_reranker else "0")
-    return _read_settings(db)
-
-
 @router.post("/test-retrieval")
 async def test_retrieval(body: RetrievalTest, request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """检索调试：**只做效果查看**（2026-10-01）。参数冻结为标定常量，忽略请求体里的设置项。
-
-    唯一的例外是 `ungated`（2026-10-02）：门控判空时 `contexts` 为空、排序信息丢失，
-    复标阈值与排查"库里明明有却说没有"时看不到分数，所以留一个把 low 阈值压到 0 的
-    **标定用**开关。它仍走 `rag.retrieve`（检索逻辑的单一来源），没有复制任何检索代码。
-    """
+    """检索调试：**只做效果查看**。参数冻结为标定常量，走 retrieve_frozen 单一入口；
+    门控判空时 contexts 为空，但 result 仍带 gate/signals 遥测供排查。"""
     query = (body.query or "").strip()
     if not query:
         raise ApiError(400, "请输入测试问题")
     try:
-        if body.ungated:
-            result = await run_request(rag.retrieve, request, query, top_k=None,
-                                  crag_high=rag.DEFAULT_CRAG_HIGH, crag_low=0.0,
-                                  use_llm_grader=False,
-                                  use_reranker=rag.FROZEN_USE_RERANKER,
-                                  rerank_high=rag.DEFAULT_RERANK_HIGH, rerank_low=0.0)
-        else:
-            result = await run_request(rag.retrieve_frozen, request, query)
+        result = await run_request(rag.retrieve_frozen, request, query)
     except Exception as e:
         raise ApiError(500, f"检索失败：{e}")
-    return {"query": query, "ungated": bool(body.ungated),
-            "use_reranker": rag.FROZEN_USE_RERANKER, **result}
+    return {"query": query, "use_reranker": rag.FROZEN_USE_RERANKER, **result}
 
 
 @router.get("/documents/{document_id}/chunks")
 def document_chunks(document_id: int, user: User = Depends(require_admin)):
     try:
-        return {"chunks": vector.get_document_chunks(document_id)}
+        return {"chunks": rag.get_document_chunks(document_id)}
     except Exception as e:
         raise ApiError(500, f"读取分块失败：{e}")

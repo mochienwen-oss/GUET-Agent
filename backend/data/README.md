@@ -2,9 +2,9 @@
 
 ## ref_allowlist.json —— 跨文档引用跟随白名单（阶段 2b）
 
-`backend/refs.py` 运行时**只读这个文件**，一行正则都不跑。正则（`refs.extract_refs`）
-只是**离线生成候选队列**的生成器 —— 队列必须**人核**（铁律 6：关键字定位实测 9/14 找错款）
-之后才写进这里。
+`backend/agent/tools/search_regulations/scripts/recall/reference_follow.py` 运行时**只读这个文件**，
+一行正则都不跑。正则（`reference_follow.extract_refs`）只是**离线生成候选队列**的生成器
+—— 队列必须**人核**（铁律 6：关键字定位实测 9/14 找错款）之后才写进这里。
 
 ### 为什么不能运行时跑正则直接跟
 
@@ -25,7 +25,8 @@
 
 - **键 = 归一名**，必须与 `coverage._norm` 同口径（去校名前缀、去尾部括号、去空白与书名号）。
   即「《桂林电子科技大学本科生课程认定暂行办法》」的键是 `本科生课程认定暂行办法`。
-  别手算 —— 用 `python -m refs --norm "《…》"` 打印。
+  别手算 —— 用
+  `python -m agent.tools.search_regulations.scripts.recall.reference_follow --norm "《…》"` 打印。
 - **值里的 `document_id` 故意不写**（见下），`note` 只给人看，代码不读。
 - 人核要确认的是：源文档正文里**确实**有「按/参照/依据/根据…《X》」这处引用，
   且**跟随它是有用的**（X 是配套办法、补充规定这类需要一并看的文件；
@@ -39,7 +40,9 @@
 （`coverage.load_corpus_index` 的 `ids`），重库后照样对。
 
 > ⚠️ 副作用：键写错 = **静默失效**（查不到、不报错）。
-> 唯一的防线是 `python -m refs --check`（在服务器上跑，能连 Qdrant）——
+> 唯一的防线是
+> `python -m agent.tools.search_regulations.scripts.recall.reference_follow --check`
+> （在服务器上跑，能连 Qdrant/pgvector）——
 > 逐条报告名单里在语料中找不到的键。**建完白名单必跑一次。**
 
 ### 行为与失败模式
@@ -53,6 +56,6 @@
   免得被引用的整份办法把 `max_context_chars` 预算吃光）。
 - ⚠️ 本文件**不进代码发布流**，部署（含容器镜像）必须单独拷。漏拷 = 功能静默关闭。
 - ⚠️ 重新入库后 document_id 会变 —— 调 `refs.reset_cache()` 或**重启服务**
-  （`start_all.sh` 的流程本就是入库后重启）。
+  （重新入库后按现有流程重启服务即可）。
 
 队列生成与人核流程见 `训练集/_work/tutor/`（执行顺序第 4 步）。

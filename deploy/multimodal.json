@@ -1,0 +1,14 @@
+{
+  "version": "multimodal/1",
+  "enabled": true,
+  "profile": "aliyun",
+  "model": "qwen3.8-max",
+  "temperature": 0,
+  "max_output_tokens": 8192,
+  "timeout_seconds": 600,
+  "image_scale": 2.0,
+  "structured_output": "json_object",
+  "parameters": {},
+  "concurrency": 4,
+  "prompt_path": "backend/prompts/multimodal-page.txt"
+}

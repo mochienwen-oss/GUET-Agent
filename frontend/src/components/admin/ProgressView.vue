@@ -51,10 +51,9 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { AssetRow } from '../../api/review'
-import type { StagingDoc } from './StagingReview.vue'
+import type { AssetRow, StagingDocMeta } from '../../api/review'
 
-const props = defineProps<{ assets: AssetRow[]; stagingDocs: StagingDoc[] }>()
+const props = defineProps<{ assets: AssetRow[]; stagingDocs: StagingDocMeta[] }>()
 
 const totalPending = computed(() =>
   props.assets.reduce((n, a) => n + a.pending, 0)

@@ -125,40 +125,26 @@
 </template>
 
 <script lang="ts">
-export type QStatus = 'parsing' | 'ready' | 'saving' | 'error'
-
-export interface QItem {
-  key: number
-  file: File
-  filename: string
-  source_type: string
-  title: string
-  category: string
-  markdown: string
-  status: QStatus
-  message: string
-  /** 服务器资产标识（原始 PDF 由服务器保存）；入库时绑定到文档版本 */
-  asset_id: string | null
-  parse_issues: { failed_pages: number[]; empty_pages: number[]; layout_degraded: boolean } | null
-}
+export type { QStatus, QItem } from '../../store/uploadQueue'
 </script>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import api from '../../api'
 import Icon from '../common/Icon.vue'
-import { documentPayload, parseIssuesFromStats, reviewTargets, verifyReviewTarget } from '../../utils/ragReview'
-
+import { documentPayload, reviewTargets, verifyReviewTarget } from '../../utils/ragReview'
+import { useUploadQueue, type QItem } from '../../store/uploadQueue'
 
 const emit = defineEmits<{ (e: 'changed'): void; (e: 'ready', item: QItem): void }>()
 
-const msg = ref('')
+// ★ 队列与解析循环在应用级 store 里：切页签/离开后台都不丢
+const q = useUploadQueue()
+const { items: queue, msg, savingAll, parsingCount, readyCount } = storeToRefs(q)
+
 const fileInput = ref<HTMLInputElement>()
 const reviewTarget = ref('')
 
-const queue = ref<QItem[]>([])
-const savingAll = ref(false)
-let keySeq = 0
 const editing = ref<number | null>(null)
 const previewing = ref<{ title: string } | null>(null)
 const chunks = ref<Array<{ chunk_idx: number; heading_path?: string[]; text: string }>>([])
@@ -168,17 +154,14 @@ const chunksLoading = ref(false)
 const knownCategories = ref<string[]>([])
 const categories = computed(() => knownCategories.value)
 
-const parsingCount = computed(() => queue.value.filter((q) => q.status === 'parsing').length)
-const readyCount = computed(() => queue.value.filter((q) => q.status === 'ready').length)
-
-function dotClass(s: QStatus) {
+function dotClass(s: string) {
   return s === 'error' ? 'dot-bad' : s === 'ready' ? 'dot-ok' : 'dot-warn'
 }
-function statusClass(s: QStatus) {
+function statusClass(s: string) {
   return s === 'error' ? 'bad' : s === 'parsing' || s === 'saving' ? 'run' : 'wait'
 }
 function statusText(it: QItem) {
-  if (it.status === 'parsing') return '解析中…'
+  if (it.status === 'parsing') return '解析中…（后台运行，切页不丢）'
   if (it.status === 'saving') return '提交中…'
   if (it.status === 'error') return it.message || '失败'
   return '待入库'
@@ -195,60 +178,18 @@ async function refreshCategories() {
 }
 refreshCategories()
 
-// ★ 一次可以选多份；解析**串行**执行（解析 PDF 是 CPU 密集的，并发会把后端打满）
-async function onUpload(e: Event) {
+function onUpload(e: Event) {
   const input = e.target as HTMLInputElement
   const files = Array.from(input.files || [])
   input.value = ''
   if (!files.length) return
-
-  const start = queue.value.length
-  queue.value.push(
-    ...files.map((f) => ({
-      key: ++keySeq,
-      file: f,
-      filename: f.name,
-      source_type: '',
-      asset_id: null,
-      parse_issues: null,
-      title: f.name.replace(/\.[^.]+$/, ''),
-      category: '',
-      markdown: '',
-      status: 'parsing' as QStatus,
-      message: '',
-    }))
-  )
-
-  for (let i = 0; i < files.length; i++) {
-    const idx = start + i
-    try {
-      const form = new FormData()
-      form.append('file', files[i])
-      // OCR 大 PDF 可能耗时数分钟：parse 单独放宽超时（后端 600s，前端略长）。
-      const res = await api.post('/admin/documents/parse', form, { timeout: 610_000 })
-      const it = queue.value[idx]
-      if (!it) continue
-      it.source_type = res.data.source_type || 'txt'
-      it.markdown = res.data.markdown || ''
-      it.title = String(res.data.filename || it.filename).replace(/\.[^.]+$/, '')
-      it.asset_id = res.data.asset_id || null
-      it.parse_issues = parseIssuesFromStats(res.data.parse_stats)
-      it.message = (res.data.warnings || []).join('；')
-      it.status = 'ready'
-    } catch (err: any) {
-      const it = queue.value[idx]
-      if (it) {
-        it.status = 'error'
-        it.message = err.code === 'ECONNABORTED'
-          ? '解析超时：OCR 大文件耗时较长，请重试或拆分文件'
-          : (err.message || '解析失败')
-      }
-    }
-  }
+  q.addFiles(files)
 }
 
 function removeItem(idx: number) {
-  queue.value.splice(idx, 1)
+  const it = queue.value[idx]
+  if (!it) return
+  q.removeItem(it.key)
   if (editing.value !== null) {
     if (editing.value === idx) editing.value = null
     else if (editing.value > idx) editing.value -= 1
@@ -256,7 +197,7 @@ function removeItem(idx: number) {
 }
 
 function clearQueue() {
-  queue.value = []
+  q.clearQueue()
   editing.value = null
 }
 
@@ -307,8 +248,10 @@ function closePreview() {
 async function saveItem(idx: number) {
   const ok = await saveOne(idx)
   if (!ok) return
-  const title = queue.value[idx]?.title || ''
-  removeItem(idx)
+  const it = queue.value[idx]
+  const title = it?.title || ''
+  if (it) q.removeItem(it.key)
+  if (editing.value === idx) editing.value = null
   msg.value = `「${title}」已提交块级审核——请在「数据审核」页签裁决后于「确认入库」页签入库`
   emit('changed')
 }
@@ -323,7 +266,7 @@ async function saveAll() {
     if (queue.value[i].status !== 'ready') continue
     const title = queue.value[i].title
     if (await saveOne(i)) {
-      removeItem(i)
+      q.removeItem(queue.value[i].key)
       ok += 1
     } else {
       failed.push(title)

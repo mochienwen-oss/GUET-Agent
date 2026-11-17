@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from database.db import init_db, seed_admin
 from core.config import settings
-from agent.tools.search_regulations.tool import DEFAULT_RERANK_HIGH, DEFAULT_RERANK_LOW
+from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import POLICY_V1
 
 
 @asynccontextmanager
@@ -19,18 +19,28 @@ async def lifespan(app: FastAPI):
     logging.getLogger("uvicorn.error").info(
         "启动配置 | collection=%s | vector_backend=%s | embed=%s | rerank=%s/fp16=%s | "
         "generation=%s | max_tokens=%s ctx_chars=%s | top_k=%s rerank_pool=%s recall_pool=%s "
-        "near_dup=%s | 阈值 low=%.2f high=%.2f | 开关 2a=%s 2b=%s 2d=%s 方案1=%s 方案4=%s 方案6=%s",
+        "near_dup=%s | 证据门 low=%.2f high=%.2f | 开关 2a=%s 2b=%s 2d=%s 方案1=%s 方案4=%s",
         settings.qdrant_collection, settings.vector_backend, settings.embed_device,
         settings.rerank_device, settings.rerank_fp16,
         generation, api.tasks['planning'].max_output_tokens,
         settings.max_context_chars, settings.top_k, settings.rerank_pool,
         settings.recall_pool, settings.near_dup_threshold,
-        DEFAULT_RERANK_LOW, DEFAULT_RERANK_HIGH,
+        POLICY_V1.low_maybe, POLICY_V1.high_support,
         _b(settings.flow_expand), _b(settings.ref_follow), _b(settings.multiturn_carry),
-        _b(settings.sparse_fuse_gate), _b(settings.aux_route),
-        _b(settings.gate_scenario_band))
+        _b(settings.sparse_fuse_gate), _b(settings.aux_route))
     init_db()
     seed_admin()
+    from core.fact_backup import backup_fact_sources
+    try:
+        backup_fact_sources()
+    except OSError as exc:
+        logging.getLogger("uvicorn.error").warning("人核事实源备份失败（不阻塞启动）：%s", exc)
+    from application.runtime_identity import local_sanity
+    local_sanity()
+    from agent.runtime import run_store
+    recovered_runs = run_store.recover_interrupted()
+    if recovered_runs:
+        logging.getLogger("uvicorn.error").info("已标记 %d 条中断的 Agent 运行", recovered_runs)
     if settings.database_url:
         from sqlalchemy.engine import make_url
         if make_url(settings.database_url).get_backend_name() == 'postgresql':

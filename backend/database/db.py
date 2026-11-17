@@ -2,15 +2,22 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    JSON, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine,
+    JSON, Boolean, Column, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine,
 )
-from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 from core.config import settings
 from security.passwords import hash_password
 
-engine = create_engine(settings.database_url or settings.mysql_url, pool_pre_ping=True, pool_recycle=3600)
+_DB_URL = settings.database_url
+if not _DB_URL:
+    raise RuntimeError(
+        "DATABASE_URL 未配置：主库为 PostgreSQL(pgvector)，请在项目根 .env 设置 "
+        "DATABASE_URL=postgresql+psycopg://...（旧 MySQL 静默回退已移除）")
+# 连接超时显式收紧：运行记录等旁路写入失败时应快速降级，而不是把请求拖住。
+_CONNECT_ARGS = {'connect_timeout': 5} if _DB_URL.startswith('postgresql') else {}
+engine = create_engine(_DB_URL, pool_pre_ping=True, pool_recycle=3600,
+                       connect_args=_CONNECT_ARGS)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -23,7 +30,7 @@ class User(Base):
     password_hash = Column(String(200), nullable=False)
     auth_source = Column(String(16), nullable=False, default='local')
     name = Column(String(64), nullable=False)
-    avatar = Column(Text().with_variant(LONGTEXT(), 'mysql'), nullable=True)
+    avatar = Column(Text, nullable=True)
     role = Column(String(20), nullable=False, default="user")  # user / admin
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -44,9 +51,6 @@ class Conversation(Base):
     title = Column(String(200), default="新对话")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    # ConversationContext v1（versioned JSON）与乐观锁 revision。
-    context_json = Column(JSON, nullable=True)
-    context_revision = Column(Integer, nullable=True)
 
     messages = relationship("Message", back_populates="conversation",
                             cascade="all, delete-orphan")
@@ -95,6 +99,8 @@ class MemoryJob(Base):
     user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
     conversation_id = Column(Integer, ForeignKey('conversations.id', ondelete='CASCADE'), nullable=False)
     user_message_id = Column(Integer, ForeignKey('messages.id', ondelete='CASCADE'), nullable=False)
+    batch_message_ids = Column(JSON, nullable=True)  # None 表示升级前的单轮任务
+    batch_cursor = Column(Integer, nullable=False, default=0, server_default='0')
     assistant_message_id = Column(Integer, ForeignKey('messages.id', ondelete='CASCADE'), nullable=False)
     epoch = Column(Integer, nullable=False)
     generation = Column(Integer, nullable=False)
@@ -106,6 +112,16 @@ class MemoryJob(Base):
     error_code = Column(String(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class MemoryConversationProgress(Base):
+    __tablename__ = 'memory_conversation_progress'
+    conversation_id = Column(Integer, ForeignKey('conversations.id', ondelete='CASCADE'), primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    epoch = Column(Integer, nullable=False)
+    generation = Column(Integer, nullable=False)
+    pending_message_ids = Column(JSON, nullable=False, default=list)
+    processed_assistant_id = Column(Integer, nullable=False, default=0)
 
 
 class ChatFile(Base):
@@ -130,69 +146,249 @@ class ChatFile(Base):
 
 
 
+class IngestDraft(Base):
+    """入库草稿：程序只解析到这里，人工在复核台确认后才写正式表。
+
+    ★ 这是「程序只负责解析提取、不得自动入库」的落地载体：
+      parse（写草稿）与 publish（写 documents/knowledge_chunks/curriculum_*）
+      是两个独立动作，中间必须有人工确认。
+    """
+
+    __tablename__ = "ingest_drafts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    filename = Column(String(300), nullable=False)
+    title = Column(String(200), nullable=False, index=True)
+    doc_type = Column(String(20), nullable=False)      # 培养方案 / 规章制度
+    status = Column(String(20), nullable=False, default="draft")  # draft/published/rejected
+    source_path = Column(Text, nullable=True)
+    pages = Column(Integer, default=0)
+    chunk_count = Column(Integer, default=0)
+    max_paragraph_chars = Column(Integer, default=0)    # 人工调整的段落块上限，0=不限
+    warnings = Column(JSON, nullable=True)              # 质量门/解析告警
+    parse_issues = Column(JSON, nullable=True)
+    markdown = Column(Text, nullable=True)
+    chunks = Column(JSON, nullable=True)                # 人工确认后的切块（发布时原样入向量库）
+    curriculum = Column(JSON, nullable=True)            # 培养方案抽取产物（待审）
+    note = Column(Text, nullable=True)
+    reviewed_by = Column(String(100), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    published_document_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class Document(Base):
     __tablename__ = "documents"
-
     id = Column(Integer, primary_key=True, index=True)
     title = Column(String(200), nullable=False)
     source_type = Column(String(50), default="txt")
     chunk_count = Column(Integer, default=0)
     status = Column(String(20), default="ready")  # ready / processing / failed
     category = Column(String(100), default="")  # 分类 / 文件夹
-    content = Column(Text().with_variant(LONGTEXT(), "mysql"), nullable=True)  # 全文原文
+    content = Column(Text, nullable=True)  # 全文原文
     source_metadata = Column(JSON, nullable=True)  # 引用展示信息，不参与检索或向量计算
     uploaded_at = Column(DateTime, default=datetime.utcnow)
 
 
-class SystemSetting(Base):
-    """键值配置表：存放检索 top_k / 相似度阈值等后台可调参数。"""
-    __tablename__ = "system_settings"
+class DocumentVersion(Base):
+    """文档版本身份（规格 2.1）：正文/表/图/课程事实/引用都归属 document_id + version_id。
 
-    key = Column(String(64), primary_key=True)
-    value = Column(String(200), nullable=False)
+    version_id 取内容 sha256 —— 与引用回看既有的 source_sha256 一致性检查同源，
+    旧引用天然定位不到新版本。文件路径不是身份，也不出现在任何对外契约里。
+    """
+    __tablename__ = "document_versions"
 
-
-def get_setting(db: Session, key: str, default: str | None = None) -> str | None:
-    """读取一个字符串配置项，不存在时返回 default。"""
-    row = db.query(SystemSetting).filter(SystemSetting.key == key).first()
-    return row.value if row else default
-
-
-def set_setting(db: Session, key: str, value: str) -> None:
-    """写入一个字符串配置项（存在则覆盖）。"""
-    row = db.query(SystemSetting).filter(SystemSetting.key == key).first()
-    if row:
-        row.value = value
-    else:
-        db.add(SystemSetting(key=key, value=value))
-    db.commit()
-
-
-def get_setting_int(db: Session, key: str, default: int = 0) -> int:
-    v = get_setting(db, key)
-    if v is None:
-        return default
-    try:
-        return int(v)
-    except ValueError:
-        return default
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("documents.id", ondelete="CASCADE"),
+                         nullable=False, index=True)
+    version_id = Column(String(64), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    document_type = Column(String(50), nullable=True)
+    scope = Column(JSON, nullable=True)          # 仅有依据时填（major/cohort/...）
+    source_available = Column(Boolean(), nullable=False, default=False)
+    status = Column(String(16), nullable=False, default="processing")
+    # ★ 解析期页级问题（阶段一问题 2）：OCR 失败页/未识别页/版面降级绑定到
+    #   **最终版本**，保存后查询仍可表达 —— 不是上传时的一次性提示。
+    #   {"failed_pages": [...], "empty_pages": [...], "layout_degraded": bool}
+    parse_issues = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("document_id", "version_id",
+                                       name="uq_document_version"),)
 
 
-def get_setting_float(db: Session, key: str, default: float = 0.0) -> float:
-    v = get_setting(db, key)
-    if v is None:
-        return default
-    try:
-        return float(v)
-    except ValueError:
-        return default
+class DocumentAsset(Base):
+    """原始文件实体（如解析前的 PDF）的服务器内部登记。
+
+    asset_id 是服务器生成的不透明标识；storage_key 只属于内部存储实现，
+    **禁止**进入工具契约、Schema、模型上下文或返回来源。候选期 document_id 为空，
+    保存（入库）时绑定到最终文档版本。
+    """
+    __tablename__ = "document_assets"
+
+    asset_id = Column(String(32), primary_key=True)
+    document_id = Column(Integer, nullable=True, index=True)
+    version_id = Column(String(64), nullable=True, index=True)
+    filename = Column(String(255), nullable=False)
+    content_type = Column(String(100), nullable=True)
+    size = Column(Integer, nullable=False, default=0)
+    storage_key = Column(String(512), nullable=False)      # 内部实现，不对外
+    source_content_sha256 = Column(String(64), nullable=True)  # 解析出的 markdown 内容指纹
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
-def get_setting_bool(db: Session, key: str, default: bool = False) -> bool:
-    v = get_setting(db, key)
-    if v is None:
-        return default
-    return v.strip().lower() in ("1", "true", "yes", "on")
+class ContentNode(Base):
+    """文档版本下的内容节点：text / table / figure（规格 2.1 Content）。"""
+    __tablename__ = "content_nodes"
+
+    # content_id 是内容 sha256（64 hex）——此前误设 32：SQLite 不校验，
+    # 正式 PostgreSQL 上任何带表的发布都会 varchar(32) 超长失败（已实测）。
+    content_id = Column(String(64), primary_key=True)
+    document_id = Column(Integer, nullable=False, index=True)
+    version_id = Column(String(64), nullable=False, index=True)
+    type = Column(String(16), nullable=False)              # text / table / figure
+    section_path = Column(JSON, nullable=False, default=list)
+    source_location = Column(JSON, nullable=True)          # 有证据才填，不造值
+    text = Column(Text, nullable=True)
+
+
+class LogicalTableRecord(Base):
+    """逻辑表：共享表头只存一份，跨页片段在 fragments（规格 2.2）。"""
+    __tablename__ = "logical_tables"
+
+    table_id = Column(String(32), primary_key=True)
+    document_id = Column(Integer, nullable=False, index=True)
+    version_id = Column(String(64), nullable=False, index=True)
+    content_id = Column(String(64), nullable=False)
+    title = Column(String(300), nullable=True)
+    table_kind = Column(String(32), nullable=True)
+    headers = Column(JSON, nullable=False, default=list)
+    fragments = Column(JSON, nullable=False, default=list)
+    continuity_status = Column(String(16), nullable=False, default="complete")
+    # ★ 内容可信状态（阶段一 A）：unverified/verified/unknown —— 与上面的
+    #   continuity_status（范围完整性）正交；complete 不隐含「内容已核验」。
+    verification_status = Column(String(16), nullable=False, default="unknown")
+    review_flags = Column(JSON, nullable=False, default=list)
+    section_path = Column(JSON, nullable=False, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class TableGroupRecord(Base):
+    """行分组：来自真实合并单元格，支持父子层级（规格 2.3 TableGroup）。"""
+    __tablename__ = "table_groups"
+
+    group_id = Column(String(32), primary_key=True)
+    table_id = Column(String(32), nullable=False, index=True)
+    parent_group_id = Column(String(32), nullable=True, index=True)
+    label = Column(String(300), nullable=False)
+    source_location = Column(JSON, nullable=True)
+
+
+class TableRowRecord(Base):
+    """数据行：只存自身字段（cells），表头/分组用 ID 引用（规格 2.3 TableRow）。"""
+    __tablename__ = "table_rows"
+
+    row_id = Column(String(32), primary_key=True)
+    table_id = Column(String(32), nullable=False, index=True)
+    group_id = Column(String(32), nullable=True, index=True)
+    group_path = Column(JSON, nullable=False, default=list)
+    row_order = Column(Integer, nullable=False, default=0)
+    row_number = Column(Integer, nullable=True)
+    cells = Column(JSON, nullable=False, default=dict)     # {header_id: {value, state}}
+    row_text = Column(Text, nullable=False, default="")
+    inherited_cells = Column(JSON, nullable=False, default=list)
+    source_location = Column(JSON, nullable=True)
+
+
+class FactCell(Base):
+    """类型化事实单元（P4）：数值/条件不经模型记忆，答案与校验只信 SQL。
+
+    首期投影 curriculum（课程学分/学时、模块要求、统计），证据锚点指向
+    table_id/row_id；verification_status 与人审闸门同源。
+    """
+    __tablename__ = "fact_cells"
+
+    id = Column(Integer, primary_key=True)
+    plan_id = Column(Integer, ForeignKey("curriculum_plans.id", ondelete="CASCADE"),
+                     nullable=False, index=True)
+    fact_type = Column(String(32), nullable=False)   # course_credit/course_hours/module_requirement/statistic
+    subject = Column(String(300), nullable=False)
+    value = Column(Numeric(12, 2), nullable=True)
+    unit = Column(String(16), nullable=True)         # 学分/学时
+    conditions = Column(JSON, nullable=True)
+    table_id = Column(String(32), nullable=True)
+    row_id = Column(String(32), nullable=True)
+    verification_status = Column(String(16), nullable=False, default="pending")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AgentRun(Base):
+    """一轮 Agent 运行的身份与用量。只记录必要字段，不存提示词正文或凭据。"""
+    __tablename__ = "agent_runs"
+
+    run_id = Column(String(32), primary_key=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    conversation_id = Column(Integer, nullable=True, index=True)
+    task = Column(String(32), nullable=False)
+    purpose = Column(String(32), nullable=False)
+    status = Column(String(16), nullable=False, default="running", index=True)
+    stop_reason = Column(String(32), nullable=True)
+    error_code = Column(String(64), nullable=True)
+    profile = Column(String(32), nullable=True)
+    model = Column(String(128), nullable=True)
+    input_tokens = Column(Integer, nullable=True)
+    cached_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    reasoning_tokens = Column(Integer, nullable=True)
+    usage_status = Column(String(16), nullable=False, default="unknown")
+    meta = Column(JSON, nullable=True)
+    started_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    finished_at = Column(DateTime, nullable=True)
+    latency_ms = Column(Integer, nullable=True)
+
+
+class AgentCall(Base):
+    """一次模型或工具调用；用量未知时保留 NULL，不写 0。"""
+    __tablename__ = "agent_calls"
+
+    id = Column(Integer, primary_key=True)
+    run_id = Column(String(32), ForeignKey("agent_runs.run_id", ondelete="CASCADE"),
+                    nullable=False, index=True)
+    seq = Column(Integer, nullable=False, default=0)
+    kind = Column(String(16), nullable=False)  # llm / tool
+    name = Column(String(64), nullable=False)
+    purpose = Column(String(32), nullable=True)
+    attempt = Column(Integer, nullable=False, default=1)
+    status = Column(String(16), nullable=False, default="success")
+    error_code = Column(String(64), nullable=True)
+    input_tokens = Column(Integer, nullable=True)
+    cached_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    reasoning_tokens = Column(Integer, nullable=True)
+    usage_status = Column(String(16), nullable=False, default="unknown")
+    latency_ms = Column(Integer, nullable=True)
+    meta = Column(JSON, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class AgentBudgetDay(Base):
+    __tablename__ = 'agent_budget_days'
+    user_id = Column(Integer, primary_key=True)
+    day = Column(String(10), primary_key=True)
+    used = Column(Integer, nullable=False, default=0)
+    reserved = Column(Integer, nullable=False, default=0)
+
+
+class AgentBudgetReservation(Base):
+    __tablename__ = 'agent_budget_reservations'
+    id = Column(String(32), primary_key=True)
+    user_id = Column(Integer, nullable=False)
+    day = Column(String(10), nullable=False)
+    amount = Column(Integer, nullable=False)
+    status = Column(String(16), nullable=False, default='reserved')
+    #: 预留所属运行；崩溃后可按运行核对是否真的发过请求。
+    run_id = Column(String(32), nullable=True, index=True)
+    #: 预留租约；进程崩溃不会永久占用当日额度。
+    expires_at = Column(DateTime, nullable=True, index=True)
 
 
 def init_db():
@@ -200,9 +396,53 @@ def init_db():
     Base.metadata.create_all(bind=engine)
     _migrate_users()
     _migrate_documents()
-    _migrate_conversations()
     _migrate_messages()
+    _migrate_memory_jobs()
     _migrate_chat_files()
+    _migrate_budget()
+    _migrate_logical_tables()
+
+
+def _migrate_budget() -> None:
+    """预留账本补列：旧表没有租约时，崩溃会永久占用当日额度。"""
+    from sqlalchemy import inspect
+    with engine.begin() as conn:
+        columns = {row['name'] for row in inspect(conn).get_columns('agent_budget_reservations')}
+        if 'run_id' not in columns:
+            conn.exec_driver_sql('ALTER TABLE agent_budget_reservations ADD COLUMN run_id VARCHAR(32) NULL')
+        if 'expires_at' not in columns:
+            conn.exec_driver_sql('ALTER TABLE agent_budget_reservations ADD COLUMN expires_at TIMESTAMP NULL')
+
+
+def _migrate_logical_tables() -> None:
+    """logical_tables 补内容可信状态两列（阶段一 A）。
+
+    旧库建表时没有 verification_status / review_flags：结构化查询需要把
+    「OCR 待核验」一路带到模型，不能只活在检索块 payload 里。
+    只在服务启动时执行；本次任务不触碰正式库。
+    """
+    from sqlalchemy import inspect
+    with engine.begin() as conn:
+        columns = {row['name'] for row in inspect(conn).get_columns('logical_tables')}
+        if 'verification_status' not in columns:
+            conn.exec_driver_sql(
+                "ALTER TABLE logical_tables ADD COLUMN verification_status VARCHAR(16) "
+                "NOT NULL DEFAULT 'unknown'")
+        if 'review_flags' not in columns:
+            conn.exec_driver_sql('ALTER TABLE logical_tables ADD COLUMN review_flags JSON NULL')
+        document_columns = {row['name'] for row in inspect(conn).get_columns('document_versions')}
+        if 'parse_issues' not in document_columns:
+            conn.exec_driver_sql('ALTER TABLE document_versions ADD COLUMN parse_issues JSON NULL')
+
+
+def _migrate_memory_jobs() -> None:
+    from sqlalchemy import inspect
+    with engine.begin() as conn:
+        columns = {row['name'] for row in inspect(conn).get_columns('memory_jobs')}
+        if 'batch_message_ids' not in columns:
+            conn.exec_driver_sql('ALTER TABLE memory_jobs ADD COLUMN batch_message_ids JSON NULL')
+        if 'batch_cursor' not in columns:
+            conn.exec_driver_sql('ALTER TABLE memory_jobs ADD COLUMN batch_cursor INTEGER NOT NULL DEFAULT 0')
 
 
 def _migrate_users() -> None:
@@ -210,8 +450,7 @@ def _migrate_users() -> None:
     with engine.begin() as conn:
         columns = {row['name'] for row in inspect(conn).get_columns('users')}
         if 'avatar' not in columns:
-            kind = 'LONGTEXT' if engine.dialect.name == 'mysql' else 'TEXT'
-            conn.exec_driver_sql(f'ALTER TABLE users ADD COLUMN avatar {kind} NULL')
+            conn.exec_driver_sql('ALTER TABLE users ADD COLUMN avatar TEXT NULL')
         if 'auth_source' not in columns:
             conn.exec_driver_sql("ALTER TABLE users ADD COLUMN auth_source VARCHAR(16) NOT NULL DEFAULT 'local'")
 
@@ -223,26 +462,12 @@ def _migrate_chat_files() -> None:
     结果删除会话会被外键挡住（会话删不掉）。这里只重建这一条约束，数据不动。
     """
     try:
-        if engine.dialect.name == "postgresql":
-            with engine.begin() as conn:
-                conn.exec_driver_sql(
-                    "ALTER TABLE chat_files DROP CONSTRAINT IF EXISTS chat_files_conversation_id_fkey")
-                conn.exec_driver_sql(
-                    "ALTER TABLE chat_files ADD CONSTRAINT chat_files_conversation_id_fkey "
-                    "FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE")
-            return
         with engine.begin() as conn:
-            rows = conn.exec_driver_sql(
-                "SELECT CONSTRAINT_NAME, DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS "
-                "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'chat_files' "
-                "AND REFERENCED_TABLE_NAME = 'conversations'").fetchall()
-            for name, rule in rows:
-                if str(rule).upper() == "CASCADE":
-                    continue
-                conn.exec_driver_sql(f"ALTER TABLE chat_files DROP FOREIGN KEY {name}")
-                conn.exec_driver_sql(
-                    "ALTER TABLE chat_files ADD CONSTRAINT fk_chat_files_conversation "
-                    "FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE")
+            conn.exec_driver_sql(
+                "ALTER TABLE chat_files DROP CONSTRAINT IF EXISTS chat_files_conversation_id_fkey")
+            conn.exec_driver_sql(
+                "ALTER TABLE chat_files ADD CONSTRAINT chat_files_conversation_id_fkey "
+                "FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE")
     except Exception:  # 迁移失败不应挡住启动；删除会话时会给出明确报错
         pass
 
@@ -258,73 +483,14 @@ def _migrate_messages() -> None:
 
 
 def _migrate_documents() -> None:
-    """为已有 documents 表补列 / 改列型（create_all 不会改动已存在表的结构）。"""
-    if engine.dialect.name == 'postgresql':
-        from sqlalchemy import inspect
-        with engine.begin() as conn:
-            columns = {row['name'] for row in inspect(conn).get_columns('documents')}
-            for name, ddl in (('content', 'TEXT'), ('source_metadata', 'JSON'),
-                              ('category', "VARCHAR(100) NOT NULL DEFAULT ''")):
-                if name not in columns:
-                    conn.exec_driver_sql(f'ALTER TABLE documents ADD COLUMN {name} {ddl}')
-        return
+    """为已有 documents 表补列（create_all 不会改动已存在表的结构）。"""
+    from sqlalchemy import inspect
     with engine.begin() as conn:
-        def has_column(name: str) -> bool:
-            return bool(conn.exec_driver_sql(
-                "SELECT COUNT(*) FROM information_schema.COLUMNS "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'documents' "
-                f"AND COLUMN_NAME = '{name}'"
-            ).scalar())
-
-        def column_type(name: str) -> str:
-            return (conn.exec_driver_sql(
-                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'documents' "
-                f"AND COLUMN_NAME = '{name}'"
-            ).scalar() or "").lower()
-
-        if not has_column("content"):
-            conn.exec_driver_sql("ALTER TABLE documents ADD COLUMN content LONGTEXT")
-        # ★ content 必须能装下**最长的那一份文档**。TEXT 的上限是 65,535 **字节**
-        #   （不是字符）—— 中文一个字 UTF-8 占 3 字节，实际只有约 21,845 字。
-        #   而目录里最长的《…专业培养方案》正文约 39,000 字 ≈ 110 KB：
-        #   灌库对账（`vector.sync_documents`）会整批 INSERT 被
-        #   `Data too long for column 'content'` 打回，**一条写不进去、90 条全回滚**。
-        #   ⚠️ 这个上限对**上传**同样成立（大 md 一样写不进去），所以列型是硬约束，
-        #      不是对账专属 —— 修它顺手也修掉了上传大文件的隐性失败。
-        elif column_type("content") not in ("longtext", "mediumtext"):
-            conn.exec_driver_sql("ALTER TABLE documents MODIFY COLUMN content LONGTEXT")
-        if not has_column("source_metadata"):
-            conn.exec_driver_sql("ALTER TABLE documents ADD COLUMN source_metadata JSON NULL")
-        if not has_column("category"):
-            conn.exec_driver_sql(
-                "ALTER TABLE documents ADD COLUMN category VARCHAR(100) NOT NULL DEFAULT ''"
-            )
-
-
-def _migrate_conversations() -> None:
-    """为已有 conversations 表补 ConversationContext 两列。"""
-    if engine.dialect.name == 'postgresql':
-        from sqlalchemy import inspect
-        with engine.begin() as conn:
-            columns = {row['name'] for row in inspect(conn).get_columns('conversations')}
-            for name, ddl in (('context_json', 'JSON'), ('context_revision', 'INTEGER')):
-                if name not in columns:
-                    conn.exec_driver_sql(f'ALTER TABLE conversations ADD COLUMN {name} {ddl}')
-        return
-    with engine.begin() as conn:
-        def has_column(name: str) -> bool:
-            return bool(conn.exec_driver_sql(
-                "SELECT COUNT(*) FROM information_schema.COLUMNS "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'conversations' "
-                f"AND COLUMN_NAME = '{name}'"
-            ).scalar())
-
-        if not has_column("context_json"):
-            conn.exec_driver_sql("ALTER TABLE conversations ADD COLUMN context_json JSON")
-        if not has_column("context_revision"):
-            conn.exec_driver_sql(
-                "ALTER TABLE conversations ADD COLUMN context_revision INTEGER")
+        columns = {row['name'] for row in inspect(conn).get_columns('documents')}
+        for name, ddl in (('content', 'TEXT'), ('source_metadata', 'JSON'),
+                          ('category', "VARCHAR(100) NOT NULL DEFAULT ''")):
+            if name not in columns:
+                conn.exec_driver_sql(f'ALTER TABLE documents ADD COLUMN {name} {ddl}')
 
 
 def seed_admin():
@@ -333,6 +499,10 @@ def seed_admin():
     try:
         exists = db.query(User).filter(User.username == settings.admin_username).first()
         if not exists:
+            if not settings.admin_password:
+                raise RuntimeError(
+                    "ADMIN_PASSWORD 未配置：拒绝用空口令创建管理员账号。"
+                    "请在 .env 设置 ADMIN_PASSWORD 后重启。")
             db.add(User(
                 username=settings.admin_username,
                 password_hash=hash_password(settings.admin_password),
@@ -351,3 +521,9 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+# 培养方案业务层模型（backend/database/curriculum_models.py）已获授权接入正式库：
+# 2026-11-10/11 培养方案全量入库与审核台上线时批准建表（7 张），由
+# routers/admin_review.py 导入并经 init_db 的 create_all 维护。
+# 历史：Phase 1 曾按方案 §13.2 仅在隔离库显式导入，该限制已随正式接入解除。

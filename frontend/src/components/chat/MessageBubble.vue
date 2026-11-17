@@ -400,9 +400,10 @@ async function copy() {
   justify-content: center;
 }
 
-/* ★ 助手回复**不做气泡** —— 去掉容器让文字自己立住。
-   原来两边都是"白底 + 圆角 + 边框"，一屏下来全是卡片；现在只有用户发言有容器，
-   两者靠**对齐**和**底色**区分，不靠边框。 */
+/* ★ 助手回复**不做气泡、不套卡片** —— 纸面排版：回答文字直接落在对话区的白纸
+   （.chat-messages 的 surface 背景）上，靠对齐与头像区分角色；只有用户发言保留
+   accent 气泡这一唯一容器。原来 .md 自带白底+边框+圆角，一屏全是卡片，与本注释
+   描述的设计不符，现已移除。 */
 .bubble {
   max-width: 100%;
   padding: 11px 16px;
@@ -423,10 +424,6 @@ async function copy() {
   color: var(--surface);
 }
 .message.assistant .md {
-  padding: 18px 20px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
   color: var(--text);
   line-height: 1.8;
   overflow-wrap: anywhere;
@@ -435,7 +432,7 @@ async function copy() {
 @media (max-width: 600px) {
   .message { gap: 8px; margin-bottom: 24px; }
   .message.user .body { max-width: 90%; }
-  .message.assistant .md { padding: 14px; font-size: 15px; }
+  .message.assistant .md { font-size: 15px; }
 }
 
 .md :deep(p) {

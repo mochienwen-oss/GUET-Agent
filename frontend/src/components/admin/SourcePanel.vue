@@ -14,7 +14,8 @@
 
       <div v-if="mode === 'md'" ref="mdBody" class="src-body">
         <template v-for="(seg, i) in mdSegments" :key="i">
-          <span v-if="seg.anchor" class="src-anchor">{{ seg.text }}</span>
+          <mark v-if="seg.flag" class="src-flag">{{ seg.text }}</mark>
+          <span v-else-if="seg.anchor" class="src-anchor">{{ seg.text }}</span>
           <template v-else>{{ seg.text }}</template>
         </template>
       </div>
@@ -62,7 +63,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
   CORPUS_KIND_LABELS,
   fetchPageBbox,
@@ -81,6 +82,8 @@ const props = defineProps<{
   planId?: number
   anchorCode?: string
   report?: CorpusReport | null
+  /** 当前卡片问题描述里的「」片段：在 md 转写里标红，与卡片双向对照 */
+  highlight?: string[]
 }>()
 
 const kindName = (kind: string) => CORPUS_KIND_LABELS[kind] ?? kind
@@ -91,6 +94,7 @@ const pdfUrl = ref('')
 const pdfError = ref('')
 const bbox = ref<[number, number, number, number] | null>(null)
 const bboxCode = ref('')
+const mdBody = ref<HTMLElement>()
 
 watch(
   () => [props.planId, props.anchorCode] as const,
@@ -114,17 +118,44 @@ watch(
   { immediate: true }
 )
 
-/** md 全文按 offset 切成 [前文, 锚点段, 后文] 三段 */
+/** md 全文按 offset 切成 [前文, 锚点段, 后文]，再叠加问题片段标红 */
 const mdSegments = computed(() => {
   const c = props.mdContent ?? ''
-  if (!c) return [{ text: '（无转写文本）', anchor: false }]
+  if (!c) return [{ text: '（无转写文本）', anchor: false, flag: false }]
   const off = props.mdOffset || 0
   const anchorLen = 80
-  return [
+  const parts = [
     { text: c.slice(Math.max(off - 400, 0), off), anchor: false },
     { text: c.slice(off, off + anchorLen), anchor: true },
     { text: c.slice(off + anchorLen), anchor: false },
   ].filter((s) => s.text.length)
+  const flags = (props.highlight ?? []).filter((q) => q.length >= 2)
+  if (!flags.length) return parts.map((p) => ({ ...p, flag: false }))
+  const out: Array<{ text: string; anchor: boolean; flag: boolean }> = []
+  for (const p of parts) {
+    const marks: Array<{ start: number; end: number }> = []
+    for (const q of flags) {
+      const at = p.text.indexOf(q)
+      if (at >= 0) marks.push({ start: at, end: at + q.length })
+    }
+    marks.sort((a, b) => a.start - b.start)
+    let pos = 0
+    for (const m of marks) {
+      if (m.start < pos) continue
+      if (m.start > pos) out.push({ text: p.text.slice(pos, m.start), anchor: p.anchor, flag: false })
+      out.push({ text: p.text.slice(m.start, m.end), anchor: p.anchor, flag: true })
+      pos = m.end
+    }
+    if (pos < p.text.length) out.push({ text: p.text.slice(pos), anchor: p.anchor, flag: false })
+  }
+  return out
+})
+
+// 切卡时把锚点段滚到视野中央，省掉手动找行
+watch(() => [props.mdOffset, props.mdContent, mode.value] as const, async () => {
+  if (mode.value !== 'md') return
+  await nextTick()
+  mdBody.value?.querySelector('.src-anchor')?.scrollIntoView({ block: 'center' })
 })
 
 /** PDF 词级 bbox（PDF 坐标）→ 页图缩放坐标（渲染 2x） */
@@ -154,7 +185,13 @@ const hlStyle = computed(() => {
 
 .src-body { flex: 1; overflow-y: auto; padding: 14px 18px; font-size: 12.5px; line-height: 1.95; color: var(--text-muted); white-space: pre-wrap; }
 .src-anchor { background: var(--accent-soft); color: var(--accent-ink); border-radius: 4px; padding: 2px 8px; }
+.src-flag { background: var(--seal-soft); color: var(--seal); border-bottom: 2px solid var(--seal); border-radius: 3px 3px 0 0; padding: 0 2px; }
 .muted { font-size: 12px; color: var(--text-faint); }
+
+.src-body::-webkit-scrollbar, .pdf-wrap::-webkit-scrollbar { width: 8px; height: 8px; }
+.src-body::-webkit-scrollbar-track, .pdf-wrap::-webkit-scrollbar-track { background: transparent; }
+.src-body::-webkit-scrollbar-thumb, .pdf-wrap::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
+.src-body::-webkit-scrollbar-thumb:hover, .pdf-wrap::-webkit-scrollbar-thumb:hover { background: var(--accent-border); }
 
 .pdf-wrap { flex: 1; overflow: auto; padding: 16px; background: var(--surface-2); position: relative; }
 .pdfpage { width: 100%; border: 1px solid var(--border-strong); box-shadow: var(--shadow-md); display: block; background: #fff; }

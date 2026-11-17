@@ -55,15 +55,3 @@ class ToolResult:
             raise ValueError("tool_failed result cannot be ok")
         if self.status != "tool_failed" and not self.ok:
             raise ValueError("only tool_failed results may set ok=False")
-
-
-@dataclass(frozen=True)
-class Evidence:
-    """证据台账条目，由 ToolResult.sources 派生。"""
-
-    evidence_id: str
-    source: Source
-    tool: str
-    args: dict
-    snippet: str
-    retrieved_at: str

@@ -1,8 +1,8 @@
 <template>
-  <div class="app-shell" :class="{ 'campus-expanded': showCampus && campus.expanded }" @keydown.esc="onEscape">
+  <div class="app-shell" @keydown.esc="onEscape">
     <button v-if="!collapsed" class="nav-backdrop" aria-label="关闭导航" @click="collapsed = true" />
     <div id="app-sidebar" class="sidebar-wrap" :class="{ collapsed }">
-      <Sidebar :profile-open="profileOpen" @navigate="closeMobile" @close="collapsed = true" @open-profile="openProfile" />
+      <Sidebar :profile-open="profileOpen" @navigate="closeMobile" @close="collapsed = true" @open-profile="openProfile" @school-login="openSchoolLogin" />
     </div>
     <main class="app-main">
       <header class="app-header">
@@ -25,31 +25,27 @@
       <RouterLink to="/profile" :class="{ on: route.path === '/profile' }"><Icon name="user" :size="20" /><span>我的</span></RouterLink>
     </nav>
 
-    <!-- 校园服务：右侧内嵌学校网页；分隔线可拖动改变宽度 -->
-    <template v-if="showCampus">
-      <div v-if="!campus.expanded" class="split-handle" :class="{ dragging }" role="separator" aria-orientation="vertical"
-        :aria-label="`调整聊天区与学校网页宽度，当前 ${campus.panelWidth} 像素`"
-        @pointerdown="startDrag" />
-      <CampusPanel />
-    </template>
     <div v-if="profileOpen" class="profile-overlay" @click.self="closeProfile">
-      <aside ref="profilePanel" class="profile-drawer" role="dialog" aria-modal="true" aria-label="个人资料" tabindex="-1" @keydown.tab="trapProfileFocus">
+      <aside ref="profilePanel" class="profile-modal" role="dialog" aria-modal="true" aria-label="个人资料" tabindex="-1" @keydown.tab="trapProfileFocus">
         <button ref="profileCloseButton" class="profile-close" type="button" aria-label="关闭个人资料" @click="closeProfile"><Icon name="close" :size="19" /></button>
-        <Profile embedded @logout="closeProfile" />
+        <Profile embedded :initial-section="profileSection" :school-version="schoolVersion" @logout="closeProfile" @school-login="openSchoolLogin" />
       </aside>
     </div>
+
+    <!-- 重新认证：居中登录卡弹窗，不跳登录页；盖在个人资料弹窗之上 -->
+    <SchoolLoginModal v-if="schoolLoginOpen" @close="schoolLoginOpen = false" @success="onSchoolLoginSuccess" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../../api'
 import { useChatStore } from '../../store/chat'
 import { useCampusStore } from '../../store/campus'
 import { usePresentationStore } from '../../store/presentation'
-import CampusPanel from './CampusPanel.vue'
 import Sidebar from './Sidebar.vue'
+import SchoolLoginModal from '../auth/SchoolLoginModal.vue'
 import Icon from '../common/Icon.vue'
 import Profile from '../../views/Profile.vue'
 const route = useRoute(), chat = useChatStore(), ppt = usePresentationStore()
@@ -57,11 +53,11 @@ const campus = useCampusStore()
 ppt.clearTask()
 const collapsed = ref(window.matchMedia('(max-width: 820px)').matches)
 const profileOpen = ref(false)
+const profileSection = ref<string | undefined>()
 const profilePanel = ref<HTMLElement>()
 const profileCloseButton = ref<HTMLButtonElement>()
 let profileReturnFocus: HTMLElement | null = null
 const isPpt = computed(() => route.path.startsWith('/presentations'))
-const showCampus = computed(() => !isPpt.value && route.path === '/' && campus.active && campus.visible)
 const title = computed(() => {
   if (route.path === '/profile') return '个人资料'
   return isPpt.value
@@ -69,8 +65,19 @@ const title = computed(() => {
     : chat.conversations.find(c => c.id === chat.currentId)?.title || '新对话'
 })
 function closeMobile() { if (window.matchMedia('(max-width: 820px)').matches) collapsed.value = true }
-async function openProfile() {
+
+// —— 学校重新认证：居中登录卡弹窗，成功后刷新各处会话状态并自动同步课表 ——
+const schoolLoginOpen = ref(false)
+const schoolVersion = ref(0)
+function openSchoolLogin() { schoolLoginOpen.value = true }
+function onSchoolLoginSuccess() {
+  schoolLoginOpen.value = false
+  schoolVersion.value += 1        // Profile 的学校会话状态监听它刷新
+  void campus.syncTable()         // 学校会话刚建立：后台自动同步课表，不阻塞界面
+}
+async function openProfile(section?: string) {
   if (route.path === '/profile') { closeMobile(); return }
+  profileSection.value = section
   profileReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   closeMobile()
   profileOpen.value = true
@@ -82,6 +89,8 @@ function closeProfile() {
   void nextTick(() => { if (profileReturnFocus?.isConnected) profileReturnFocus.focus() })
 }
 function onEscape() {
+  // 弹窗按层级关闭：先登录卡，再个人资料，最后才收起侧栏
+  if (schoolLoginOpen.value) { schoolLoginOpen.value = false; return }
   if (profileOpen.value) closeProfile()
   else collapsed.value = true
 }
@@ -105,45 +114,10 @@ async function checkHealth() {
   }
 }
 
-// —— 分隔线拖拽：只改宽度，学校视图的位置由 CampusPanel 量出矩形后交给主进程 ——
-const dragging = ref(false)
-let dragStartX = 0
-let dragStartWidth = 0
-function startDrag(event: PointerEvent) {
-  dragging.value = true
-  dragStartX = event.clientX
-  dragStartWidth = campus.panelWidth
-  window.addEventListener('pointermove', moveDrag)
-  window.addEventListener('pointerup', endDrag)
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-}
-function moveDrag(event: PointerEvent) {
-  // 往左拖 → 学校网页变宽
-  campus.setWidth(dragStartWidth + (dragStartX - event.clientX))
-}
-function endDrag() {
-  dragging.value = false
-  window.removeEventListener('pointermove', moveDrag)
-  window.removeEventListener('pointerup', endDrag)
-  document.body.style.cursor = ''
-  document.body.style.userSelect = ''
-}
-
-function clampOnResize() {
-  if (campus.visible) campus.setWidth(campus.panelWidth)
-}
-watch(collapsed, async () => { await nextTick(); clampOnResize() })
-
 onMounted(() => {
   void chat.loadConversations()
   void ppt.loadList()
   void checkHealth()
-  window.addEventListener('resize', clampOnResize)
-})
-onBeforeUnmount(() => {
-  endDrag()
-  window.removeEventListener('resize', clampOnResize)
 })
 </script>
 
@@ -152,7 +126,6 @@ onBeforeUnmount(() => {
 .sidebar-wrap { display: flex; width: 264px; flex-shrink: 0; }
 .sidebar-wrap.collapsed { display: none; }
 .app-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-.campus-expanded .sidebar-wrap, .campus-expanded .app-main { display: none; }
 .app-header { position: relative; height: 64px; flex-shrink: 0; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; padding: 0 24px; background: var(--surface); }
 .nav-toggle { width: 44px; height: 44px; flex-shrink: 0; display: grid; place-items: center; border-radius: 6px; }
 .nav-toggle:hover { background: var(--surface-2); }
@@ -163,16 +136,36 @@ onBeforeUnmount(() => {
 .link-state .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
 .link-state.off .dot { background: var(--danger); }
 .nav-backdrop { display: none; }
-.profile-overlay { position: fixed; inset: 0; z-index: 100; display: flex; justify-content: flex-end; background: rgb(15 23 42 / 24%); }
-.profile-drawer { position: relative; width: min(480px, 100vw); height: 100dvh; display: flex; background: var(--surface); box-shadow: var(--shadow-lg); outline: none; }
+/* 个人资料弹窗：居中卡片，不是侧边抽屉。内部滚动，宽屏下沿用双栏档案版式。 */
+.profile-overlay { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(15 23 42 / 24%); }
+.profile-modal {
+  position: relative;
+  width: min(860px, 100%);
+  height: min(700px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+  outline: none;
+  animation: profile-pop var(--fast) var(--ease);
+}
+@keyframes profile-pop {
+  from { opacity: 0; transform: translateY(6px) scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .profile-modal { animation: none; }
+}
 .profile-close { position: absolute; z-index: 1; top: 14px; right: 14px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 10px; color: var(--text-muted); }
 .profile-close:hover { background: var(--surface-2); color: var(--text); }
 .profile-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-/* 分隔线：视觉只有 1px，热区 8px，拖动时高亮 */
-.split-handle { position: relative; flex: none; width: 8px; margin: 0 -4px; z-index: 5; cursor: col-resize; }
-.split-handle::after { content: ''; position: absolute; inset: 0 3px; background: transparent; transition: background var(--fast) var(--ease); }
-.split-handle:hover::after, .split-handle.dragging::after { background: var(--accent); }
+@media (max-width: 820px) {
+  .profile-overlay { padding: 12px; }
+  .profile-modal { height: 100%; border-radius: 14px; }
+}
 
 /* 手机端底栏：只在 ≤820px 出现。毛玻璃太容易廉价，用实底 + hairline；
    当前项用靛墨字 + 顶部 2px 短线标记，不做整块填充。 */

@@ -18,7 +18,7 @@
         <p v-if="!filtered.length" class="empty">没有找到匹配的演示文稿，试试其他名称。</p>
       </div>
     </section>
-    <PptChatWorkspace v-else :key="workspaceKey" :task-id="taskId" @created="openCreated" @new="newPresentation" />
+    <PptChatWorkspace v-else :key="workspaceKey" :task-id="taskId" @created="openCreated" />
   </div>
 </template>
 

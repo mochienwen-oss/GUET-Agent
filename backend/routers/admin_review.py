@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy import Integer, func, select, text, cast as sa_cast
 from sqlalchemy.orm import Session
 
-from database.db import Document, User, get_db
+from database.db import Document, FactCell, User, get_db
 from database.curriculum_models import (CourseTerm, CurriculumModule,
                                         CurriculumRule, CurriculumPlan,
                                         CurriculumStatistic, PlanCourse)
@@ -50,18 +50,19 @@ def _scan_corpus_document(db: Session, document: Document) -> list[dict]:
     hit = _corpus_cache.get(key)
     if hit and time.monotonic() - hit[0] < _CORPUS_TTL:
         return hit[1]
-    items = CS.scan_document_text(document.content or "")
+    items = CS.scan_document_text(document.content or "", document.category or "")
     # ★ 已裁决块（verify=已核放行 / reject=已剔除）不再进队列——否则人核一遍
     #   之后每次刷新都原样回来，审核永远做不完。
     decided = RS.chunk_decisions()
     items = [it for it in items if decided.get(it.get("chunk_sha256"), {}).get("action") is None]
     # 块全文 + heading 上移进队列项（铁律 §0.3：审核卡必须显示原文）
-    units = CS.document_units(document.content or "")
+    units = CS.document_units(document.content or "", document.category or "")
     for it in items:
         it["document_id"] = document.id
         it["title"] = document.title
-        unit = units[it["chunk_index"]] if it["chunk_index"] < len(units) else ("", ())
+        unit = units[it["chunk_index"]] if it["chunk_index"] < len(units) else ("", (), (), "paragraph", (0, 0))
         it["chunk_text"] = unit[0]
+        it["content_type"] = CS.content_type(unit[0], unit[3])
         if unit[1]:
             it["anchor"] = {"heading": " / ".join(unit[1])}
     _corpus_cache[key] = (time.monotonic(), items)
@@ -89,6 +90,12 @@ def _overview_data(db: Session) -> dict:
         select(CurriculumStatistic.plan_id, func.count())
         .where(CurriculumStatistic.review_status == "pending")
         .group_by(CurriculumStatistic.plan_id)).all())
+    term_missing_rows = dict(db.execute(
+        select(PlanCourse.plan_id, func.count())
+        .where(PlanCourse.credits.is_not(None),
+               ~select(CourseTerm.id).where(
+                   CourseTerm.plan_course_id == PlanCourse.id).exists())
+        .group_by(PlanCourse.plan_id)).all())
 
     plans = []
     for plan in db.scalars(select(CurriculumPlan).order_by(CurriculumPlan.id)).all():
@@ -97,15 +104,9 @@ def _overview_data(db: Session) -> dict:
             if pid == plan.id:
                 null_credits, zero_credits = int(n_null or 0), int(n_zero or 0)
                 break
-        term_missing = db.scalar(
-            select(func.count()).select_from(PlanCourse).where(
-                PlanCourse.plan_id == plan.id,
-                PlanCourse.credits.is_not(None),
-                ~select(CourseTerm.id).where(
-                    CourseTerm.plan_course_id == PlanCourse.id).exists()))
         pending = (null_credits + zero_credits + int(module_rows.get(plan.id, 0))
                    + int(rule_rows.get(plan.id, 0)) + int(stat_rows.get(plan.id, 0))
-                   + int(term_missing or 0))
+                   + int(term_missing_rows.get(plan.id, 0)))
         plans.append({"plan_id": plan.id, "document_id": plan.document_id,
                       "major_name": plan.major_name,
                       "admission_year": plan.admission_year, "pending": pending})
@@ -142,7 +143,7 @@ def assets(user: object = Depends(require_admin), db: Session = Depends(get_db))
     decided_by_doc: dict[int, dict[str, int]] = {}
     for row in decisions.values():
         per = decided_by_doc.setdefault(row.get("document_id") or 0, {"verified": 0, "rejected": 0})
-        per[row["action"]] += 1
+        per["verified" if row["action"] == "verify" else "rejected"] += 1
 
     rows = []
     for plan in data["plans"]:
@@ -174,6 +175,8 @@ def queue(scope: str = Query(...), plan_id: int | None = None,
         if plan_id is None:
             raise HTTPException(422, "scope=plan 需要 plan_id")
         items = PS.scan_plan(db, plan_id)
+        for it in items:
+            it["content_type"] = "table"  # 培养方案队列全是结构化表格行
         valid = VALID_PLAN_KINDS
     elif scope == "corpus":
         if document_id is None:
@@ -205,7 +208,8 @@ def corpus_report(document_id: int, user: object = Depends(require_admin),
     signals: dict[str, int] = {}
     for it in items:
         signals[it["kind"]] = signals.get(it["kind"], 0) + 1
-    lengths = sorted(len(unit[0]) for unit in CS.document_units(document.content or ""))
+    lengths = sorted(len(unit[0]) for unit in
+                     CS.document_units(document.content or "", document.category or ""))
     rejects = [row for row in RS.chunk_rejects().values()
                if row.get("document_id") == document_id]
     stats = ({"min": lengths[0], "median": lengths[len(lengths) // 2],
@@ -248,6 +252,7 @@ class DecideItem(BaseModel):
     source_sha256: str | None = None
     chunk_index: int | None = None
     chunk_sha256: str | None = None
+    asset_id: str | None = None
     human_reason: str = ""
     title: str | None = None
 
@@ -358,9 +363,6 @@ def _correct_row(db: Session, item: DecideItem, field: str, value, who: str,
             "reviewed_by": who, "decision_date": _date.today().isoformat(),
             "note": f"审核台纠正（{table}#{item.pk}）：{reason or ''}",
         }
-        _append(RS.RULINGS_PATH, decision, list_key="decisions",
-                version="document-rulings/1", require_fields=tuple(k for k in decision))
-        decision["target"] = "document_rulings"
     return table, decision
 
 
@@ -391,6 +393,10 @@ def decide(body: DecideBody, background: BackgroundTasks,
         raise HTTPException(422, "scope 只能是 plan 或 corpus")
     if plan_items and corpus_items:
         raise HTTPException(422, "一次裁决不能混用两种 scope")
+    if body.action == "correct" and corpus_items:
+        # 铁律 §0.6：语料文本修订走「文档替换重传」，审核台只裁决切块/入库。
+        # 此前该组合会落一条无 field/value 的裁决行并被队列过滤忽略，修正值静默丢失。
+        raise HTTPException(422, "corpus 块不支持 correct：原文有误请走知识库文档替换重传")
 
     applied: list[dict] = []
 
@@ -418,6 +424,7 @@ def decide(body: DecideBody, background: BackgroundTasks,
                 "source_sha256": it.source_sha256 or "",
                 "chunk_sha256": it.chunk_sha256 or "",
                 "chunk_index": it.chunk_index or 0,
+                "asset_id": it.asset_id or "",
                 "action": body.action, "reason": body.reason or "",
                 "reviewed_by": who, "decision_date": _date.today().isoformat(),
             }
@@ -471,7 +478,7 @@ def delete_plan(plan_id: int, user: object = Depends(require_admin),
                 db: Session = Depends(get_db)):
     """移除一份培养方案：级联删 7 表数据 + 清理规则向量点。
 
-    ★ 培养方案是离线管道灌库的，`curriculum_plans.document_id` 只是引用编号，
+    ★ 培养方案的 `curriculum_plans.document_id` 只是引用编号，
       documents 表里不一定有对应行——不能走 DELETE /admin/documents/{id}（404）。
     """
     plan = db.get(CurriculumPlan, plan_id)
@@ -501,8 +508,21 @@ def plan_page_image(plan_id: int, page: int = Query(1, ge=1),
     """PDF 原页渲染（pymupdf，磁盘缓存）；`code` 给出时用词级坐标定位行 bbox
     （复用 curriculum.validate 的同源实现），供前端叠加高亮框。"""
     document = _plan_document(db, plan_id)
-    pdf_path = (document.source_metadata or {}).get("pdf_path")
-    if not pdf_path or not Path(pdf_path).exists():
+    pdf_path = None
+    from database.db import DocumentAsset
+    asset = (db.query(DocumentAsset)
+             .filter(DocumentAsset.document_id == document.id)
+             .order_by(DocumentAsset.created_at.desc()).first())
+    if asset is not None:
+        from documents.catalog.table_repository import _asset_dir
+        candidate = _asset_dir() / asset.asset_id
+        if candidate.is_file():
+            pdf_path = candidate
+    if pdf_path is None:
+        legacy = (document.source_metadata or {}).get("pdf_path")
+        if legacy and Path(legacy).exists():
+            pdf_path = Path(legacy)
+    if pdf_path is None:
         raise HTTPException(404, "该方案未关联 PDF 原件，无法渲染原页")
 
     import fitz
@@ -534,39 +554,237 @@ def plan_page_image(plan_id: int, page: int = Query(1, ge=1),
 # ---------------------------------------------------------------- staging（入库前预备区，严格模式）
 from fastapi import UploadFile  # noqa: E402
 from pydantic import BaseModel as _BM
+from documents.review import staging_store as SS
+
+
+@router.get("/staging/docs")
+def staging_docs(user: object = Depends(require_admin), db: Session = Depends(get_db)):
+    """预备区文件清单（持久化）：身份 + 原文 + 按块 sha 现场汇总的裁决计数。
+
+    切换页签/刷新后前端从这里恢复，不再依赖组件内存。
+    """
+    decided = RS.chunk_decisions()
+    failed_titles = {d.title for d in db.query(Document).filter(Document.status == "failed").all()}
+    out = []
+    for d in SS.list_docs():
+        counts = {"pending": 0, "verified": 0, "rejected": 0}
+        by_type = {"table": 0, "text": 0, "image": 0}
+        for text, _heading, _flags, btype, _span in CS.document_units(
+                d["markdown"], d.get("category") or ""):
+            action = decided.get(hashlib.sha256(text.encode("utf-8")).hexdigest(), {}).get("action")
+            if action == "verify":
+                counts["verified"] += 1
+            elif action == "reject":
+                counts["rejected"] += 1
+            else:
+                counts["pending"] += 1
+                by_type[CS.content_type(text, btype)] += 1
+        out.append({**d, **counts, "by_type": by_type,
+                    "failed": (not d["ingested"]) and d["title"] in failed_titles})
+    return {"docs": out}
+
+
+class StagingRegisterBody(_BM):
+    title: str
+    markdown: str
+    category: str = ""
+    source_type: str = "md"
+    source_filename: str = ""
+    asset_id: str | None = None
+    parse_issues: dict | None = None
+
+
+@router.post("/staging/docs")
+def staging_register(body: StagingRegisterBody, user: object = Depends(require_admin)):
+    """登记一份解析完成的文件进预备区（按 asset_id/标题去重，重复登记刷新原文）。
+
+    ★ 新建登记 = 一次新导入：清除该文件的历史块裁决（删源文件重导后
+    块状态从零开始，不再继承旧的剔除/确认）。
+    """
+    if not body.title.strip() or not body.markdown.strip():
+        raise HTTPException(422, "标题和内容不能为空")
+    record, created = SS.register(body.model_dump())
+    purged = RS.purge_chunk_decisions(title=record["title"], asset_id=record["asset_id"]) if created else 0
+    return {**record, "purged_decisions": purged}
+
+
+class StagingBlockEditBody(_BM):
+    chunk_sha256: str
+    text: str
+
+
+@router.post("/staging/docs/{key}/block")
+def staging_block_edit(key: str, body: StagingBlockEditBody,
+                       user: object = Depends(require_admin)):
+    """人工编辑块文本：以原块 sha 为身份存 override，入库时替代原文。"""
+    doc = SS.get(key)
+    if doc is None:
+        raise HTTPException(404, "预备区没有这份文件")
+    if not body.text.strip():
+        raise HTTPException(422, "编辑后的块文本不能为空（要剔除请用剔除裁决）")
+    shas = {hashlib.sha256(t.encode("utf-8")).hexdigest()
+            for t, _h, _f, _b, _s in CS.document_units(doc["markdown"],
+                                                       doc.get("category") or "")}
+    if body.chunk_sha256 not in shas:
+        raise HTTPException(422, "块身份不存在——文档可能已变更，请刷新")
+    SS.set_override(key, body.chunk_sha256, body.text)
+    return {"ok": True}
+
+
+@router.delete("/staging/docs/{key}/block/{chunk_sha256}")
+def staging_block_revert(key: str, chunk_sha256: str,
+                         user: object = Depends(require_admin)):
+    """还原文块的人工编辑，回到解析原文。"""
+    if not SS.clear_override(key, chunk_sha256):
+        raise HTTPException(404, "没有这份文件或该块没有编辑记录")
+    return {"ok": True}
+
+
+@router.get("/staging/docs/{key}/page-image")
+def staging_page_image(key: str, page: int = Query(1, ge=1),
+                       user: object = Depends(require_admin)):
+    """预备区文件的 PDF 原页渲染（与方案页同源缓存），供块级原文对照。"""
+    doc = SS.get(key)
+    if doc is None:
+        raise HTTPException(404, "预备区没有这份文件")
+    asset_id = doc.get("asset_id")
+    if not asset_id:
+        raise HTTPException(404, "该文件没有保存原件（非 PDF 或上传时未留存）")
+    from documents.catalog.table_repository import _asset_dir
+    pdf_path = _asset_dir() / asset_id
+    if not pdf_path.is_file():
+        raise HTTPException(404, "原件文件缺失")
+    import fitz
+    cache_key = f"{hashlib.sha256(str(pdf_path).encode()).hexdigest()[:16]}_p{page}.png"
+    _PAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_file = _PAGE_CACHE_DIR / cache_key
+    if not cache_file.exists():
+        try:
+            with fitz.open(pdf_path) as pdf:
+                if page > pdf.page_count:
+                    raise HTTPException(404, f"页码超界：共 {pdf.page_count} 页")
+                pix = pdf[page - 1].get_pixmap(matrix=fitz.Matrix(2, 2))
+                tmp = cache_file.with_suffix(".png.tmp")
+                tmp.write_bytes(pix.tobytes("png"))
+                os.replace(tmp, cache_file)
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(415, "原件不是可渲染的 PDF")
+    return Response(content=cache_file.read_bytes(), media_type="image/png")
+
+
+@router.delete("/staging/docs/{key}")
+def staging_remove(key: str, user: object = Depends(require_admin)):
+    if not SS.remove(key):
+        raise HTTPException(404, "预备区没有这份文件")
+    return {"ok": True}
 
 
 class StagingScanBody(_BM):
     markdown: str
     category: str = ""
+    staging_key: str = ""
 
 
 @router.post("/staging/scan")
 def staging_scan(body: StagingScanBody, user: object = Depends(require_admin)):
     """预备区扫描：**不入库**。对解析出的 markdown 现场切块 + 七类信号，
-    返回块清单与逐块信号——人在②页签裁决后，verify 的块才允许入库。"""
-    units = CS.document_units(body.markdown)
-    signals = CS.scan_document_text(body.markdown)
+    返回块清单与逐块信号——人在②页签裁决后，verify 的块才允许入库。
+
+    带 staging_key 时回显人工编辑（overrides）与原文定位（source_span/页码）。
+    """
+    units = CS.document_units(body.markdown, body.category)
+    signals = CS.scan_document_text(body.markdown, body.category)
+    from agent.tools.search_regulations.scripts.index_ops import indexing as _indexing
+    full_units = _indexing._build_index_units(body.markdown, body.category)
     by_index: dict[int, list[dict]] = {}
     for sig in signals:
         by_index.setdefault(sig["chunk_index"], []).append(sig)
     decided = RS.chunk_decisions()
+    overrides = (SS.get(body.staging_key) or {}).get("overrides", {}) if body.staging_key else {}
     blocks = []
-    for index, (text, heading, flags) in enumerate(units):
+    for index, (text, heading, flags, btype, span) in enumerate(units):
         sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        override = overrides.get(sha)
+        fu = full_units[index] if index < len(full_units) else {}
         blocks.append({
-            "chunk_index": index, "chunk_sha256": sha, "text": text,
+            "chunk_index": index, "chunk_sha256": sha,
+            "text": override if override else text,
+            "original_text": text if override else "",
+            "edited": bool(override),
             "heading": " / ".join(heading) if heading else "",
-            "char_count": len(text),
+            "char_count": len(override if override else text),
+            "block_type": btype,
+            "content_type": CS.content_type(text, btype),
+            "source_span": list(span),
+            "page": CS.page_at(body.markdown, span[0]),
             "review_flags": list(flags),
             "signals": by_index.get(index, []),
             # 已裁决状态（verify/reject）直接带回——重复上传同一文件不丢历史裁决
             "decided": decided.get(sha, {}).get("action"),
+            # 判别 schema 父级锚点：text 只带 section，table 才带 table/row/group，
+            # 供审核台按类型展示「父集」（模型实际回读的对象）。
+            "parent_id": fu.get("parent_id") or "",
+            "section_parent_id": fu.get("section_parent_id") or "",
+            "table_id": fu.get("table_id") or "",
+            "row_id": fu.get("row_id") or "",
+            "group_path": fu.get("group_path") or [],
+            "entity_type": fu.get("entity_type") or "",
         })
     return {"blocks": blocks,
             "pending": sum(1 for b in blocks if not b["decided"]),
             "verified": sum(1 for b in blocks if b["decided"] == "verify"),
             "rejected": sum(1 for b in blocks if b["decided"] == "reject")}
+
+
+def _persist_overrides(markdown: str, category: str, applied: dict) -> tuple[str, list[dict]]:
+    """把人工编辑写回入库正文，返回 (新正文, 未能写回的块及原因)。
+
+    重索引从 doc.content 重新切块（队列里每次剔除都会自动触发一次），编辑不
+    写回正文，人刚改好的内容就会被下一次重索引静默改回解析原文。
+    正文块按 span 直接替换；表格行块是逐格投影，交给 table_edit 定点反写。
+    """
+    from agent.tools.search_regulations.scripts.index_ops.indexing import _build_index_units
+    from documents.review.table_edit import apply_row_edit
+
+    edits: list[tuple[int, int, str]] = []
+    rows: dict[str, str] = {}
+    for unit in _build_index_units(markdown, category):
+        text = unit["text"]
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        override = applied.get(sha)
+        if override is None:
+            continue
+        start, end = unit["source_span"]
+        if markdown[start:end] == text:
+            # 块 span 含尾部分隔空行；丢掉它会把下一节标题黏到本段末尾，
+            # 标题不再是行首 → 别处的切块跟着变。保留原有尾部空白。
+            tail = text[len(text.rstrip()):]
+            replacement = override if override.endswith(tail) else override.rstrip() + tail
+            edits.append((start, end, replacement))
+        else:
+            rows[sha] = override
+    # 从后往前替换，前面的区间偏移才不失效。
+    for start, end, override in sorted(edits, reverse=True):
+        markdown = markdown[:start] + override + markdown[end:]
+
+    refused: list[dict] = []
+    for sha, override in rows.items():
+        # 每写回一格就重切：同表其它行的文本不变，sha 仍能对上，偏移则必须重算。
+        units = _build_index_units(markdown, category)
+        index = next((i for i, u in enumerate(units)
+                      if hashlib.sha256(u["text"].encode("utf-8")).hexdigest() == sha), None)
+        if index is None:
+            refused.append({"chunk_sha256": sha, "reason": "块身份已变化，请刷新后重试"})
+            continue
+        new_markdown, reason = apply_row_edit(markdown, category, units, index, override)
+        if new_markdown is None:
+            logger.warning("review: 表格行编辑未写回 sha=%s 原因=%s", sha[:12], reason)
+            refused.append({"chunk_sha256": sha, "reason": reason})
+            continue
+        markdown = new_markdown
+    return markdown, refused
 
 
 class StagingIngestBody(_BM):
@@ -577,6 +795,7 @@ class StagingIngestBody(_BM):
     source_filename: str = ""
     asset_id: str | None = None
     parse_issues: dict | None = None
+    staging_key: str = ""
 
 
 @router.post("/staging/ingest")
@@ -587,24 +806,42 @@ def staging_ingest(body: StagingIngestBody, background: BackgroundTasks,
     prepare_add_document 的 `units` 参数允许调用方提供自定义切分单元，
     这里传入「块级审核中 verify 通过」的单元；0 个 verify 块则拒绝入库。
     """
-    units = CS.document_units(body.markdown)
+    # 用生产完整切块单元（含 chunk_idx/block_type/category 等入库必需字段），
+    # 只保留 verify 块；人工编辑过的块以 override 文本入库（身份仍用原 sha）。
+    from agent.tools.search_regulations.scripts.index_ops import indexing as _indexing
+    full_units = _indexing._build_index_units(body.markdown, body.category)
     decided = RS.chunk_decisions()
+    overrides = (SS.get(body.staging_key) or {}).get("overrides", {}) if body.staging_key else {}
     verified_units = []
-    for text, heading, flags in units:
-        action = decided.get(hashlib.sha256(text.encode("utf-8")).hexdigest(), {}).get("action")
-        if action == "verify":
-            verified_units.append({"text": text, "heading_path": list(heading)})
+    applied: dict[str, str] = {}
+    for u in full_units:
+        sha = hashlib.sha256(u["text"].encode("utf-8")).hexdigest()
+        if decided.get(sha, {}).get("action") != "verify":
+            continue
+        u = dict(u)
+        override = overrides.get(sha)
+        if override:
+            u["text"] = override
+            u.pop("display_html", None)  # 编辑后表格 html 快照失效，回退文本展示
+            applied[sha] = override
+        verified_units.append(u)
     if not verified_units:
         raise HTTPException(400, "没有任何已核（verify）的块——请先在「数据审核」页签完成块级审核")
+    # 编辑写回正文：doc.content 必须与已入库文本一致，否则重索引会还原人工编辑。
+    content, unpersisted = _persist_overrides(body.markdown, body.category, applied)
+    if unpersisted:
+        logger.warning("review: %d 处编辑未能写回正文（重索引会还原）title=%s",
+                       len(unpersisted), body.title)
     # units 直接复用生产切分结构；入库侧不会重新切分
-    from agent.tools.search_regulations.scripts.index_ops import indexing as _indexing
     task = _indexing.prepare_add_document(
-        body.title, body.markdown, body.source_type, body.category,
+        body.title, content, body.source_type, body.category,
         source_filename=body.source_filename, asset_id=body.asset_id,
         parse_issues=body.parse_issues, units=verified_units)
     background.add_task(_ingest_staging, body.title, task)
+    SS.mark_ingested(asset_id=body.asset_id, title=body.title)
     return {"status": "processing", "verified_chunks": len(verified_units),
-            "skipped_chunks": len(units) - len(verified_units)}
+            "skipped_chunks": len(full_units) - len(verified_units),
+            "unpersisted_edits": unpersisted}
 
 
 def _ingest_staging(title: str, task) -> None:
@@ -640,3 +877,57 @@ def plan_rows(plan_id: int, user: object = Depends(require_admin),
                         "reported_credits": float(s.reported_credits) if s.reported_credits is not None else None,
                         "review_status": s.review_status} for s in stats],
     }
+
+
+@router.get("/plan/{plan_id}/facts")
+def plan_facts(plan_id: int, user: object = Depends(require_admin),
+               db: Session = Depends(get_db)):
+    """类型化事实单元（P4）：verify 节点只信 SQL 事实，故人核闸门必须覆盖它们。"""
+    plan = db.get(CurriculumPlan, plan_id)
+    if plan is None:
+        raise HTTPException(404, "培养方案不存在")
+    facts = db.scalars(select(FactCell).where(FactCell.plan_id == plan_id)
+                       .order_by(FactCell.id)).all()
+    return {"facts": [{
+        "id": f.id, "fact_type": f.fact_type, "subject": f.subject,
+        "value": float(f.value) if f.value is not None else None,
+        "unit": f.unit, "conditions": f.conditions or {},
+        "table_id": f.table_id, "row_id": f.row_id,
+        "verification_status": f.verification_status,
+    } for f in facts]}
+
+
+class FactDecideBody(BaseModel):
+    ids: list[int]
+    action: str  # verify / reject，全部由人触发
+
+
+@router.post("/facts/decide")
+def facts_decide(body: FactDecideBody, user: object = Depends(require_admin),
+                 db: Session = Depends(get_db)):
+    if body.action not in ("verify", "reject"):
+        raise HTTPException(422, "action 必须是 verify/reject")
+    updated = 0
+    for fid in body.ids:
+        fact = db.get(FactCell, fid)
+        if fact is None:
+            continue
+        fact.verification_status = "verified" if body.action == "verify" else "rejected"
+        updated += 1
+    db.commit()
+    return {"ok": True, "updated": updated}
+
+
+@router.get("/parent")
+def parent_preview(document_id: int, block_type: str, parent_id: str = "",
+                   section_span: str = "", user: object = Depends(require_admin),
+                   db: Session = Depends(get_db)):
+    """父集预览（索引/答案分离）：返回模型实际回读的整节/整表，供人工核对。"""
+    from agent.runtime import evidence_assembly as EA
+    if block_type == "table":
+        text, _row_ids, completeness = EA._render_table(db, parent_id, None)
+    else:
+        span = [int(x) for x in section_span.split(",")] if section_span else []
+        text = EA._read_section(db, document_id, span)
+        completeness = "complete"
+    return {"text": text, "completeness": completeness}

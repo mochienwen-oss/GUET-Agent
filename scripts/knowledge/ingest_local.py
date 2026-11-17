@@ -1,14 +1,12 @@
-# ingest_local.py —— 本地把 md 写入 Qdrant（绕开 MySQL）
+# ingest_local.py —— 本地把 md 写入向量库（后端跟随 VECTOR_BACKEND，生产 = pgvector）
 #
-# 用于本地快速验证检索效果：rag_test.py 检索时不读 MySQL，只需要 Qdrant 里有向量。
+# 用于本地快速验证检索效果：rag_test.py 检索时不读业务库元数据，只需要向量库里有向量。
 # 用 title 的 crc32 作为稳定 document_id，重复入库会覆盖同名文档。
-#
-# 前置：pip install sentence-transformers qdrant-client；本地已起 Qdrant：
-#   docker run -d --name qdrant-local -p 6333:6333 -p 6334:6334 qdrant/qdrant
 #
 # 用法：
 #   python scripts/knowledge/ingest_local.py 你的文件.md
-#   python scripts/knowledge/ingest_local.py _md            # 或整个目录
+#   python scripts/knowledge/ingest_local.py final-md       # 或整个目录
+#   python scripts/knowledge/ingest_local.py --qdrant memory <文件>   # 只想沙盒试验时
 
 import argparse
 import os
@@ -27,8 +25,10 @@ def main():
     p.add_argument("--sync", nargs="+", metavar="PATH",
                    help="对多个目录做整体对账：全部灌入 + 删掉向量库里已不存在的文档。"
                         "改过文件名/删过文件之后用它，否则旧向量会变成检索不到的幽灵条目")
-    p.add_argument("--qdrant", default=os.environ.get("QDRANT_URL", "local"),
-                   help="Qdrant 地址：local=内嵌(无需Docker)，或 http://ip:6333")
+    p.add_argument("--qdrant", default=None,
+                   help="**默认不传 = 跟随 .env 的 VECTOR_BACKEND（生产 = pgvector）**；"
+                        "显式 local=内嵌Qdrant / memory=内存 / http://ip:6333 才切 Qdrant。"
+                        "旧版默认 local 硬编码连已不存在的 qdrant_local/。")
     p.add_argument("--vocab-from", nargs="+", metavar="PATH", default=None,
                    help="BM25 词表**取统计量**的范围，默认 = 本次入库的 roots。"
                         "★ 入库单个文件时**必须显式给全语料目录** —— 词表是语料级统计量"
@@ -46,14 +46,14 @@ def main():
     # ⚠️ 不要在这里 setdefault EMBED_MODEL：环境变量 > config.py 默认值，写死一个模型名
     #    会把 config.py 里换好的模型静默顶掉，于是「入库向量」与「query 向量」不同源，
     #    指标全废。模型由 backend/config.py 决定。
-    if args.qdrant not in ("local", "memory", ":memory:"):
+    if args.qdrant and args.qdrant not in ("local", "memory", ":memory:"):
         os.environ["QDRANT_URL"] = args.qdrant
 
     BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "backend")
     sys.path.insert(0, BACKEND_DIR)
     from agent.tools.search_regulations import tool as vector  # noqa: E402
 
-    # 内嵌 Qdrant（无需 Docker）：数据存到 <项目根>/qdrant_local
+    # 内嵌 Qdrant（无需 Docker）：仅显式 --qdrant 时启用；默认跟随 VECTOR_BACKEND
     if args.qdrant in ("local", "memory", ":memory:"):
         from qdrant_client import QdrantClient
         if args.qdrant in ("memory", ":memory:"):
@@ -61,11 +61,14 @@ def main():
         else:
             root = os.path.dirname(BACKEND_DIR)
             vector.set_client(QdrantClient(path=os.path.join(root, "qdrant_local")))
+    else:
+        from core.config import settings
+        print(f"向量后端：{settings.vector_backend}（跟随 VECTOR_BACKEND）")
 
     files = []
     for r in roots:
         if os.path.isdir(r):
-            # 递归收集：_md/规章制度 下面还有分类子目录
+            # 递归收集：规章制度/ 下面还有分类子目录
             for dp, _dirs, ns in os.walk(r):
                 files.extend(os.path.join(dp, n) for n in sorted(ns) if n.lower().endswith(".md"))
         else:
@@ -83,7 +86,7 @@ def main():
     print(f"BM25 词表：{n_terms} 个词元 → model/bm25_vocab.json")
     if vocab_roots is roots and len(roots) == 1 and os.path.isfile(roots[0]):
         print("⚠️ 本次入库的是**单个文件**，词表也就只统计了这一份 —— "
-              "除非你确定要这样，否则加 `--vocab-from _md/培养方案 _md/规章制度` 重来一次。")
+              "除非你确定要这样，否则加 `--vocab-from final-md/培养方案 final-md/规章制度` 重来一次。")
     for f in files:
         title = os.path.splitext(os.path.basename(f))[0]
         with open(f, encoding="utf-8") as fp:

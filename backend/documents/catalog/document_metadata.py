@@ -6,34 +6,34 @@ from pathlib import Path
 from threading import Lock
 
 from core.config import settings
-from core.paths import PLAN_DB_PATH, PROJECT_ROOT
 from agent.core.scope import document_scope
 
 _LOCK = Lock()
 
+_ACTIVE_CACHE: tuple[str, int, int, dict] | None = None
 
-def _verified_plan_identity(title, content):
-    """Only the current source-bound undergraduate dataset may supply its scope."""
-    from agent.core.citations import short_title
-    plans = json.loads(PLAN_DB_PATH.read_text(encoding="utf-8"))
-    if plans.get("meta", {}).get("source_dir") != "final-md/培养方案":
-        return None
-    matches = [row for row in plans["majors"]
-               if short_title(row["file"]) == short_title(title)]
-    if len(matches) != 1:
-        return None
-    plan = matches[0]
-    root = PROJECT_ROOT / "final-md/培养方案"
-    path = (root / plan["file"]).resolve()
-    if not path.is_relative_to(root.resolve()) or not path.is_file():
-        return None
-    raw = path.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    if digest != plan.get("provenance", {}).get("sha256"):
-        return None
-    if raw.decode("utf-8-sig").replace("\r\n", "\n") != content.replace("\r\n", "\n"):
-        return None
-    return {"sha256": digest, "scope": {"level": "undergraduate", "subject": "student"}}
+
+def load_active_catalog() -> dict:
+    """热路径共享的活动文档目录：按 路径+mtime+大小 失效，文件缺失返回 {}。
+
+    每轮检索会多次读这份 55KB 清单（方案路由/命名文档/引号短语）；
+    调用方只读，不得修改返回的 dict。写入仍走 record_document。
+    """
+    global _ACTIVE_CACHE
+    path = Path(settings.active_documents_path)
+    try:
+        stat = path.stat()
+    except OSError:
+        return {}
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if _ACTIVE_CACHE is not None and _ACTIVE_CACHE[:3] == key:
+        return _ACTIVE_CACHE[3]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig") or "{}")
+    except (ValueError, OSError):
+        return {}
+    _ACTIVE_CACHE = (*key, data)
+    return data
 
 
 def record_document(document_id, title, content, category, chunks):
@@ -45,12 +45,9 @@ def record_document(document_id, title, content, category, chunks):
         entries = {x["document_id"]: x for x in data["documents"]}
         old = entries.get(document_id) or {}
         indexed_sha = hashlib.sha256(content.encode()).hexdigest()
-        verified = _verified_plan_identity(title, content)
-        source_sha = verified["sha256"] if verified else indexed_sha
+        source_sha = indexed_sha
         same_source = old.get("title") == title and old.get("source_sha256") == source_sha
         scope = document_scope(title, metadata=old.get("scope") if same_source else None)
-        if verified:
-            scope.update(verified["scope"])
         entries[document_id] = {"document_id": document_id, "title": title,
                                 "source_sha256": source_sha,
                                 "indexed_source_sha256": indexed_sha,

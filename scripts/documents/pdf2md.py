@@ -8,10 +8,10 @@
 #   python scripts/documents/pdf2md.py guet数据文件/规章制度
 #
 #   # 真正转换（保留子目录结构，子目录名会成为知识库分类）
-#   python scripts/documents/pdf2md.py guet数据文件/规章制度 _md/规章制度
+#   python scripts/documents/pdf2md.py guet数据文件/规章制度 final-md/规章制度
 #
 #   # 只转部分子目录
-#   python scripts/documents/pdf2md.py guet数据文件/规章制度 _md/规章制度 --only 人事制度 科研制度
+#   python scripts/documents/pdf2md.py guet数据文件/规章制度 final-md/规章制度 --only 人事制度 科研制度
 #
 # 判断标准：
 #   ✅ 正文字数 ≥ 200   → 转换成功，可以入库
@@ -34,7 +34,7 @@ from documents.ingest import mdify  # noqa: E402
 
 _EXTS = (".pdf", ".docx", ".html", ".htm", ".txt", ".md")
 # ⚠️ 判据已收口到 mdify.MIN_DOC_CHARS / MIN_CHARS_PER_PAGE（与 audit_parse.py、
-#    seed_knowledge.py 共用），这里不再自己写一份，免得改一处漏一处。
+#    入库入口共用），这里不再自己写一份，免得改一处漏一处。
 
 # 数一数转换后能建出多少标题层级 —— 直接决定父子分块的质量
 _RE_CHAP = re.compile(r"^\s*#{0,6}\s*第[一二三四五六七八九十百零]+[章篇部分]", re.M)
@@ -111,7 +111,7 @@ def main():
         n_chap, n_art = len(_RE_CHAP.findall(md)), len(_RE_ART.findall(md))
         # ★ 入库前置质量门（用户决定：不合格的**拒绝入库**）。
         #   在这里拦是因为只有这道关能拿到**源文件的页数/扫描页信息**——
-        #   到了 seed_knowledge 那一层只剩 md 文本，判不出「几页里出了多少字」。
+        #   到了入库那一层只剩 md 文本，判不出「几页里出了多少字」。
         #   坏 md 根本不写进 _md/，也就进不了 _kb/ 和向量库。
         reasons = mdify.quality_reasons(md, pages=stats.get("pages"), stats=stats)
         if reasons:

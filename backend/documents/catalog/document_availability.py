@@ -14,6 +14,11 @@ from core.config import settings
 
 _LOCK = Lock()
 
+#: 单次浏览来源会叠加多次 snapshot()；按 路径+mtime+大小 缓存，
+#: 跨进程写入（writer_lock 是 OS 锁）落盘即失效。返回的 dict 只读，
+#: 变更方（mutation/recover_interrupted）自行复制后再改。
+_SNAPSHOT_CACHE: tuple[str, int, int, dict] | None = None
+
 
 class SourceUnavailable(RuntimeError):
     pass
@@ -24,12 +29,19 @@ def _path():
 
 
 def snapshot():
+    global _SNAPSHOT_CACHE
     path = _path()
-    if not path.exists():
+    try:
+        stat = path.stat()
+    except OSError:
         return {"revision": "initial", "status": "ready", "documents": {}}
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if _SNAPSHOT_CACHE is not None and _SNAPSHOT_CACHE[:3] == key:
+        return _SNAPSHOT_CACHE[3]
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("status") not in {"ready", "processing", "failed"}:
         raise SourceUnavailable("文档处理状态损坏，暂停知识库查询")
+    _SNAPSHOT_CACHE = (*key, data)
     return data
 
 
@@ -115,7 +127,8 @@ def writer_lock():
 @contextmanager
 def mutation(document_id):
     """Caller holds writer_lock; only the affected failed document may retry."""
-    data = snapshot()
+    data = dict(snapshot())
+    data["documents"] = dict(data["documents"])
     key = str(document_id)
     if data["status"] != "ready" and data.get("updating_document") != key:
         raise SourceUnavailable("请先重试或处理上次中断的文档任务")
@@ -146,7 +159,8 @@ def recover_interrupted():
                     {Document.status: "failed"}, synchronize_session=False)
                 db.commit()
                 failed_ids = [row.id for row in db.query(Document).filter(Document.status == "failed").all()]
-            data = snapshot()
+            data = dict(snapshot())
+            data["documents"] = dict(data["documents"])
             for did in failed_ids:
                 data["documents"][str(did)] = "failed"
             if data["status"] == "processing":

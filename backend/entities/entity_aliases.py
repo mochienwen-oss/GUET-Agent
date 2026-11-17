@@ -622,19 +622,9 @@ def reviewed_aliases(bundle: AliasBundle) -> tuple:
     return tuple(row for row in bundle.aliases if row["review_status"] == "reviewed")
 
 
-def audit_aliases(bundle: AliasBundle) -> tuple:
-    """**审计视图**（独立接口，不与生产接口混用）—— 返回全部状态。"""
-    return tuple(bundle.aliases)
-
-
 def reviewed_families(bundle: AliasBundle) -> tuple:
     """**生产视图** —— 只返回 `reviewed`。"""
     return tuple(row for row in bundle.families if row["review_status"] == "reviewed")
-
-
-def audit_families(bundle: AliasBundle) -> tuple:
-    """**审计视图** —— 返回全部状态。"""
-    return tuple(bundle.families)
 
 
 def _main() -> int:

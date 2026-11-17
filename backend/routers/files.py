@@ -14,6 +14,7 @@ from core.errors import ApiError
 from database.db import Conversation, Message, User, get_db
 from documents import campus_tasks, chat_export, chat_files
 from security.auth import require_auth
+from security.uploads import read_limited, validate_office_archive
 
 router = APIRouter()
 
@@ -40,7 +41,8 @@ def _owned_message(db: Session, conversation: Conversation, message_id: int) -> 
 async def upload_file(conversation_id: int, file: UploadFile = File(...),
                       user: User = Depends(require_auth), db: Session = Depends(get_db)):
     _owned_conversation(db, user, conversation_id)
-    data = await file.read()
+    data = await read_limited(file, chat_files.MAX_UPLOAD_BYTES)
+    validate_office_archive(file.filename or '', data)
     try:
         row = chat_files.save_bytes(db, user_id=user.id, conversation_id=conversation_id,
                                     filename=file.filename or "上传文件", data=data)
@@ -167,7 +169,7 @@ def campus_task_result(task_id: str, body: dict, user: User = Depends(require_au
     if not isinstance(units, list) or not isinstance(summary, dict) or not isinstance(query, dict):
         raise ApiError(400, "查询结果数据无效")
     try:
-        # 只有「同一天 + 相同结果」才视为重复回传（桌面端 did-stop-loading 并发重入
+        # 只有「同一天 + 相同结果」才视为重复回传（客户端并发重入
         # 会重复 POST）；接着问新条件（日期变了）要插入新的结果消息。
         old = campus_tasks.load(task_id, user_id=user.id)
         if query and query != old.get('query'):

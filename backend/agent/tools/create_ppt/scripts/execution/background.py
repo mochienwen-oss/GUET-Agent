@@ -1,6 +1,7 @@
 """Task-owned PPT execution, independent of browser requests and navigation."""
 import asyncio
 import logging
+from contextvars import ContextVar
 from threading import Event
 
 from agent.core.request_control import request_scope, run_sync
@@ -12,7 +13,20 @@ from agent.tools.create_ppt.scripts.execution import workflow
 
 _RUNNING = {}
 _CANCEL_EVENTS = {}
+_STEP_BUDGET = ContextVar('ppt_step_budget', default=None)
+_MAX_MODEL_STEPS = 120
 logger = logging.getLogger('uvicorn.error')
+
+
+def remaining_model_steps():
+    budget = _STEP_BUDGET.get()
+    return budget[0] if budget is not None else None
+
+
+def record_model_step():
+    budget = _STEP_BUDGET.get()
+    if budget is not None:
+        budget[0] -= 1
 
 
 def running(task_id):
@@ -64,20 +78,34 @@ def start(operation, task_id, owner_id, expected_revision, *args, **kwargs):
 
 
 async def _execute(operation, task_id, owner_id, revision, args, kwargs):
+    from agent.runtime import run_store
     token = workflow._TASK_CONTEXT.set(task_id)
     stop = _CANCEL_EVENTS[task_id]
+    budget_token = _STEP_BUDGET.set([_MAX_MODEL_STEPS])
+    handle = run_store.start_run(task='ppt', purpose='ppt', user_id=owner_id)
+    status = 'succeeded'
     try:
-        while not stop.is_set():
-            # Each segment has its own deadline, independent of the browser.
-            # 一次生成需要连续多轮模型请求，这里按 PPT 自己的墙钟预算放行。
-            with request_scope(settings.agent_ppt_timeout_sec, cancel_event=stop):
+        with run_store.bind(handle), request_scope(settings.agent_ppt_timeout_sec, cancel_event=stop):
+            while not stop.is_set():
                 state = await run_sync(operation, task_id, owner_id, revision, *args, **kwargs)
-            if state.get('stage') != 'master_continue':
-                break
-            operation, revision, args, kwargs = workflow.continue_master, state.get('revision', 0), (), {}
+                if state.get('stage') != 'master_continue':
+                    if state.get('stage') == 'paused':
+                        status = 'paused'
+                    break
+                if remaining_model_steps() <= 0:
+                    from agent.tools.create_ppt.scripts.execution import chat_history
+                    message = '本轮已达到模型步骤上限，制作已暂停；已有进度已保存，可以继续制作或补充要求。'
+                    state.update(stage='paused', next_node='master', activity='本轮模型步骤已用完，已暂停')
+                    status = 'paused'
+                    chat_history.record(state, 'assistant', message)
+                    subgraph.save_state(task_id, state)
+                    break
+                operation, revision, args, kwargs = workflow.continue_master, state.get('revision', 0), (), {}
     except asyncio.CancelledError:
+        status = 'cancelled'
         raise
     except Exception as error:
+        status = 'cancelled' if stop.is_set() else 'failed'
         if stop.is_set():
             return
         logger.warning('ppt_background_failed task=%s kind=%s', task_id, type(error).__name__)
@@ -92,6 +120,7 @@ async def _execute(operation, task_id, owner_id, revision, args, kwargs):
         except (ApiError, delivery.TaskCorrupt, subgraph.StateCorrupt, OSError):
             logger.warning('ppt_background_state_unavailable task=%s', task_id)
     finally:
+        run_store.finish_run(handle, status='cancelled' if stop.is_set() else status)
         try:
             if stop.is_set():
                 with delivery._LOCK:
@@ -108,6 +137,7 @@ async def _execute(operation, task_id, owner_id, revision, args, kwargs):
                         state['activity'] = '当前步骤已结束，请查看已保存的结果'
                         subgraph.save_state(task_id, state)
         finally:
+            _STEP_BUDGET.reset(budget_token)
             workflow._TASK_CONTEXT.reset(token)
             with delivery._LOCK:
                 workflow._ACTIVE_TASKS.discard(task_id)

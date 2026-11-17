@@ -45,7 +45,10 @@ def parse_args():
                    default=[os.path.join(ROOT, "测试集", "factual_qa_test.json")],
                    help="可答题集（可给多个，会合并；建议 318 主集 + 扩展集一起）")
     p.add_argument("--oos", default=os.path.join(ROOT, "测试集", "out_of_scope_test.json"))
-    p.add_argument("--qdrant", default=os.environ.get("QDRANT_URL", "local"))
+    p.add_argument("--qdrant", default=None,
+                   help="**默认不传 = 跟随 .env 的 VECTOR_BACKEND（生产 = pgvector）**；"
+                        "显式 local/memory/<url> 才切 Qdrant。旧版默认 local 硬编码连"
+                        "已不存在的 qdrant_local/，pgvector 迁移后标定静默算在旧库上。")
     p.add_argument("--limit", type=int, default=None, help="每个可答集只跑前 N 题（抽样）")
     p.add_argument("--rerank", action="store_true", help="用 rerank 分标定（否则用 dense 余弦分）")
     p.add_argument("--top-k", type=int, default=5)
@@ -55,26 +58,33 @@ def parse_args():
 
 def setup(args):
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
-    from qdrant_client import QdrantClient
     from agent.tools.search_regulations import tool as vector
     from agent.tools.search_regulations import tool as rag
     if args.qdrant in ("local", "memory", ":memory:"):
+        from qdrant_client import QdrantClient
         vector.set_client(QdrantClient(":memory:") if args.qdrant != "local"
                           else QdrantClient(path=os.path.join(ROOT, "qdrant_local")))
+    # 默认（--qdrant 未传）：不注入任何客户端，跟随 VECTOR_BACKEND（生产 = pgvector）。
+    else:
+        from core.config import settings
+        print(f"向量后端：{settings.vector_backend}（跟随 VECTOR_BACKEND；"
+              f"collection={settings.qdrant_collection}）")
     return rag
 
 
 def measure(rag, q: str, use_rerank: bool, top_k: int, expect: str | None):
     """量一题的「最高分」与「期望文档的排名」。
 
-    ★ 必须把门控放开（high=0.0 / low=-1.0）：否则低于阈值的题会返回**空上下文**，
+    ★ 必须把门控放开（近零阈值的 open policy）：否则低于阈值的题会返回**空上下文**，
       分数和排名都拿不到——那就变成「用阈值去量阈值」了。
       放开门控量到的是**上界**（假设门控不误伤）；真实 R@k 只会更低，
       差额正是「门控误判空」造成的，两张表一起看才完整。
     """
-    kw = (dict(rerank_high=0.0, rerank_low=-1.0) if use_rerank
-          else dict(crag_high=0.0, crag_low=-1.0))
-    r = rag.retrieve(q, top_k=top_k, use_reranker=use_rerank, use_llm_grader=False, **kw)
+    from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import GatePolicy
+    open_policy = GatePolicy(version="evidence-gate/open", high_support=1e-4,
+                             low_maybe=1e-4, require_support_signal=False)
+    r = rag.retrieve(q, top_k=top_k, use_reranker=use_rerank, use_llm_grader=False,
+                     policy=open_policy)
     cs = r.get("contexts") or []
     key = "rerank_score" if use_rerank else "score"
     vals = [c.get(key) for c in cs if c.get(key) is not None]

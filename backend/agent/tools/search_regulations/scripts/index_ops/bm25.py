@@ -152,6 +152,8 @@ def build_vocab(texts: list[str]) -> dict:
     """
     df: dict = {}
     total = 0
+    if not texts:
+        raise ValueError("空语料拒绝建词表：空词表会毁掉稀疏检索，请先确认语料来源")
     for t in texts:
         toks = tokenize(t)
         # ⚠️ dl 与 avgdl 必须同定义：BM25 的 dl 是**总词元数**（含重复），

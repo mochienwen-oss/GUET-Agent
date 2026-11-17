@@ -14,9 +14,7 @@
 /_work/
 /run/
 /docs/
-/scripts/training/
 /scripts/**/*.png
-/final-md/assets/
 
 # Installed dependencies and generated builds.
 __pycache__/
@@ -33,13 +31,10 @@ node_modules/
 /qdrant_local/
 /model/*
 !/model/bm25_vocab.json
-!/model/bm25_vocab_phase5.json
-!/model/README.md
 /backend/data/ppt_tasks/
 /backend/data/documents.active.availability.json
 /backend/data/*.lock
 /guet数据文件/
-/训练集/
 *.sqlite
 *.sqlite3
 *.db
@@ -54,19 +49,56 @@ Thumbs.db
 *.tmp
 *.bak
 
-# 分发包（含 Electron 运行时，269MB，不入库）
-release/
-
 # 校园任务与用户会话文件（本地数据，不入库）
 /backend/data/campus_tasks/
 /backend/data/chat_files/
+# 学校 CAS 票据缓存：加密存储，但等价于教务访问权，绝不入库
+/backend/data/school_sessions/
 
-# 桌面客户端（仅本地保留，不入库）
-/desktop/
-
-# 知识库语料与培养方案库（仅本地保留，不入库）
-/final-md/
+# 知识库培养方案库（仅本地保留，不入库）
 /backend/data/plan_db.json
 
 # 评测数据（仅本地保留，不入库）
 /测试集/
+
+# 学生课表缓存（含个人课表数据，不入库）
+/backend/data/course_tables/
+
+# graphify 生成的图谱产物（可随时重建，不入库）
+/graphify-out/
+/backend/data/tool_results/
+
+# 一次性临时验证脚本与缓存（可随时删除，不入库）
+/_dir.py
+/_verify_p3_tmp/
+
+# 上传原件与整页渲染图：学校文档原件，含版权与内部信息，绝不入库
+/backend/data/document_assets/
+# 预备区：真实文档全文 + 人工编辑，属本地审核工作数据
+/backend/data/staging_docs.json
+
+# 机构知识库数据（真实文档目录/课程/裁决记录，仅本地保留）
+# 这些是入库产物，可由原始文档重建，不随代码分发。
+/backend/data/entity_catalog*.json
+/backend/data/entity_aliases*.jsonl
+/backend/data/entity_aliases.manifest.json
+/backend/data/entity_families.jsonl
+/backend/data/documents.active.json
+/backend/data/document_rulings.json
+/backend/data/document_chunk_rulings.json
+/backend/data/plan_annotations.json
+/backend/data/plan_field_rulings.json
+/backend/data/regulation_context_links.json
+/backend/data/index/
+
+# 测试与评测代码（仅本地保留，不随代码分发）
+/backend/**/tests/
+/scripts/**/tests/
+test_*.py
+*_test.py
+conftest.py
+.pytest_cache/
+/frontend/tests/
+*.test.mjs
+*.test.ts
+*.spec.ts

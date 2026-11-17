@@ -36,7 +36,7 @@ def _fetch(url):
         class Pinned(http.client.HTTPConnection):
             def connect(self):
                 self.sock = socket.create_connection((address, port), timeout=self.timeout)
-    connection = Pinned(host, port, timeout=remaining_seconds(15))
+    connection = Pinned(host, port, timeout=remaining_seconds(30))
     try:
         path = parts.path or "/"
         if parts.query:

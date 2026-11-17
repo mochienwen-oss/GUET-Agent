@@ -1,7 +1,7 @@
 # audit_parse.py —— 解析层质检：把「读乱」拆成可计数的缺陷
 #
 # 为什么必须有它：
-#   audit_corpus.py 查的是「源文件有没有转成 md」（覆盖）和**切分**，它查不出
+#   覆盖审计查的是「源文件有没有转成 md」（覆盖）和**切分**，它查不出
 #   「转了、但内容是空的」，也查不出条结构丢失、表格被当正文吞、表头残缺。
 #   实测：97 份 PDF 里 10 份（10.3%）解析后几乎为空——23 页的章程只出 481 字，
 #   而它**通过了原有的全部检查**（md 文件确实存在，字数没人看）。
@@ -102,8 +102,8 @@ FRAG_MAX = 100           # 「碎片块」= 索引里 <100 字的块（跨页表
 #   它们只看**源文件**，所以 ocr2md 补完之后源文件仍然「没有文字层」，
 #   审计会继续报 FAIL——把已经修好的文档一直标成坏的。
 #
-# ⚠️ 阈值不在这里定义：收口在 backend/mdify.py，与 pdf2md / seed_knowledge / admin
-#    三个入库入口共用同一套（见 mdify.quality_reasons）。改阈值改那一处。
+# ⚠️ 阈值不在这里定义：收口在 backend/mdify.py，与 pdf2md / admin
+#    等入库入口共用同一套（见 mdify.quality_reasons）。改阈值改那一处。
 from documents.ingest.mdify import MIN_CHARS_PER_PAGE as MIN_MD_PER_PAGE, MIN_DOC_CHARS as MIN_MD_CHARS  # noqa: E402
 
 
@@ -467,7 +467,7 @@ def main() -> int:
                    help="纳入检查的扩展名")
     p.add_argument("--all", action="store_true", help="打印每份文档一行（默认只列 FAIL）")
     p.add_argument("--ocr", action="store_true",
-                   help="打开插图 OCR（慢；默认关，与 seed_knowledge 的上传路径一致）")
+                   help="打开插图 OCR（慢；默认关，与上传路径一致）")
     p.add_argument("--md-dir", default=None,
                    help="改判**已生成的 md 产物**（如 _md）而不是重新转换源文件。"
                         "判断「处置有没有生效」必须用这个——ocr2md 是独立于 pdf2md 的一遍，"

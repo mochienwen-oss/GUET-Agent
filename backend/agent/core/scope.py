@@ -200,25 +200,6 @@ def scoring_domains(text: str) -> set[str]:
     return found
 
 
-def scoring_scope_conflict(question: str, title: str, history=()) -> str | None:
-    wanted = scoring_domains(question)
-    if not wanted and re.match(r"^(那|它|这个|该|刚才|上面|继续)", question.strip()):
-        for row in reversed(history or []):
-            if row.get("role") == "user":
-                wanted = scoring_domains(row.get("content") or "")
-                break
-    actual = set()
-    if "学士学位授予" in title:
-        actual.add("degree")
-    if re.search(r"综合素质测评|综合测评", title):
-        actual.add("comprehensive_assessment")
-    if "创新创业拓展课程" in title:
-        actual.add("innovation_course_credit")
-    if wanted and actual and wanted.isdisjoint(actual):
-        return "scope_mismatch:scoring_system"
-    return None
-
-
 def _exchange_regions(text: str) -> set[str]:
     text = re.sub(r'[()（）\s]', '', text)
     if not re.search(r'交流|交换', text):
@@ -285,13 +266,3 @@ def evidence_use_role(question: str, title: str, heading_path=(), history=()) ->
         if '培养方案' in title:
             return 'background', 'plan_not_general_recognition_rule'
     return 'candidate', 'retrieval_candidate_not_confirmed_basis'
-
-
-PLAN_TOOLS = frozenset({"query_course", "query_major_requirements", "list_courses", "compare_course"})
-
-
-def tool_scope_conflict(request: RequestScope, tool: str) -> str | None:
-    # Current catalog/plan_db is explicitly an undergraduate training-plan dataset.
-    if tool in PLAN_TOOLS and request.level == "graduate":
-        return "scope_mismatch:level"
-    return None

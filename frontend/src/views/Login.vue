@@ -50,38 +50,51 @@
 
         <form :key="mode" autocomplete="off" @submit.prevent="submit">
           <div class="stack">
-            <div>
-              <label class="label" :for="`login-${mode}-username`">用户名</label>
+            <div class="float-field">
               <input
                 :id="`login-${mode}-username`"
                 :name="`${mode}-username`"
                 v-model="username"
                 class="field"
-                :placeholder="mode === 'school' ? '学号 / 工号' : '管理员账号'"
+                :disabled="!!reauth"
+                placeholder=" "
                 autocomplete="off"
               />
+              <label class="float-label" :for="`login-${mode}-username`">{{ mode === 'school' ? '学号 / 工号' : '管理员账号' }}</label>
             </div>
-            <div>
-              <label class="label" :for="`login-${mode}-password`">密码</label>
-              <div class="password-field"><input
+            <div class="float-field password-field"><input
                 :id="`login-${mode}-password`"
                 :name="`${mode}-password`"
                 v-model="password"
                 class="field"
+                :disabled="!!reauth"
                 :type="showPassword ? 'text' : 'password'"
-                placeholder="请输入密码"
+                placeholder=" "
                 autocomplete="off"
-              /><button type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :title="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword"><Icon :name="showPassword ? 'eyeOff' : 'eye'" :size="19" /></button></div>
-            </div>
-            <div v-if="mode === 'school' && challenge?.captcha_required">
-              <label class="label" for="login-captcha">学校验证码</label>
-              <div class="captcha-row">
-                <input id="login-captcha" v-model="captcha" class="field" autocomplete="off" placeholder="请输入图中验证码" />
-                <button type="button" class="captcha-image" title="换一张验证码" @click="refreshChallenge">
-                  <img v-if="challenge.captcha_image" :src="challenge.captcha_image" alt="点击更换验证码" />
-                </button>
+              />
+              <label class="float-label" :for="`login-${mode}-password`">密码</label>
+              <button type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :title="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword"><Icon :name="showPassword ? 'eyeOff' : 'eye'" :size="19" /></button></div>
+            <div v-if="mode === 'school' && !reauth && challenge?.captcha_required" class="captcha-row">
+              <div class="float-field grow">
+                <input id="login-captcha" v-model="captcha" class="field" placeholder=" " autocomplete="off" />
+                <label class="float-label" for="login-captcha">学校验证码</label>
               </div>
+              <button type="button" class="captcha-image" title="换一张验证码" @click="refreshChallenge">
+                <img v-if="challenge.captcha_image" :src="challenge.captcha_image" alt="点击更换验证码" />
+              </button>
             </div>
+
+            <div v-if="mode === 'school' && reauth" class="captcha-row">
+              <div class="float-field grow">
+                <input id="login-reauth-code" v-model="reauthCode" class="field" autocomplete="one-time-code" placeholder=" " />
+                <label class="float-label" for="login-reauth-code">{{ reauth.channel }}验证码</label>
+              </div>
+              <button v-if="reauth.can_send_code" type="button" class="reauth-send" :disabled="loading || sendCountdown > 0" @click="sendReauthCode">
+                {{ sendCountdown > 0 ? `${sendCountdown}s 后可重发` : '发送验证码' }}
+              </button>
+            </div>
+
+            <p v-if="reauthNotice" class="reauth-notice" role="status">{{ reauthNotice }}</p>
 
             <p v-if="error" class="error" role="alert">
               <Icon name="alert" :size="14" /> {{ error }}
@@ -105,15 +118,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { useAuthStore } from '../store/auth'
+import { useAuthStore, type SchoolReauth } from '../store/auth'
+import { useCampusStore } from '../store/campus'
 import { enableDevMock } from '../mock/devMock'
 import BrandLogo from '../components/common/BrandLogo.vue'
 import Icon from '../components/common/Icon.vue'
 
 const router = useRouter()
 const auth = useAuthStore()
+const campus = useCampusStore()
 const isDev = import.meta.env.DEV
 const mode = ref<'school' | 'admin'>('school')
 const credentials = reactive({
@@ -131,13 +146,53 @@ const password = computed({
 const showPassword = ref(false)
 const captcha = ref('')
 const challenge = ref<{ challenge_id: string; captcha_required: boolean; captcha_image: string | null } | null>(null)
+const reauth = ref<SchoolReauth | null>(null)
+const reauthCode = ref('')
+const reauthNotice = ref('')
 const error = ref('')
 const loading = ref(false)
-watch(username, () => { challenge.value = null; captcha.value = '' })
+watch(username, () => { challenge.value = null; captcha.value = ''; reauth.value = null; reauthCode.value = ''; reauthNotice.value = '' })
+
+// 发码限频：学校接口按次触发短信，前端 60 秒内只放行一次
+const SEND_INTERVAL = 60
+const sendCountdown = ref(0)
+let sendTimer: ReturnType<typeof setInterval> | undefined
+
+function startSendCountdown() {
+  sendCountdown.value = SEND_INTERVAL
+  if (sendTimer) return
+  sendTimer = setInterval(() => {
+    sendCountdown.value = Math.max(0, sendCountdown.value - 1)
+    if (sendCountdown.value === 0 && sendTimer) { clearInterval(sendTimer); sendTimer = undefined }
+  }, 1000)
+}
+onBeforeUnmount(() => {
+  if (sendTimer) { clearInterval(sendTimer); sendTimer = undefined }
+})
+
+// 上次成功登录过的学校账号：先用后端留存的学校票据试着恢复，失败再走密码。
+// 恢复失败不提示——用户看到的就是普通登录表单，不会被打断。
+onMounted(async () => {
+  if (auth.isLoggedIn) return
+  const saved = localStorage.getItem('sai_school_user')
+  if (!saved) return
+  credentials.school.username = saved
+  loading.value = true
+  const resumed = await auth.resumeSchool(saved)
+  loading.value = false
+  if (resumed) await router.replace('/')
+})
 
 function changeMode(value: 'school' | 'admin') {
   if (loading.value) return
-  mode.value = value; challenge.value = null; captcha.value = ''; error.value = ''; showPassword.value = false
+  mode.value = value; challenge.value = null; captcha.value = ''; reauth.value = null; reauthCode.value = ''; reauthNotice.value = ''; error.value = ''; showPassword.value = false
+}
+async function sendReauthCode() {
+  if (!reauth.value || loading.value || sendCountdown.value > 0) return
+  loading.value = true; error.value = ''; reauthNotice.value = ''
+  try { await auth.sendSchoolReauthCode(username.value.trim(), reauth.value.challenge_id); reauthNotice.value = '验证码已发送'; startSendCountdown() }
+  catch (e: any) { error.value = e.message || '学校验证码发送失败' }
+  finally { loading.value = false }
 }
 async function refreshChallenge() {
   if (!username.value.trim() || loading.value) return
@@ -151,22 +206,38 @@ async function submit() {
   error.value = ''
   loading.value = true
   try {
+    if (mode.value === 'school' && username.value.trim() && !reauth.value) {
+      // 先试后端留存的学校票据：命中就不必再走密码 + 二次验证。
+      if (await auth.resumeSchool(username.value.trim())) {
+        password.value = ''; captcha.value = ''; challenge.value = null
+        void campus.syncTable()
+        router.push('/')
+        return
+      }
+    }
     if (!username.value.trim() || !password.value) throw new Error('请输入账号和密码')
     if (mode.value === 'admin') {
       await auth.login(username.value, password.value)
     } else {
-      if (!challenge.value) {
+      if (!challenge.value && !reauth.value) {
         challenge.value = await auth.schoolChallenge(username.value.trim())
         if (challenge.value.captcha_required) return
       }
-      if (challenge.value.captcha_required && !captcha.value.trim()) throw new Error('请输入学校验证码')
-      await auth.schoolLogin(username.value.trim(), password.value, challenge.value.challenge_id, captcha.value.trim())
+      if (reauth.value && !reauthCode.value.trim()) { error.value = '请输入学校动态验证码'; return }
+      if (!reauth.value && challenge.value?.captcha_required && !captcha.value.trim()) throw new Error('请输入学校验证码')
+      const challengeId = reauth.value?.challenge_id || challenge.value?.challenge_id
+      if (!challengeId) throw new Error('登录请求已失效，请重新提交')
+      const next = await auth.schoolLogin(username.value.trim(), password.value, challengeId, captcha.value.trim(), reauthCode.value.trim())
+      if (next) { reauth.value = next; reauthCode.value = ''; return }
     }
-    password.value = ''; captcha.value = ''; challenge.value = null
+    password.value = ''; captcha.value = ''; challenge.value = null; reauth.value = null; reauthCode.value = ''; reauthNotice.value = ''
+    // 登录成功 → 自动同步一次课表（学校会话刚刚建立，服务端可直接代发请求）。
+    // 放后台跑，不阻塞跳转；失败只在课表卡片上留提示。
+    void campus.syncTable()
     router.push('/')
   } catch (e: any) {
     error.value = e.message || '操作失败'
-    challenge.value = null; captcha.value = ''; password.value = ''
+    challenge.value = null; captcha.value = ''; reauth.value = null; reauthCode.value = ''; reauthNotice.value = ''; password.value = ''
   } finally {
     loading.value = false
   }
@@ -181,8 +252,13 @@ function enterPreview() {
 
 <style scoped>
 .captcha-row { display: flex; align-items: center; gap: 10px; }
-.captcha-image { width: 112px; height: 42px; flex: none; border: 1px solid var(--border); border-radius: 6px; background: white; cursor: pointer; }
+.captcha-row .grow { flex: 1; min-width: 0; }
+.captcha-image { width: 112px; height: 56px; flex: none; border: 1px solid var(--border); border-radius: 10px; background: white; cursor: pointer; }
 .captcha-image img { max-width: 100%; max-height: 100%; }
+.reauth-send { flex: none; height: 56px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text-muted); font-size: 12px; cursor: pointer; }
+.reauth-send:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
+.reauth-send:disabled { opacity: 0.55; cursor: default; color: var(--text-muted); background: var(--surface-2); }
+.reauth-notice { margin: 0; color: var(--text-muted); font-size: 13px; }
 /* 左文右表单的分栏：不做"全屏居中一张卡"的对称结构。
    左栏是**深海蓝封面**（#1A3459 = 色板的「主色深版」，全应用最重的一块颜色）——这是全应用
    第一眼的地方，值得用最重的颜色。右栏保持浅色表单，一深一浅形成强对比。
@@ -378,13 +454,32 @@ function enterPreview() {
   flex-direction: column;
   gap: 14px;
 }
-.label {
-  display: block;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-muted);
-  margin-bottom: 6px;
+/* 浮动标签：未输入时标签在框内充当占位；聚焦或有内容后缩小移到框上沿常驻 */
+.float-field { position: relative; }
+.float-field .field { height: 56px; padding: 20px 14px 6px; }
+.float-label {
+  position: absolute;
+  left: 15px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 15px;
+  color: var(--text-faint);
+  pointer-events: none;
+  max-width: calc(100% - 64px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: top var(--fast) var(--ease), transform var(--fast) var(--ease),
+    font-size var(--fast) var(--ease), color var(--fast) var(--ease);
 }
+.float-field .field:focus + .float-label,
+.float-field .field:not(:placeholder-shown) + .float-label {
+  top: 9px;
+  transform: none;
+  font-size: 11px;
+  color: var(--accent);
+}
+.float-field .field:disabled + .float-label { opacity: 0.6; }
 .field {
   width: 100%;
   height: 44px;
@@ -478,7 +573,9 @@ function enterPreview() {
 .tabs button { min-height: 44px; }
 .password-field { position: relative; }
 .password-field .field { padding-right: 62px; }
-.password-field button { position: absolute; right: 4px; top: 0; min-width: 48px; height: 44px; color: var(--accent-ink); font-size: 12px; }
+.password-field input::-ms-reveal,
+.password-field input::-ms-clear { display: none; }
+.password-field button { position: absolute; right: 4px; top: 4px; min-width: 48px; height: 48px; color: var(--accent-ink); font-size: 12px; }
 .password-field button { display: grid; place-items: center; border-radius: 8px; }
 .password-field button:hover { background: var(--surface-2); }
 .password-field button:focus-visible, .tabs button:focus-visible, .btn-accent:focus-visible, .captcha-image:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

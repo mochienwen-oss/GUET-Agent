@@ -29,7 +29,11 @@ def reference(source, revision):
         'heading_path': clean_path(display_heading_path(source.get('heading_path') or [], source.get('text') or ''), source.get('title') or ''),
         'score': source.get('score'), 'source_span': source.get('source_span') or [],
         'source_sha256': source.get('source_sha256') or '',
+        # 文档版本身份（规格 4.B）：与 source_sha256 同源，引用显式携带版本。
+        'version_id': source.get('version_id') or source.get('source_sha256') or '',
         'block_type': source.get('block_type') or '', 'row_number': source.get('row_number'),
+        'entity_type': source.get('entity_type') or '',
+        'row_id': source.get('row_id') or '',
         'source_revision': revision,
     }
 

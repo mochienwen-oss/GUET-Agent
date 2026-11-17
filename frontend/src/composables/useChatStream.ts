@@ -2,18 +2,16 @@ import { ref, type Ref } from 'vue'
 import { createConversation } from '../api/chat'
 import { streamChat } from '../api/stream'
 import type { ChatFileRef } from '../types/chat'
-import { useAuthStore } from '../store/auth'
 import { useCampusStore } from '../store/campus'
 import { useChatStore } from '../store/chat'
 
 /** 聊天操作与流事件应用；DOM 滚动交由页面提供。 */
 export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boolean) => Promise<void>) {
-  const auth = useAuthStore()
   const chat = useChatStore()
   const campus = useCampusStore()
   const abortController = ref<AbortController | null>(null)
 
-  async function send(text?: string, pptTaskId?: string, attachments?: ChatFileRef[]) {
+  async function send(text?: string, attachments?: ChatFileRef[]) {
     const question = typeof text === 'string' ? text.trim() : input.value.trim()
     if (!question || chat.streaming || chat.pptRunning) return
     input.value = ''
@@ -36,17 +34,17 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
     // 立即刷新侧边栏：新会话马上出现、已有会话即时置顶，而不是等流式回答结束才刷
     await chat.loadConversations()
     await scrollToBottom(true)
-    await runStream(convId, question, chat.messages.length - 1, pptTaskId, undefined,
+    await runStream(convId, question, chat.messages.length - 1,
       attachments?.map(file => file.file_id))
   }
 
   async function runStream(convId: number, question: string, assistantIndex: number,
-    pptTaskId?: string, resumeUrl?: string, attachments?: string[]) {
+    attachments?: string[]) {
     const controller = new AbortController()
     abortController.value = controller
     chat.streaming = true
     try {
-      await receiveStream(convId, question, assistantIndex, controller, pptTaskId, resumeUrl, attachments)
+      await receiveStream(convId, question, assistantIndex, controller, attachments)
       await chat.loadConversations()
     } catch (e: any) {
       if (e?.name === 'AbortError') {
@@ -92,7 +90,7 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
 
   async function receiveStream(
     conversationId: number, message: string, assistantIndex: number,
-    controller: AbortController, pptTaskId?: string, resumeUrl?: string, attachments?: string[]
+    controller: AbortController, attachments?: string[]
   ) {
     const target = chat.messages[assistantIndex]
 
@@ -151,8 +149,8 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
     document.addEventListener('visibilitychange', onVisible)
 
     try {
-      await streamChat({ conversationId, message, token: auth.token,
-        signal: controller.signal, pptTaskId, resumeUrl, attachments }, async obj => {
+      await streamChat({ conversationId, message,
+        signal: controller.signal, attachments }, async obj => {
         if (obj.content) {
           pending += obj.content
           schedule()
@@ -196,17 +194,6 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
             progress: task.progress, question: task.question }
           chat.pptRunning = !['clarify', 'draft', 'ready'].includes(task.stage)
           if (task.renderer === 'ppt-master') void chat.syncPpt(task.task_id)
-        }
-        // ★ 已生成待确认：**事件里没有下载地址**（那是确认之后的事），页数之外的
-        //   逐页内容与来源要另取一次 —— 走 store 的 `syncPpt`（唯一映射点）。
-        if (obj.ppt_draft) {
-          localStorage.setItem(`ppt_task_${conversationId}`, obj.ppt_draft.task_id)
-          chat.pptRunning = false
-          void chat.syncPpt(obj.ppt_draft.task_id).catch((e: Error) => {
-            if (chat.pptTask) {
-              chat.pptTask.error = { stage: 'draft', error: e.message, recoverable: true }
-            }
-          })
         }
         if (obj.ppt_error) {
           chat.pptTask = { taskId: obj.ppt_error.task_id || chat.pptTask?.taskId || '',

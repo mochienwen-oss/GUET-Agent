@@ -3,6 +3,7 @@
 # 检索、精排与证据门在 retrieval.py。
 import os
 import re
+import hashlib
 from documents.catalog.document_availability import writer_lock, mutation
 
 from qdrant_client import QdrantClient, models
@@ -53,14 +54,14 @@ def _get_encoder() -> SentenceTransformer:
 # ⚠️ 这里**故意没有** bge-m3 的 SparseEncoder。
 #   它是 bge-m3 自带的稀疏头，但本机跑不动：dense + sparse 两份 bge-m3 同时驻留会把
 #   8G 显存/15G 内存吃穿（进程直接消失，连异常都没有），退到 CPU 则实测 2.3s/块、
-#   全量入库要 117 分钟。稀疏路改用自建 BM25 权重（backend/bm25.py）：
+#   全量入库要 117 分钟。稀疏路改用自建 BM25 权重（同目录 bm25.py）：
 #   信号更准、全量分词秒级、且不需要第二个模型。
 #   如果将来换到大显存机器想开回来，把 _encode_sparse 换回 SparseEncoder 即可，
 #   Qdrant 侧的 named vector / RRF 融合都不用改。
 
 
 def _encode_sparse(texts: list[str]) -> list:
-    """批量稀疏编码（自建 BM25 权重，见 backend/bm25.py）。
+    """批量稀疏编码（自建 BM25 权重，见同目录 bm25.py）。
 
     ⚠️ 这里**不是** bge-m3 的稀疏输出。实测本机跑不动 dense + sparse 两份 bge-m3：
       8G 显存/15G 内存会吃穿（进程直接消失，连异常都没有），退到 CPU 则 2.3s/块、
@@ -74,10 +75,10 @@ def _encode_sparse(texts: list[str]) -> list:
     vocab = bm25.load_vocab()
     if vocab is None:
         raise RuntimeError(
-            "缺少 BM25 词表（model/bm25_vocab.json）。入库前先建：\n"
-            "  python scripts/knowledge/ingest_local.py --sync <目录...>   # 会自动建\n"
-            "或显式：python -c \"import sys;sys.path.insert(0,'backend');"
-            "import vector;vector.build_bm25_vocab(['_md'])\"")
+            "缺少 BM25 词表（model/bm25_vocab.json）。入库后 _refresh_sparse 会自动重建；"
+            "手动重建：python -c \"import sys;sys.path.insert(0,'backend');"
+            "import agent.tools.search_regulations.tool as t;"
+            "t.build_bm25_vocab(['<md 目录>'])\"")
     out = []
     for t in texts:
         idx, vals = bm25.doc_vector(t, vocab)
@@ -148,26 +149,11 @@ def _is_complete_article(text: str) -> bool:
     return bool(re.match(r"\s*(?:#{1,6}\s*)?第[一二三四五六七八九十百零〇]+条", text))
 
 
-def split_text(text: str, max_len: int = 500, overlap: int = 50) -> list[str]:
-    """Compatibility API; size arguments no longer create chunk boundaries."""
-    return [u["text"] for u in _build_index_units(text)]
-
-
-def recursive_split(text: str, min_len: int = 400, target: int = 600,
-                    max_len: int = 800, overlap_ratio: float = 0.2) -> list[str]:
-    """Complete structural units, never fixed-size windows."""
-    return split_text(text)
-
-
-def _split_with_path(text: str, min_len: int = 400, target: int = 600,
-                     max_len: int = 800, overlap_ratio: float = 0.2):
-    return [(u["text"], u["heading_path"]) for u in _build_index_units(text)]
-
-
-def _build_index_units(text: str, category: str = "") -> list[dict]:
+def _build_index_units(text: str, category: str = "",
+                       document_id: int | None = None) -> list[dict]:
     """The single upload, reindex, preview and batch chunking implementation."""
     from documents.catalog.document_chunks import build_chunks
-    return build_chunks(text, category)
+    return build_chunks(text, category, document_id=document_id)
 
 
 def _delete_vectors(client: QdrantClient, document_id: int) -> None:
@@ -203,6 +189,8 @@ def _refresh_sparse():
         rows.extend(records)
         if offset is None:
             break
+    if not rows:
+        return  # 删空了集合：无块可统计，保留旧词表，下次入库自然重建
     texts = []
     for row in rows:
         payload = row.payload or {}
@@ -225,7 +213,7 @@ def _refresh_sparse():
 
 def _index_document(document_id: int, title: str, text: str, category: str = "",
                     *, units: list[dict] | None = None) -> int:
-    """Structure evidence -> named dense/sparse vectors; source stays in MySQL.
+    """Structure evidence -> named dense/sparse vectors; source stays in PostgreSQL.
 
     Optional units are for batch filtering only. Uploads and reindexing use
     the same structural splitter. All encoding/length checks precede deletion.
@@ -234,7 +222,19 @@ def _index_document(document_id: int, title: str, text: str, category: str = "",
     client = _get_client()
     encoder = _get_encoder()
     if units is None:
-        units = _build_index_units(text, category=category)
+        units = _build_index_units(text, category=category, document_id=document_id)
+    elif units:
+        # ★ 外部传入的块（人工审核后发布）：切块时还没有 document_id，块里是 None，
+        #   而 payload 组装阶段会再用块里的键覆盖一次 —— 不在这里补齐，写进去的
+        #   向量块 document_id 就是 null，随后的「块数核对」永远对不上。
+        units = [dict(u, document_id=document_id) for u in units]
+    # 人审剔除的块在任何入库/重建路径都不进入检索（块身份 = sha256(text)，
+    # 与审核台裁决同源）。staging 只传 verify 块，这里再滤一次保证重索引不复活被拒块。
+    from documents.review.rulings_store import chunk_rejects
+    rejects = chunk_rejects()
+    if rejects:
+        units = [u for u in units
+                 if hashlib.sha256(u["text"].encode("utf-8")).hexdigest() not in rejects]
     if not units:
         raise ValueError("没有可入库的完整结构块，未修改原索引")
 
@@ -283,7 +283,9 @@ def _index_document(document_id: int, title: str, text: str, category: str = "",
                 "category": u["category"],
                 **{key: u[key] for key in ("chunk_id", "chunking_version", "source_sha256",
                     "raw_text", "display_html", "source_span", "parent_id", "section_parent_id", "section_span",
-                    "previous_id", "next_id", "row_number", "table_fields", "review_flags") if key in u},
+                    "previous_id", "next_id", "row_number", "table_fields", "review_flags",
+                    "document_id", "version_id", "content_id", "table_id", "row_id",
+                    "group_id", "group_path", "entity_type", "note_type", "inherited_cells") if key in u},
             },
         )
         for u, emb, sv in zip(units, embeddings, sparse_vecs)
@@ -303,12 +305,10 @@ def _index_document(document_id: int, title: str, text: str, category: str = "",
     return len(points)
 
 
-def add_document(title: str, text: str, source_type: str = "txt", category: str = "") -> int:
-    with writer_lock():
-        return _add_document(title, text, source_type, category)
-
-
-def prepare_add_document(title: str, text: str, source_type: str, category: str, *, source_filename: str = ''):
+def prepare_add_document(title: str, text: str, source_type: str, category: str, *,
+                         source_filename: str = '', asset_id: str | None = None,
+                         parse_issues: dict | None = None,
+                         units: list[dict] | None = None):
     """Reserve maintenance before returning HTTP success, then run in background.
 
     The returned closure owns the OS lease until its finally block. No second
@@ -348,7 +348,9 @@ def prepare_add_document(title: str, text: str, source_type: str, category: str,
 
     def run():
         try:
-            _add_document(title, text, source_type, category, source_filename=source_filename)
+            _add_document(title, text, source_type, category,
+                          source_filename=source_filename, asset_id=asset_id,
+                          parse_issues=parse_issues, units=units)
         except BaseException:
             processing.__exit__(*sys.exc_info())
             raise
@@ -359,8 +361,11 @@ def prepare_add_document(title: str, text: str, source_type: str, category: str,
     return run
 
 
-def _add_document(title: str, text: str, source_type: str, category: str, *, source_filename: str = '') -> int:
-    """文档入库：两层切分 → 向量化 → 写 Qdrant + 回写 MySQL 元数据（含原文/分类）。
+def _add_document(title: str, text: str, source_type: str, category: str, *,
+                  source_filename: str = '', asset_id: str | None = None,
+                  parse_issues: dict | None = None,
+                  units: list[dict] | None = None) -> int:
+    """文档入库：结构切块 → 向量化 → 写向量库 + 回写 PostgreSQL 元数据（含原文/分类）。
 
     对同 title 文档做覆盖式更新：先删旧向量，再写新向量；
     覆盖且未指定分类（category 为空）时继承旧分类。返回 document_id。
@@ -391,13 +396,24 @@ def _add_document(title: str, text: str, source_type: str, category: str, *, sou
                 db.commit()
                 doc.content = text
                 doc.source_type = source_type
-                doc.chunk_count = _index_document(doc.id, title, text, category=doc.category or "")
+                doc.chunk_count = _index_document(doc.id, title, text,
+                                                  category=doc.category or "",
+                                                  units=units)
                 from documents.catalog.source_metadata import document_catalog, extract_metadata
                 entry = document_catalog().get(str(doc.id), {})
                 maintained = db.query(Document.source_metadata).filter(Document.id == doc.id).with_for_update().scalar()
                 doc.source_metadata = dict(maintained or {}, extracted=extract_metadata(
                     title, text, source_filename=source_filename, scope=entry.get('scope')))
                 _refresh_sparse()
+                # ★ 结构化发布在**同一 writer_lock + mutation 窗口、同一事务**内完成
+                #   （规格四.2）：Markdown（无资产）同样发布；失败 → 异常 → 下方
+                #   except 把文档标 failed，不开放"新索引 + 旧/缺结构"的混合状态。
+                #   向量与 SQL 不是跨存储原子：向量先行，SQL 回滚时该版本不开放，
+                #   引用回看按 source_sha256 校验自然降级；恢复方式 = 重新上传。
+                from documents.catalog import table_repository
+                table_repository.publish_in_session(
+                    db, doc.id, text, title, doc.category or "", asset_id=asset_id,
+                    parse_issues=parse_issues)
                 doc.status = "ready"
                 db.commit()
         except Exception:
@@ -422,7 +438,7 @@ def delete_document(document_id: int) -> None:
 
 
 def _delete_document(document_id: int) -> None:
-    """删除文档：同步删除 Qdrant 向量与 MySQL 元数据。"""
+    """删除文档：同步删除向量与 PostgreSQL 元数据。"""
     ensure_collection()
     _delete_vectors(_get_client(), document_id)
     _refresh_sparse()
@@ -435,6 +451,10 @@ def _delete_document(document_id: int) -> None:
         if doc:
             from documents.catalog.document_metadata import forget_document
             forget_document(document_id)
+            # ★ 结构化层级数据一并清理（DocumentVersion 有 FK 级联；
+            #   逻辑表/分组/行/备注无外键，按文档显式删除）
+            from documents.catalog import table_repository
+            table_repository.purge_document(db, document_id)
             db.delete(doc)
             db.commit()
     finally:
@@ -460,128 +480,6 @@ def get_stats() -> dict:
     finally:
         db.close()
     return {"vector_count": vector_count, "document_count": document_count}
-
-
-# ★ 接缝的**最小重叠长度**（`_join_chunk_texts` 用）。
-#   分块器的契约是「自然断点处 0% 重叠、只有字符硬切才叠 overlap」（见 _split_with_path），
-#   所以真实接缝要么**完全不重叠**、要么是**几十个字**的重叠。
-#   而实测《2025级自动化专业培养方案》99 条接缝里，**82 条"重叠"只有 1~4 个字**——
-#   那是巧合（前后两块恰好都以换行开头 / 都以「的」结尾），根本不是接缝。
-#   旧实现写的是 `while k > 0`，会照着这些巧合**静默删掉真实的字符**：
-#   而 `content` 正是"重建索引"要用的那一份，被删掉的字没有任何地方会报错。
-#   ⚠️ 上限仍是 50：真正硬切的 overlap = round(target*0.2) 可能到 120，
-#      超过 50 的就不去重了（宁可留一点重复，也不拿长匹配去赌）。
-_MIN_SEAM = 8
-
-
-def _join_chunk_texts(texts: list[str]) -> str:
-    """把一串分块正文拼回全文（用于对账时回填 `Document.content`）。
-
-    块之间有重叠（`split_text(..., overlap=50)` 与 `recursive_split` 的接缝都留了上下文），
-    直接首尾相接会把接缝重复一遍。所以对每个后续块先量出「它开头有多少字是上一块的结尾」
-    并去掉 —— 这样拼出来的全文能直接用于重建索引，而不是一篇被复制的残文。
-    """
-    out = ""
-    for t in texts:
-        if not t:
-            continue
-        if not out:
-            out = t
-            continue
-        k = min(50, len(out), len(t))
-        while k >= _MIN_SEAM and not out.endswith(t[:k]):
-            k -= 1
-        if k < _MIN_SEAM:
-            k = 0
-        out += t[k:]
-    return out
-
-
-def sync_documents() -> dict:
-    with writer_lock():
-        from documents.catalog.document_availability import require_ready
-        require_ready()
-        return _sync_documents()
-
-
-def _sync_documents() -> dict:
-    """对账：把 **Qdrant 里有、MySQL `documents` 表里没有**的文档补进表里。
-
-    ★ 为什么需要它（bug③ 的根因）：
-      灌库脚本 `scripts/knowledge/ingest_local.py` 是**直接调 `_index_document()`** 写 Qdrant 的
-      （document_id 取 `crc32(标题)`），**从头到尾不碰 MySQL**。
-      而后台「知识库」的文档列表读的是 MySQL（`routers/admin.list_documents`），
-      「总览」里的文档数也读它（`get_stats`）、向量数才读 Qdrant。
-      所以灌完库之后：**向量数 3393 在，文档列表一篇都没有** —— 页面上只剩一个数字，
-      预览/移动/删除全都无从谈起。
-
-    语义：**只增不删**。缺失的补上；MySQL 有而 Qdrant 没有的（`orphans`）只报告不动 ——
-    删除是破坏性操作，不该被一个「同步」按钮顺手做掉。
-    已存在的行只修**块数/状态**这类客观字段，**不动分类**（那是人手工标过的）。
-    """
-    from collections import defaultdict
-
-    from database.db import Document, SessionLocal
-
-    ensure_collection()
-    client = _get_client()
-
-    agg: dict[int, dict] = {}
-    offset = None
-    while True:
-        recs, offset = client.scroll(
-            collection_name=settings.qdrant_collection,
-            limit=1000, offset=offset, with_payload=True, with_vectors=False,
-        )
-        for r in recs:
-            p = r.payload or {}
-            did = p.get("document_id")
-            if did is None:
-                continue
-            a = agg.setdefault(int(did), {"source": "", "category": "", "chunks": []})
-            if p.get("chunking_version"):
-                a["structured_evidence"] = True
-            if not a["source"] and p.get("source"):
-                a["source"] = p["source"]
-            if not a["category"] and p.get("category"):
-                a["category"] = p["category"]
-            a["chunks"].append((p.get("chunk_idx") or 0, p.get("text") or ""))
-        if offset is None:
-            break
-
-    db = SessionLocal()
-    try:
-        existing = {row[0] for row in db.query(Document.id).all()}
-        created = repaired = 0
-        for did, a in sorted(agg.items()):
-            texts = [t for _, t in sorted(a["chunks"])]
-            if did in existing:
-                row = db.query(Document).filter(Document.id == did).first()
-                if row and row.status == "ready" and (row.chunk_count or 0) != len(texts):
-                    row.chunk_count = len(texts)
-                    repaired += 1
-                continue
-            db.add(Document(
-                id=did,                                   # 沿用 Qdrant 的 document_id，两边必须一致
-                title=a["source"] or f"未命名文档-{did}",
-                source_type="md",                         # 灌库脚本吃的是 md
-                chunk_count=len(texts),
-                status="ready",
-                category=a["category"] or "",
-                # Field projections are NOT source Markdown. A missing original
-                # must be re-uploaded, not reconstructed into a counterfeit table.
-                content="" if a.get("structured_evidence") else _join_chunk_texts(texts),
-            ))
-            created += 1
-        db.commit()
-        return {
-            "created": created,
-            "repaired": repaired,
-            "qdrant_documents": len(agg),
-            "orphans": sorted(existing - set(agg)),
-        }
-    finally:
-        db.close()
 
 
 def _get_doc_records(document_id: int) -> list[dict]:
@@ -612,7 +510,7 @@ def get_document_chunks(document_id: int) -> list[dict]:
          "block_type": r.get("block_type") or "",
          **{k: r[k] for k in ("document_id", "chunk_id", "source_sha256", "section_parent_id",
                              "previous_id", "next_id", "row_number",
-                             "chunking_version", "raw_text", "display_html", "source_span", "parent_id",
+                             "chunking_version", "raw_text", "display_html", "source_span", "section_span", "parent_id",
                              "table_fields", "review_flags") if k in r}}
         for i, r in enumerate(records)
     ]
@@ -629,8 +527,8 @@ def reindex_document(document_id: int) -> None:
             _reindex_document(document_id)
 
 
-def _reindex_document(document_id: int) -> None:
-    """重建单文档索引：从存储的原文重新做父子切分并重新向量化。"""
+def _reindex_document(document_id: int, *, refresh_sparse: bool = True) -> None:
+    """重建单文档索引：从存储的原文重新做结构切分并重新向量化。"""
     from database.db import Document, SessionLocal
 
     db = SessionLocal()
@@ -644,7 +542,13 @@ def _reindex_document(document_id: int) -> None:
         db.commit()
         doc.chunk_count = _index_document(document_id, doc.title, doc.content,
                                           category=doc.category or "")
-        _refresh_sparse()
+        if refresh_sparse:
+            _refresh_sparse()
+        # ★ reindex 后原文可能被编辑过：结构化发布同步到当前内容版本
+        #   （同一 mutation 窗口；失败 → failed，不开放混合状态）。
+        from documents.catalog import table_repository
+        table_repository.publish_in_session(
+            db, document_id, doc.content, doc.title, doc.category or "")
         doc.status = "ready"
         db.commit()
     except Exception:
@@ -659,7 +563,7 @@ def _reindex_document(document_id: int) -> None:
 
 
 def reindex_all() -> None:
-    """全量重建索引（跳过缺少原文的旧数据）。"""
+    """全量重建索引（跳过缺少原文的旧数据）；稀疏词表全库只重建一次。"""
     from database.db import Document, SessionLocal
 
     db = SessionLocal()
@@ -667,7 +571,10 @@ def reindex_all() -> None:
         docs = db.query(Document).all()
     finally:
         db.close()
-    for doc in docs:
-        if not doc.content:
-            continue
-        reindex_document(doc.id)
+    with writer_lock():
+        for doc in docs:
+            if not doc.content:
+                continue
+            with mutation(doc.id):
+                _reindex_document(doc.id, refresh_sparse=False)
+        _refresh_sparse()

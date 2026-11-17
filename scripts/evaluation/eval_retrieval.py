@@ -3,7 +3,8 @@
 # 为什么必须有它：调「切分入库质量 / 向量模型 / rerank」时，靠肉眼看回答是调不动的——
 # 模型问题会掩盖检索问题，检索问题也会被模型的胡说掩盖。这里直接算命中率。
 #
-# 用法（在项目根目录执行，默认用内嵌 Qdrant，无需 Docker）：
+# 用法（在项目根目录执行，**默认跟随 .env 的 VECTOR_BACKEND**，生产 = pgvector，
+# 与线上检索完全同款；只有显式给 --qdrant 时才切换到 Qdrant）：
 #   python scripts/evaluation/eval_retrieval.py                  # 全量 318 题
 #   python scripts/evaluation/eval_retrieval.py --limit 60       # 抽样快速看
 #   python scripts/evaluation/eval_retrieval.py --rerank         # 叠加 bge-reranker 精排
@@ -39,8 +40,11 @@ sys.path.insert(0, BACKEND_DIR)
 def parse_args():
     p = argparse.ArgumentParser(description="测试集检索评测（不涉及 LLM）")
     p.add_argument("--testset", default=os.path.join(ROOT, "测试集", "factual_qa_test.json"))
-    p.add_argument("--qdrant", default=os.environ.get("QDRANT_URL", "local"),
-                   help="local=内嵌(无需Docker)，或 http://ip:6333")
+    p.add_argument("--qdrant", default=None,
+                   help="**默认不传 = 跟随 .env 的 VECTOR_BACKEND（生产 = pgvector，与线上一致）**。"
+                        "显式 local=内嵌Qdrant / memory=内存 / http://ip:6333 才切到 Qdrant。"
+                        "2026-11-07 前这里默认 local，硬编码连已不存在的 qdrant_local/ —— "
+                        "pgvector 迁移后评测静默算在旧库上，一整轮指标作废。")
     p.add_argument("--collection", default=None,
                    help="**默认读 settings.qdrant_collection**（env_file 已改绝对路径，必然正确）。"
                         "脚本内**禁止硬编码默认库名** —— 2026-10-08 事故：跑批脚本的 CWD "
@@ -48,7 +52,9 @@ def parse_args():
                         "一整轮 A/B 白跑。")
     p.add_argument("--top-k", type=int, default=5)
     p.add_argument("--limit", type=int, default=None, help="只跑前 N 题（抽样）")
-    p.add_argument("--rerank", action="store_true", help="叠加 reranker 精排")
+    p.add_argument("--rerank", action="store_true", default=True,
+                   help="叠加 reranker 精排（默认开，与生产冻结口径一致；--no-rerank 关闭）")
+    p.add_argument("--no-rerank", dest="rerank", action="store_false", help="关闭精排（A/B 用）")
     p.add_argument("--audit", action="store_true", help="只做分块体检，不跑检索")
     p.add_argument("--save", default=None, help="把结果存成 JSON 基线")
     p.add_argument("--compare", default=None, help="和之前的基线 JSON 对比")
@@ -61,12 +67,10 @@ def setup_backend(args):
     #    环境变量优先级高于 config.py，换模型后它会把新模型**静默顶掉**——而入库与查询
     #    必须同一个模型，否则指标全废。模型统一由 backend/config.py 决定（现在默认 bge-m3）。
     #    （使用本地模型目录时天然规避了「裸名被补成 sentence-transformers/xxx → 404」。）
-    if args.qdrant not in ("local", "memory", ":memory:"):
-        os.environ["QDRANT_URL"] = args.qdrant
+    from core import config
     # ★ 库标识**一律读 settings**（禁止脚本内硬编码默认库名）。
     #   显式写回环境变量是**故意的**：让"这次跑的是哪个库"在同一处可读、可回显，
     #   而不是散落在"settings 默认值 + .env 有没有被读到"两处推理里。
-    from core import config
     os.environ["QDRANT_COLLECTION"] = args.collection or config.settings.qdrant_collection
 
     from agent.tools.search_regulations import tool as rag
@@ -78,6 +82,8 @@ def setup_backend(args):
             vector.set_client(QdrantClient(":memory:"))
         else:
             vector.set_client(QdrantClient(path=os.path.join(ROOT, "qdrant_local")))
+    # 默认（--qdrant 未传）：不做任何注入，让 indexing._get_client() 按 VECTOR_BACKEND
+    # 选择生产同款后端（pgvector → PostgresIndex）。后端身份在下方配置回显里强制可见。
     return rag, vector
 
 
@@ -169,16 +175,17 @@ def evaluate(rag, args):
     #   什么阈值、哪些开关 —— 全部打在最前面，任何一处静默漂移都能一眼看见。
     #   事故教训：库标识错了的时候，指标只是"对不上"，**不会有任何报错**。
     _bool = lambda b: "on" if b else "off"
-    print("配置回显 | collection=%s | embed=%s | rerank=%s/fp16=%s | "
-          "top_k=%s rerank_pool=%s near_dup=%s | 阈值 low=%.2f high=%.2f | "
-          "开关 2a=%s 2b=%s 2d=%s 方案1=%s 方案4=%s 方案6=%s"
-          % (settings.qdrant_collection, settings.embed_device,
+    from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import POLICY_V1
+    print("配置回显 | 后端=%s | collection=%s | embed=%s | rerank=%s/fp16=%s | "
+          "top_k=%s rerank_pool=%s near_dup=%s | 证据门 low=%.2f high=%.2f | "
+          "开关 2a=%s 2b=%s 2d=%s 方案1=%s 方案4=%s"
+          % (settings.vector_backend, settings.qdrant_collection, settings.embed_device,
              settings.rerank_device, settings.rerank_fp16,
              settings.top_k, settings.rerank_pool, settings.near_dup_threshold,
-             rag.DEFAULT_RERANK_LOW, rag.DEFAULT_RERANK_HIGH,
+             POLICY_V1.low_maybe, POLICY_V1.high_support,
              _bool(settings.flow_expand), _bool(settings.ref_follow),
              _bool(settings.multiturn_carry), _bool(settings.sparse_fuse_gate),
-             _bool(settings.aux_route), _bool(settings.gate_scenario_band)))
+             _bool(settings.aux_route)))
     kb = {pl.get("source") or "" for pl in scroll_all(rag.client(), settings.qdrant_collection)}
     kb = {t for t in kb if t}
 
@@ -229,7 +236,7 @@ def evaluate(rag, args):
                 if _c2.get("document_id") == _c.get("document_id"):
                     continue
                 _hj = rag.shingles(_c2.get("text") or "")
-                if _hj and len(_hi & _hj) / len(_hi | _hj) >= 0.6:
+                if _hj and len(_hi & _hj) / len(_hi | _hj) >= settings.near_dup_threshold:
                     n_near += 1
                     break
         results.append({"question": x["question"], "expected": exp, "rank": rank,

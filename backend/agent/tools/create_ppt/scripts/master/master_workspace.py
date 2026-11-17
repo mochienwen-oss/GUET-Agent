@@ -72,19 +72,17 @@ def page_content(slide):
 
 
 def command(script, arguments, project, stdin=None):
-    """No shell, interpreter snippets, arbitrary programs, or inherited API keys."""
-    check_cancelled()
-    environment = {k: v for k, v in os.environ.items()
-                   if k.upper() in {'PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'LANG', 'LD_LIBRARY_PATH'}}
-    environment.update(PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
-                       PPT_MASTER_PROJECT_PATH=str(project),
-                       USERPROFILE=str(Path(project).resolve()))
-    input_options = {'input': stdin} if stdin is not None else {'stdin': subprocess.DEVNULL}
-    result = subprocess.run([sys.executable, str(SKILL_DIR / 'scripts' / script), *arguments],
-                            cwd=project, env=environment, capture_output=True, text=True,
-                            encoding='utf-8', errors='replace', timeout=remaining_seconds(120), **input_options)
-    return {'exit_code': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr,
-            'output': result.stdout + result.stderr}
+    """受控工作器：脚本白名单、目录约束、环境白名单、进程树可终止。"""
+    from core.config import settings
+    from security import worker_runner
+    root = Path(settings.agent_ppt_workdir)
+    if not root.is_absolute():
+        from core.paths import BACKEND_ROOT
+        root = BACKEND_ROOT / root
+    return worker_runner.run(script, arguments, project=project,
+                             script_root=SKILL_DIR / 'scripts',
+                             project_root=root,
+                             timeout=remaining_seconds(120), stdin=stdin)
 
 
 class MasterWorkspace:
@@ -312,8 +310,9 @@ class MasterWorkspace:
             previous_metadata = {}
         pages = [dict(previous_metadata.get(name) or {}, file=name) for name in names]
         manifest = {'pages': pages}
-        if not 3 <= len(pages) <= 20:
-            raise ValueError('当前工作区支持3—20页演示文稿')
+        minimum = 1 if session.get('revision_action') == 'delete' or session.get('draft_pages_deleted') else 3
+        if not minimum <= len(pages) <= 20:
+            raise ValueError('页面数量不符合当前工作区的要求')
         expected = (state['brief'].get('page_count') if session.get('revision_action') == 'rebuild' else
                     state.get('effective_page_count') or state['brief'].get('page_count'))
         if session.get('revision_action') in {None, 'rebuild'} and expected and len(pages) != expected:
@@ -337,6 +336,8 @@ class MasterWorkspace:
                 raise ValueError('拆分操作必须增加页面')
             if action == 'append' and len(pages) <= len(previous):
                 raise ValueError('追加操作必须增加页面')
+            if action == 'delete' and names != [p['master_file'] for p in previous if p['slide_id'] not in selected]:
+                raise ValueError('删除操作必须仅移除所选页面并保留其余页面顺序')
             old_deck = (Presentation(Path(previous_root).parent / 'presentation.pptx')
                         if previous_root is not None else None)
             if names == [page['master_file'] for page in previous] and all(

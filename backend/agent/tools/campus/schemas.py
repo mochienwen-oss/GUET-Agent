@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """空教室查询参数：语义由模型理解，执行边界由程序检查。"""
+from datetime import date
 from typing import Literal
 from pydantic import BaseModel, Field
 
@@ -26,3 +27,10 @@ class CampusContinueArgs(BaseModel):
     query: EmptyClassroomQuery = Field(default_factory=EmptyClassroomQuery, description='本次明确修改的条件，其余不填')
     clear: list[Literal['end_date', 'weekdays', 'units', 'building', 'room', 'room_type', 'seats']] = Field(
         default_factory=list, description='用户明确取消的过滤条件，例如不限楼栋时清除 building')
+
+
+class CourseTableArgs(BaseModel):
+    refresh: bool = Field(default=False, description='用户要求更新、重新同步时设为 true；默认读取本人最近同步的课表，无缓存时自动同步')
+    semester_id: int | None = Field(default=None, ge=1, description='仅使用工具返回的 semesters 中的真实学期 ID，不猜编号；未指定读取最近同步学期')
+    start_date: date | None = Field(default=None, description='需要筛选某日或某周时填写起始日期 YYYY-MM-DD；未指定则返回整个学期')
+    end_date: date | None = Field(default=None, description='筛选截止日期；只填 start_date 时筛选当天')

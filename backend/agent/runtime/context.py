@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Run-time context passed to tools that need the authenticated owner."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -14,6 +14,7 @@ class RuntimeContext:
     user_id: int
     conversation_id: int
     attachments: tuple[str, ...] = ()
+    session_token: str = field(default='', repr=False)
 
     def knows(self, file_id: str) -> bool:
         return str(file_id) in self.attachments

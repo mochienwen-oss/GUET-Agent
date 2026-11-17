@@ -14,6 +14,22 @@ from functools import lru_cache
 SEVERITY_HIGH = "high"
 SEVERITY_MID = "mid"
 
+_IMAGE_MARK = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+
+
+def content_type(text: str, block_type: str = "") -> str:
+    """审核台内容分类：table / image / text。
+
+    表格与入库 payload 的 block_type 同源；图片按图像标记占比识别
+    （标记占块文本 60% 以上才算图片块，带插图的正文仍归文本）。
+    """
+    if block_type == "table":
+        return "table"
+    marks = _IMAGE_MARK.findall(text)
+    if marks and sum(len(m) for m in marks) > 0.6 * max(len(text), 1):
+        return "image"
+    return "text"
+
 signal_names = ("fragment_block", "mid_sentence_cut", "table_orphan", "article_gap",
                 "page_residue", "near_duplicate", "char_anomaly", "ocr_unverified")
 
@@ -66,16 +82,35 @@ def _cn2int(text: str) -> int | None:
 
 
 @lru_cache(maxsize=8)
-def _split_units(text: str) -> tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]:
-    """生产切块函数的三元组视图 (text, heading_path, review_flags)。
+def _split_units(text: str, category: str = "") -> tuple[tuple[str, tuple[str, ...], tuple[str, ...], str, tuple[int, int]], ...]:
+    """生产切块函数的五元组视图 (text, heading_path, review_flags, block_type, source_span)。
 
     ★ review_flags 必须随块进入审核（铁律 §0.2）：扫描页 OCR 正文/占位块
       由预处理显式打标，这里丢掉它们 = 闭环断裂。
+    ★ block_type 供审核台按内容分类（表格/文本/图片），与入库 payload 同源。
+    ★ source_span 是块在解析 markdown 里的字符区间，供原文对照高亮定位。
+    ★ category 必须与入库侧同值：它决定培养方案/规章制度的分段方式，
+      两侧各用各的 category 会切出不同的块，人 verify 的 sha 在入库侧对不上号。
     """
     from agent.tools.search_regulations.scripts.index_ops.indexing import _build_index_units
-    units = _build_index_units(text, "")
+    units = _build_index_units(text, category)
     return tuple((u["text"], tuple(u.get("heading_path") or ()),
-                  tuple(u.get("review_flags") or ())) for u in units)
+                  tuple(u.get("review_flags") or ()),
+                  u.get("block_type") or "paragraph",
+                  tuple(u.get("source_span") or (0, 0))) for u in units)
+
+
+_PAGE_MARK = re.compile(r"<!-- page (\d+) kind=")
+
+
+def page_at(text: str, offset: int) -> int:
+    """span 起点之前最近的页标记 → 页码（无标记返回 1）。"""
+    page = 1
+    for m in _PAGE_MARK.finditer(text):
+        if m.start() > offset:
+            break
+        page = int(m.group(1))
+    return page
 
 
 def _signal(kind: str, index: int, text: str, **params) -> dict:
@@ -164,13 +199,13 @@ def ocr_unverified(index, text, flags):
     }
 
 
-def scan_document_text(text: str) -> list[dict]:
+def scan_document_text(text: str, category: str = "") -> list[dict]:
     """一篇文档的全部切块待审项（每块可命中多条信号）。"""
     if not text or not text.strip():
         return []
-    units = _split_units(text)
+    units = _split_units(text, category)
     items: list[dict] = []
-    for index, (unit_text, _heading, flags) in enumerate(units):
+    for index, (unit_text, _heading, flags, _btype, _span) in enumerate(units):
         for sig in (fragment_block(index, unit_text),
                     mid_sentence_cut(index, unit_text),
                     article_gap(index, unit_text),
@@ -187,33 +222,11 @@ def scan_document_text(text: str) -> list[dict]:
     return items
 
 
-def document_units(text: str) -> list[tuple[str, tuple[str, ...]]]:
-    """一篇文档的切分单元（text, heading_path）——质量报告的块长统计用。"""
+def document_units(text: str, category: str = "") -> list[list]:
+    """一篇文档的切分单元五元组视图——审核台块身份与块长统计都用它。
+
+    category 必须与入库侧一致，否则块 sha 错位（见 _split_units）。
+    """
     if not text or not text.strip():
         return []
-    return [list(u) for u in _split_units(text)]
-
-
-def filter_rejected_units(items, rejects: dict[str, dict], text_of=lambda u: u[0],
-                          *, with_unmatched: bool = False):
-    """按 chunk-rulings 过滤：keep 入库，excluded 是已剔除块。
-
-    items 是任意序列，`text_of(item)` 提取块文本算指纹（chunk_sha256）。
-    建库侧传入 `text_of=lambda k: k["unit"]["text"]` 复用同一份实现。
-    `with_unmatched=True` 时三元返回：rejects 里有、语料中却没有的 sha
-    （文档重传后指纹漂移）——过滤必须可见，静默失效等于没过滤。
-    """
-    keep, excluded, unmatched = [], [], []
-    for item in items:
-        sha = hashlib.sha256(text_of(item).encode("utf-8")).hexdigest()
-        if sha in rejects:
-            excluded.append(item)
-            rejects.pop(sha)
-    keep = list(items)
-    if excluded:
-        kept_ids = {id(x) for x in excluded}
-        keep = [it for it in items if id(it) not in kept_ids]
-    if with_unmatched:
-        unmatched = list(rejects)
-        return keep, excluded, unmatched
-    return keep, excluded
+    return [list(u) for u in _split_units(text, category)]

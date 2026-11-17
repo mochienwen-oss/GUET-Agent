@@ -2,11 +2,35 @@
 import json
 import logging
 import time
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import httpx
 
 from agent.core.request_control import check_cancelled
-from llm.llm_api_client import complete_sync
+from agent.runtime import run_store
+from llm.llm_api_client import ApiHttpError, ModelResponseError, complete_sync
 
 logger = logging.getLogger('uvicorn.error')
+
+
+def _diagnostic(error):
+    """Only fixed codes and validated numeric metadata are safe to log."""
+    codes = {'invalid_tool_arguments', 'invalid_tool_call', 'missing_tool_call_id',
+             'response_incomplete', 'provider_refusal', 'output_truncated', 'content_filtered',
+             'invalid_stream_event', 'provider_error', 'stream_interrupted'}
+    if isinstance(error, ModelResponseError):
+        code = error.code if error.code in codes else 'unexpected'
+        reason = error.finish_reason if error.finish_reason in {'length', 'content_filter'} else 'unknown'
+        return code, reason, '-'
+    if isinstance(error, ApiHttpError):
+        status = error.status_code if type(error.status_code) is int and 100 <= error.status_code <= 599 else '-'
+        return 'http_error', 'unknown', status
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
+        return 'timeout', 'unknown', '-'
+    if isinstance(error, (httpx.NetworkError, httpx.RemoteProtocolError)):
+        return 'network_error', 'unknown', '-'
+    return 'unexpected', 'unknown', '-'
 
 
 def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
@@ -23,7 +47,8 @@ def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
         if on_progress:
             on_progress("request", None)
         request_started = time.monotonic()
-        logger.info('agent_api_start task=%s step=%d', task, step + 1)
+        request_id = uuid4().hex[:12]
+        logger.info('agent_api_start request_id=%s task=%s step=%d', request_id, task, step + 1)
         seen = {'first_delta': None, 'chars': 0}
 
         def mark():
@@ -47,13 +72,23 @@ def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
             response = complete_sync(messages, task=task, tools=tools,
                                      tool_choice="auto" if max_calls is None or len(calls) < max_calls else "none", **streaming)
         except BaseException as error:
-            logger.warning('agent_api_failed task=%s step=%d elapsed=%.2fs kind=%s first_delta=%s chars=%d',
-                           task, step + 1, time.monotonic() - request_started, type(error).__name__,
+            code, reason, http_status = _diagnostic(error)
+            try:
+                from llm.llm_api_config import get_api_config
+                max_output = get_api_config().tasks[task].max_output_tokens
+            except Exception:
+                max_output = '-'
+            logger.warning('agent_api_failed timestamp_utc=%s request_id=%s task=%s step=%d elapsed=%.2fs kind=%s error_code=%s finish_reason=%s http_status=%s max_output_tokens=%s first_delta=%s chars=%d',
+                           datetime.now(timezone.utc).isoformat(timespec='seconds'), request_id, task, step + 1,
+                           time.monotonic() - request_started, type(error).__name__, code, reason, http_status, max_output,
                            'n/a' if seen['first_delta'] is None else '%.2fs' % seen['first_delta'],
                            seen['chars'])
             raise
-        logger.info('agent_api_done task=%s step=%d elapsed=%.2fs calls=%d first_delta=%s chars=%d',
-                    task, step + 1, time.monotonic() - request_started, len(response.get('calls') or []),
+        reason = response.get('finish_reason')
+        if reason not in {'completed', 'stop', 'tool_calls'}:
+            reason = 'unknown'
+        logger.info('agent_api_done request_id=%s task=%s step=%d elapsed=%.2fs calls=%d finish_reason=%s first_delta=%s chars=%d',
+                    request_id, task, step + 1, time.monotonic() - request_started, len(response.get('calls') or []), reason,
                     'n/a' if seen['first_delta'] is None else '%.2fs' % seen['first_delta'],
                     seen['chars'])
         usage.append(response.get("usage"))
@@ -86,7 +121,15 @@ def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
                     result = execute(call["name"], call["arguments"])
                 if not isinstance(result, dict):
                     raise TypeError("工具必须返回结果对象")
+                error = result.get('error') if isinstance(result.get('error'), dict) else {}
+                run_store.record_tool_call(name=call['name'],
+                                           status=result.get('status', 'success'),
+                                           latency_ms=(time.monotonic() - started) * 1000,
+                                           error_code=error.get('code'))
             except BaseException as error:
+                run_store.record_tool_call(name=call['name'], status='error',
+                                           latency_ms=(time.monotonic() - started) * 1000,
+                                           error_code='interrupted')
                 logger.warning('agent_tool_failed task=%s tool=%s elapsed=%.2fs kind=%s',
                                task, call['name'], time.monotonic() - started, type(error).__name__)
                 # Never resume an API history with unmatched calls, and never

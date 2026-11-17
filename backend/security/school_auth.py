@@ -1,8 +1,10 @@
-"""School login challenges and one-time transfer of the verified session."""
+"""School login challenges and server-held school sessions."""
 from __future__ import annotations
 
+import ast
 import base64
 import logging
+import re
 import secrets
 import threading
 import time
@@ -14,7 +16,12 @@ from bs4 import BeautifulSoup
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from security import school_store
+
 CAS = 'https://cas.guet.edu.cn/authserver'
+# 与真实浏览器一致的 UA：裸 "Mozilla/5.0" 会让学校风控把请求判成脚本。
+USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 # 与真实登录成功时 CAS 使用的 service 一致（抓包证实），登录后 CAS 出票会重定向到
 # /student/sso/login?ticket=... 再由教务 302 到 /student/home。
 SERVICE = 'https://bkjwtest.guet.edu.cn/student/sso/login'
@@ -28,7 +35,6 @@ TTL = 300
 STALE_SECONDS = 600
 _lock = threading.Lock()
 _challenges = {}
-_transfers = {}
 logger = logging.getLogger('uvicorn.error')
 
 
@@ -68,9 +74,6 @@ def _purge():
     for key, value in list(_challenges.items()):
         if value['expires'] <= now:
             _challenges.pop(key)['client'].close()
-    for key, value in list(_transfers.items()):
-        if value['expires'] <= now:
-            _transfers.pop(key, None)
 
 
 def _age_seconds(stamp):
@@ -121,11 +124,135 @@ def _encrypt(password, salt):
     return base64.b64encode(encryptor.update(body) + encryptor.finalize()).decode('ascii')
 
 
+def _guet_cookies(client):
+    """收集学校域 cookie（含 CAS 的 CASTGC 与设备信任票据）。"""
+    cookies = []
+    for cookie in client.cookies.jar:
+        domain = cookie.domain.lstrip('.')
+        if domain != 'guet.edu.cn' and not domain.endswith('.guet.edu.cn'):
+            continue
+        cookies.append({'name': cookie.name, 'value': cookie.value, 'domain': cookie.domain,
+                        'path': cookie.path or '/', 'secure': bool(cookie.secure),
+                        'httpOnly': cookie.has_nonstandard_attr('HttpOnly'),
+                        'domainSpecified': cookie.domain_specified, 'expires': cookie.expires})
+    return cookies
+
+
+_DYNAMIC_TYPES = {
+    '3': ('reAuthDynamicCodeType', '短信'),
+    '4': ('reAuthWChatDynamicCodeType', '微信'),
+    '5': ('reAuthCpdailyDynamicCodeType', '今日校园'),
+    '11': ('reAuthEmailDynamicCodeType', '邮箱'),
+    '12': ('reAuthDingTalkDynamicCodeType', '钉钉'),
+    '13': ('reAuthWeLinkDynamicCodeType', 'WeLink'),
+}
+
+
+def _reauth_params(html):
+    """Read only literal parameters; never execute the school's page scripts."""
+    names = ('reAuthType', 'pwdEncryptSalt', 'isMultifactor', 'reAuthUserId', 'isSleepAccount')
+    values = {}
+    for script in html.select('script:not([src])'):
+        source = script.string or script.get_text()
+        if not source or 'reAuthParams' not in source:
+            continue
+        for name in names:
+            pattern = (r'(?<![\w$])(?:[\'"]?' + re.escape(name) +
+                       r'[\'"]?)\s*[:=]\s*("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|true|false)')
+            for match in re.finditer(pattern, source):
+                literal = match.group(1)
+                try:
+                    value = literal if literal in ('true', 'false') else ast.literal_eval(literal)
+                except (SyntaxError, ValueError):
+                    continue
+                if not isinstance(value, str) or len(value) > 256:
+                    continue
+                if name in values and values[name] != value:
+                    raise SchoolAuthError('学校二次验证页面存在冲突，请稍后重试')
+                values[name] = value
+    if 'reAuthType' not in values or 'isMultifactor' not in values:
+        raise SchoolAuthError('无法识别学校二次验证方式，请使用学校官网登录')
+    if values['isMultifactor'].lower() not in ('true', 'false'):
+        raise SchoolAuthError('无法识别学校二次验证方式，请使用学校官网登录')
+    kind = values['reAuthType']
+    if kind in ('', '2', '7'):
+        if len(values.get('pwdEncryptSalt', '').encode('utf-8')) != 16:
+            raise SchoolAuthError('学校二次验证页面结构发生变化')
+        values['reAuthType'] = '2'
+    elif kind in _DYNAMIC_TYPES:
+        if not values.get('reAuthUserId'):
+            raise SchoolAuthError('学校动态码验证页面结构发生变化')
+    elif kind != '10':
+        raise SchoolAuthError('学校要求当前尚不支持的验证方式，请使用学校官网登录')
+    return values
+
+
+def _submit_reauth(client, params, password='', code=''):
+    kind = params['reAuthType']
+    payload = {
+        'service': SERVICE, 'reAuthType': kind, 'isMultifactor': params['isMultifactor'],
+        'password': _encrypt(password.strip(), params['pwdEncryptSalt']) if kind in ('', '2', '7') else '',
+        'dynamicCode': code.strip() if kind in _DYNAMIC_TYPES else '',
+        'uuid': '', 'answer1': '', 'answer2': '', 'otpCode': code.strip() if kind == '10' else '',
+    }
+    if params.get('isSleepAccount') == '0':
+        # The school page permits continuing without marking this device trusted.
+        payload['skipTmpReAuth'] = 'false'
+    response = _request(client, 'POST', CAS + '/reAuthCheck/reAuthSubmit.do', data=payload,
+                        headers={'Referer': CAS + '/reAuthCheck/reAuthLoginView.do',
+                                 'Origin': 'https://cas.guet.edu.cn'})
+    if response.status_code != 200 or not response.headers.get('content-type', '').lower().startswith('application/json'):
+        raise SchoolAuthError('学校二次验证未完成，请稍后重试')
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise SchoolAuthError('学校二次验证返回格式异常') from exc
+    if not isinstance(result, dict) or 'code' not in result:
+        raise SchoolAuthError('学校二次验证返回格式异常')
+    if result['code'] in ('reAuth_failed', 'reAuth_unauthorized'):
+        raise SchoolAuthError('学校二次验证未通过，请检查验证信息并重新登录')
+    # Like the school page, continue to CAS; only the final teaching-system
+    # landing and session check below can establish a successful login.
+    return _request(client, 'GET', CAS + '/login', params={'service': SERVICE})
+
+
+def send_reauth_code(challenge_id, username):
+    with _lock:
+        _purge()
+        item = _challenges.get(challenge_id)
+        if not item or item.get('stage') != 'reauth' or item['username'] != username.strip():
+            raise SchoolAuthError('验证请求已失效，请重新登录')
+        if item.get('busy'):
+            raise SchoolAuthError('验证请求正在处理中，请稍候')
+        params = item['reauth']
+        if params['reAuthType'] not in _DYNAMIC_TYPES:
+            raise SchoolAuthError('此验证方式不支持发送动态码')
+        item['busy'] = True
+    try:
+        response = _request(item['client'], 'POST', CAS + '/dynamicCode/getDynamicCodeByReauth.do',
+                            data={'userName': params['reAuthUserId'],
+                                  'authCodeTypeName': _DYNAMIC_TYPES[params['reAuthType']][0]},
+                            headers={'Referer': CAS + '/reAuthCheck/reAuthLoginView.do',
+                                     'Origin': 'https://cas.guet.edu.cn'})
+        if response.status_code != 200:
+            raise SchoolAuthError('学校动态码发送失败，请稍后重试')
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise SchoolAuthError('学校动态码发送结果无法确认') from exc
+        if not isinstance(data, dict) or data.get('res') not in ('success', 'wechat_success', 'cpdaily_success'):
+            raise SchoolAuthError('学校未确认动态码已发送，请稍后重试')
+    finally:
+        with _lock:
+            if _challenges.get(challenge_id) is item:
+                item['busy'] = False
+
+
 def begin(username):
     username = username.strip()
     if not username or len(username) > 64:
         raise SchoolAuthError('请输入学号或工号')
-    client = httpx.Client(timeout=20.0, headers={'User-Agent': 'Mozilla/5.0'})
+    client = httpx.Client(timeout=20.0, headers={'User-Agent': USER_AGENT})
     try:
         page = _request(client, 'GET', CAS + '/login', params={'service': SERVICE})
         if page.status_code != 200 or urlparse(str(page.url)).hostname != 'cas.guet.edu.cn':
@@ -163,24 +290,54 @@ def begin(username):
         raise
 
 
-def finish(challenge_id, username, password, captcha):
+def finish(challenge_id, username, password, captcha, reauth_code=''):
     with _lock:
         _purge()
+        current = _challenges.get(challenge_id)
+        if current and current.get('busy'):
+            raise SchoolAuthError('验证请求正在处理中，请稍候')
         item = _challenges.pop(challenge_id, None)
     if not item:
         raise SchoolAuthError('登录请求已失效，请重新获取验证码')
     client = item['client']
+    keep_client = False
     try:
         if username.strip() != item['username'] or not password:
             raise SchoolAuthError('登录信息已变更，请重新开始')
-        if item['needed'] and not captcha.strip():
-            raise SchoolAuthError('请输入学校验证码')
-        form = {'username': item['username'], 'password': _encrypt(password, item['salt']),
-                'captcha': captcha.strip(), 'lt': '', 'execution': item['execution'],
-                '_eventId': 'submit', 'cllt': 'userNameLogin', 'dllt': 'generalLogin', 'rememberMe': 'true'}
-        login = _request(client, 'POST', CAS + '/login', params={'service': SERVICE}, data=form,
-                         headers={'Referer': CAS + '/login', 'Origin': 'https://cas.guet.edu.cn'})
+        if item.get('stage') == 'reauth':
+            if not reauth_code.strip():
+                raise SchoolAuthError('请输入学校动态验证码')
+            login = _submit_reauth(client, item['reauth'], code=reauth_code)
+        else:
+            if item['needed'] and not captcha.strip():
+                raise SchoolAuthError('请输入学校验证码')
+            form = {'username': item['username'], 'password': _encrypt(password, item['salt']),
+                    'captcha': captcha.strip(), 'lt': '', 'execution': item['execution'],
+                    '_eventId': 'submit', 'cllt': 'userNameLogin', 'dllt': 'generalLogin', 'rememberMe': 'true'}
+            login = _request(client, 'POST', CAS + '/login', params={'service': SERVICE}, data=form,
+                             headers={'Referer': CAS + '/login', 'Origin': 'https://cas.guet.edu.cn'})
+            landed = urlparse(str(login.url))
+            if (login.status_code == 200 and landed.hostname == 'cas.guet.edu.cn'
+                    and landed.path.rstrip('/') == '/authserver/reAuthCheck/reAuthLoginView.do'):
+                params = _reauth_params(BeautifulSoup(login.text, 'html.parser'))
+                kind = params['reAuthType']
+                if kind in ('', '2', '7'):
+                    login = _submit_reauth(client, params, password=password)
+                else:
+                    next_id = secrets.token_urlsafe(32)
+                    with _lock:
+                        _purge()
+                        _challenges[next_id] = {'client': client, 'username': item['username'],
+                                                'stage': 'reauth', 'reauth': params,
+                                                'expires': time.monotonic() + TTL}
+                    keep_client = True
+                    return {'reauth_required': True, 'challenge_id': next_id,
+                            'channel': _DYNAMIC_TYPES[kind][1] if kind in _DYNAMIC_TYPES else '身份验证器',
+                            'can_send_code': kind in _DYNAMIC_TYPES}
         landed = urlparse(str(login.url))
+        if (landed.hostname == 'cas.guet.edu.cn'
+                and landed.path.rstrip('/') == '/authserver/reAuthCheck/reAuthLoginView.do'):
+            raise SchoolAuthError('学校要求继续完成验证，当前登录尚未完成')
         if login.status_code != 200 or landed.hostname != 'bkjwtest.guet.edu.cn' or landed.path.rstrip('/') != '/student/home':
             html = BeautifulSoup(login.text, 'html.parser')
             error = html.select_one('#showErrorTip')
@@ -194,7 +351,7 @@ def finish(challenge_id, username, password, captcha):
             if category == 'credentials':
                 raise SchoolAuthError('账号或密码不正确，请核对后重试')
             if landed.hostname == 'cas.guet.edu.cn':
-                raise SchoolAuthError('账号或密码不正确，或该账号无权访问教务')
+                raise SchoolAuthError('学校认证未完成，请检查学校登录要求后重试')
             raise SchoolAuthError('学校登录未完成，请稍后重试')
         # 主判据已成立（CAS 为本次输入的账号出票，并落到教务主页）。再用教务自身的
         # 会话接口确认会话真实可用，避免拿到票据但会话未建立。
@@ -208,52 +365,75 @@ def finish(challenge_id, username, password, captcha):
         if age is not None and age > STALE_SECONDS:
             logger.info('school_login_time_not_refreshed loginDateTime=%s age=%ss',
                         info.get('loginDateTime'), int(age))
-        cookies = []
-        for cookie in client.cookies.jar:
-            domain = cookie.domain.lstrip('.')
-            if domain != 'guet.edu.cn' and not domain.endswith('.guet.edu.cn'):
-                continue
-            cookies.append({'name': cookie.name, 'value': cookie.value, 'domain': cookie.domain,
-                            'path': cookie.path or '/', 'secure': bool(cookie.secure),
-                            'httpOnly': cookie.has_nonstandard_attr('HttpOnly'),
-                            'domainSpecified': cookie.domain_specified, 'expires': cookie.expires})
+        cookies = _guet_cookies(client)
         if not cookies:
             raise SchoolAuthError('学校登录会话不可用')
+        # 留一份加密副本供下次免验证登录；写入失败不影响本次登录。
+        try:
+            school_store.save(item['username'], cookies)
+        except OSError:
+            logger.warning('school_session_store_failed user=%s', item['username'])
         return item['username'], cookies
+    finally:
+        if not keep_client:
+            client.close()
+
+
+def resume(username):
+    """用落盘的学校 cookie 直接换票；有效返回 (username, cookies)，否则 None。
+
+    这条路径不接触密码：CAS 认的是 CASTGC 与设备信任票据。票据过期或学校要求
+    重新验证时返回 None，由调用方回退到正常的账号登录流程。
+    """
+    username = (username or '').strip()
+    if not username:
+        return None
+    saved = school_store.load(username)
+    if not saved:
+        return None
+    client = httpx.Client(timeout=20.0, headers={'User-Agent': USER_AGENT})
+    try:
+        for cookie in saved:
+            client.cookies.set(cookie['name'], cookie['value'],
+                               domain=cookie.get('domain') or 'guet.edu.cn',
+                               path=cookie.get('path') or '/')
+        page = _request(client, 'GET', CAS + '/login', params={'service': SERVICE})
+        landed = urlparse(str(page.url))
+        if (page.status_code != 200 or landed.hostname != 'bkjwtest.guet.edu.cn'
+                or landed.path.rstrip('/') != '/student/home'):
+            # 票据确实失效（落回 CAS 登录页）才清；网络抖动保留，避免误删。
+            if landed.hostname == 'cas.guet.edu.cn':
+                school_store.clear(username)
+            return None
+        if not _login_info(client):
+            return None
+        cookies = _guet_cookies(client)
+        if not cookies:
+            return None
+        try:
+            school_store.save(username, cookies)
+        except OSError:
+            logger.warning('school_session_store_failed user=%s', username)
+        logger.info('school_session_resumed user=%s', username)
+        return username, cookies
+    except (SchoolAuthError, httpx.HTTPError):
+        return None
     finally:
         client.close()
 
 
-def offer_transfer(token, user_id, cookies):
-    with _lock:
-        _purge()
-        _transfers[token] = {'user_id': user_id, 'cookies': cookies, 'expires': time.monotonic() + TTL}
-
-
-def take_transfer(token, user_id):
-    with _lock:
-        _purge()
-        value = _transfers.get(token)
-    if not value or value['user_id'] != user_id:
-        raise SchoolAuthError('学校登录会话已失效，请重新登录')
-    # 不立即 pop：桌面端导入 Cookie 可能因窗口未就绪等原因失败，保留到 TTL 到期，
-    # 允许同一登录状态内重试一次，避免「认证已通过却要重新登录」。
-    return value['cookies']
-
 
 # ── 服务端会话：给网页端查询用 ────────────────────────────────────────────────
 #
-# 与上面 offer_transfer 的区别：
-#   offer_transfer 是「一次性移交给桌面端」，桌面端取走后由它自己带着会话发请求；
-#   这里的 _sessions 是「服务端自己留一份」，因为网页端没有 Electron、没有内嵌学校
-#   页面，只能由后端代发 free-list 请求。
+# 学校 Cookie 仅保存在后端，不提供传递给网页端的接口。
 #
-# ★ 只放内存、不落盘：进程重启即失效。会话凭据等价于该学生的教务系统访问权，
-#   不该写进数据库或日志。代价是重启后要重新登录一次，这个代价是值当的。
-# ★ 有效期 2 小时：教务 Cookie 的实际寿命不受我们控制，但服务端代持的窗口越短越好；
+# ★ 内存一份 + 加密落盘一份（school_store）：内存供当前请求快速取用；落盘的
+#   副本只用于“下次免二次验证登录”，Fernet 加密、密钥分离、退出登录即删。
+#   会话凭据等价于该学生的教务系统访问权，因此不进数据库、不进日志、不外传。
+# ★ 最长保存 24 小时：教务 Cookie 的实际寿命由学校控制，可能更早失效；
 #   过期后查询会返回 401 并提示重新认证，前端只需再登录一次学校账号。
 _sessions = {}
-SESSION_TTL = 2 * 3600
+SESSION_TTL = 24 * 3600
 
 
 def _purge_sessions():
@@ -262,27 +442,40 @@ def _purge_sessions():
         _sessions.pop(key, None)
 
 
-def remember_session(user_id, cookies):
-    """登录成功后把教务会话留在服务端（按用户隔离）。"""
+def remember_session(session_token, cookies, username=None):
+    """将学校会话绑定到独立的项目登录会话，仅保留在后台内存。"""
     if not cookies:
         return
     with _lock:
         _purge_sessions()
-        _sessions[int(user_id)] = {'cookies': cookies, 'expires': time.monotonic() + SESSION_TTL}
+        _sessions[session_token] = {'cookies': cookies, 'expires': time.monotonic() + SESSION_TTL,
+                                    'username': (username or '').strip()}
 
 
-def session_cookies(user_id):
+def session_cookies(session_token):
     """取该用户的服务端会话；没有或已过期返回 None。"""
     with _lock:
         _purge_sessions()
-        value = _sessions.get(int(user_id))
+        value = _sessions.get(session_token)
     return list(value['cookies']) if value else None
 
 
-def clear_session(user_id):
+def clear_session(session_token):
+    """清掉内存会话，返回该会话对应的学校账号（供调用方清落盘副本）。"""
     with _lock:
-        _sessions.pop(int(user_id), None)
+        value = _sessions.pop(session_token, None)
+    return (value or {}).get('username') or ''
 
 
-def has_session(user_id):
-    return session_cookies(user_id) is not None
+def has_session(session_token):
+    return session_cookies(session_token) is not None
+
+
+def session_remaining(session_token):
+    """该用户学校会话的剩余秒数；没有会话返回 None。仅供界面倒计时展示。"""
+    with _lock:
+        _purge_sessions()
+        value = _sessions.get(session_token)
+    if not value:
+        return None
+    return max(0, int(value['expires'] - time.monotonic()))

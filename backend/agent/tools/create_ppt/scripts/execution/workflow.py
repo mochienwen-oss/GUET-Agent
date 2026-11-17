@@ -140,6 +140,7 @@ def message(task_id, owner_id, expected_revision, content, selected_slide_id=Non
     if state.get('artifacts') and previous_stage in {'draft', 'ready', 'materials_changed'}:
         state.update(revision_pending=True, return_stage=previous_stage)
     if state.get('master'):
+        state['master'].pop('no_progress_segments', None)
         from agent.tools.create_ppt.scripts.master.master_workspace import MasterWorkspace
         MasterWorkspace(state['master']['project']).import_materials(state)
         if not is_confirmation:
@@ -304,6 +305,8 @@ def continue_master(task_id, owner_id, expected_revision, confirmation=None, *, 
             raise ApiError(409, '策划确认已变化，请刷新当前任务')
         if confirmation is not None:
             validate_confirmation(state, confirmation['confirmation_id'], confirmation['approved'])
+        if manual and state.get('master'):
+            state['master'].pop('no_progress_segments', None)
         state['stage'] = 'generating'
         state['activity'] = '正在核对已保存进度，继续尚未完成的制作'
         _save(state)

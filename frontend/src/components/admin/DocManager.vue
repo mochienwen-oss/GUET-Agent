@@ -7,9 +7,6 @@
     <div class="toolbar">
       <span class="hint">文档在「数据审核」中添加入库；这里维护已入库文档（分类 / 删除 / 重索引）</span>
       <div class="actions">
-        <button class="btn btn-line" :disabled="syncing" @click="onSync">
-          <Icon name="refresh" :size="14" /> {{ syncing ? '对账中…' : '同步文档列表' }}
-        </button>
         <button class="btn btn-line" @click="load"><Icon name="refresh" :size="14" /> 刷新</button>
       </div>
     </div>
@@ -166,7 +163,6 @@ const docs = ref<AssetRow[]>([])
 const metadataEditing = ref<Doc | null>(null)
 async function metadataSaved() { metadataEditing.value = null; await load() }
 const msg = ref('')
-const syncing = ref(false)
 
 const moving = ref<{ doc: AssetRow; category: string } | null>(null)
 const previewing = ref<Record<string, unknown> | null>(null)
@@ -204,27 +200,9 @@ function isCollapsed(name: string) {
   return !!collapsed.value[name]
 }
 
+/** bug③ 的历史入口已随离线灌库链废弃删除；文档列表以审核台入库为准。 */
 async function load() {
   docs.value = (await fetchAssets()).assets
-}
-
-/** bug③ 的入口：把灌库脚本写进 Qdrant、却没进 MySQL 的文档补出来。 */
-async function onSync() {
-  syncing.value = true
-  msg.value = ''
-  try {
-    const res = await api.post('/admin/documents/sync')
-    const d = res.data || {}
-    const parts = [`补录 ${d.created ?? 0} 篇`, `修正块数 ${d.repaired ?? 0} 篇`]
-    if (d.orphans?.length) parts.push(`${d.orphans.length} 篇在向量库已无对应向量（未自动删除）`)
-    msg.value = `对账完成：${parts.join('，')}`
-    await load()
-    emit('changed')
-  } catch (e: any) {
-    msg.value = e.message || '同步失败'
-  } finally {
-    syncing.value = false
-  }
 }
 
 function openMove(d: AssetRow) {

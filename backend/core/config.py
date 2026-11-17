@@ -20,8 +20,17 @@ class Settings(BaseSettings):
         env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
+    # Public deployments must explicitly set the actual frontend origin(s).
+    allowed_origins: list[str] = Field(default_factory=lambda: [
+        'http://127.0.0.1:8080', 'http://localhost:8080',
+        'http://127.0.0.1:5173', 'http://localhost:5173',
+        'http://127.0.0.1:3000', 'http://localhost:3000',
+    ])
+
     # 所有生成任务必须使用统一 API；空配置不再选择本地模型。
     llm_api_config_path: str = os.path.join(os.path.dirname(_HERE), 'deploy', 'llm-api.json')
+    #: 多模态页面解析（替 OCR）：只配模型名与参数；API/URL 复用 llm_api_config 的 profile。
+    multimodal_config_path: str = os.path.join(os.path.dirname(_HERE), 'deploy', 'multimodal.json')
     system_prompt_path: str = os.path.join(_HERE, "prompts", "api-agent.txt")
     inference_threads: int = 4
     agent_request_timeout_seconds: float = 180.0
@@ -31,6 +40,7 @@ class Settings(BaseSettings):
     memory_token_estimate_multiplier: float = 1.25
     memory_recall_token_budget: int = 4096
     memory_recall_limit: int = 24
+    memory_extract_interval: int = 5
     memory_job_lease_seconds: int = 900
     memory_job_max_attempts: int = 4
     index_upsert_batch_size: int = 64
@@ -40,7 +50,7 @@ class Settings(BaseSettings):
 
     # ==== 阶段 2 的四个开关（每个独立、失败开放）====
     # 2a 流程章节完整召回：命中流程/程序章节时按 document_id 补齐同章节相邻块。
-    #    关掉即回到「只给命中块」的旧行为。判据见 backend/flows.py（单一来源）。
+    #    关掉即回到「只给命中块」的旧行为。判据见 search_regulations/scripts/recall/flow_expand.py（单一来源）。
     flow_expand: bool = True
     # 2b 跨文档引用跟随（一跳、≤2 份）。运行时**只读白名单**
     #    `backend/data/ref_allowlist.json`，不跑正则（正则只是生成器）。
@@ -66,26 +76,6 @@ class Settings(BaseSettings):
     # dense 最高分达到这个值才敢独占。实测这几题 dense 0.60~0.72。
     dense_conf: float = 0.60
 
-    # ==== 方案 6：门控窄带软化（默认**关**，失败开放）====
-    # 背景：门控对口语化提问约 20% 误判空，且实测 47 道**可答**题的 best 只差阈值 0.04。
-    # 2026-10-08 实测 5 题：4 道的池内最高分落在 0.502~0.538，紧贴 rerank_low=0.54 之下。
-    # 做法：**只在窄带内、且必须同时命中流程/场景意图**时提为 medium。
-    # ⚠️ **绝不降全局 DEFAULT_RERANK_LOW** —— 那会把越界题一起放进来（带外零影响是它敢用的前提）。
-    # 判据在 `backend/intent.py`（单一来源，与方案 4 共用）。
-    gate_scenario_band: bool = False
-    # 窄带宽度：best ∈ [low − 0.03, low) 才考虑。0.03 取自「47 道只差 0.04」的实测量级。
-    gate_band_width: float = 0.03
-    # 判据口径（**2026-10-08 实测三者的差异，供人核后择一**）：
-    #   "flow_and_scenario"（默认，用户收紧要求）：流程词 ∧ 第一人称 ∧ 业务实体
-    #        → 318 提级 **0 题**、越界误提级 0 → **完全 no-op**：
-    #          用户在「自述情况」时通常不问「怎么办」，两项很少同现；
-    #          8 题探针里那 2 道干净救回的（六级 480、挂了好几门）正是 flow=False。
-    #   "scenario"：只要求 第一人称 ∧ 业务实体
-    #        → 越界题绝大多数**没有第一人称**（清华/北大/文号类），天然被排除；
-    #          是「既救得回、又不易误伤」的候选，**待 A/B 实测**。
-    #   "flow_or_scenario"：任一命中（最松）
-    gate_band_mode: str = "flow_and_scenario"
-
     # ==== 方案 4：意图识别 + 辅助查询多路召回（默认**关**，失败开放）====
     # 背景：口语化的对照型问题，dense 与 sparse **两路都召不到**正确校规
     #   （实测「两把尺子」两路皆✗；「拟接收名单」dense 46 / sparse ✗）。
@@ -97,8 +87,6 @@ class Settings(BaseSettings):
     # aux 路召回条数上限。**刻意远小于主路 120**：辅助路若也泛滥，
     #   会变成第三个培养方案票仓，反而把正解挤掉。30 是安全边际，A/B 要验名次分布。
     aux_recall_n: int = 30
-    # 一次最多路由几个族（多族同现时**全捞**但上限 2，不做唯一猜测；超出的记日志留痕）。
-    aux_max_topics: int = 2
     # 按主题覆盖 aux_recall_n，如 {"转专业": 50}。读不到用上面的全局值。
     aux_recall_n_by_topic: dict = {}
 
@@ -132,13 +120,21 @@ class Settings(BaseSettings):
     # Agent 总预算：限制执行成本，不因旧训练的单轮形态截断调用。
     agent_max_steps: int = 4                   # 进 `agent_decide` 的次数上限
     agent_max_tool_calls: int = 6              # 整轮问答执行工具调用的**总量**上限
+    # 产品软预算（与模型硬上限分开）。0 表示未校准、只受硬上限约束；
+    # 校准样本后再开启，避免把长会话直接判死。
+    agent_context_soft_budget_tokens: int = 0
+    agent_ppt_context_soft_budget_tokens: int = 0
+    # 每用户每日 token 预算（输入+输出）。0 表示关闭；开启后请求前预留、返回后结算。
+    agent_daily_token_budget: int = 0
+    # 预留租约：超过这个时间仍未结算，视为进程崩溃，按"可能已计费"回收为已用。
+    agent_budget_reservation_seconds: int = 900
 
     # ==== 阶段3：Agent 图（主图 + PPT 子图）====
     # ★ 下列预算**全是估计值**（阶段0.5 §5.3），首版按它跑，**真机实测后再定** ——
     #   不要把它们当成调优过的数。
     # ★ 循环只允许两处：`research ⇄ evidence_check` 与 `qa → author` 的限次修复。
     agent_ppt_max_tool_calls: int = 20         # 整个 PPT 任务最多几次工具调用
-    agent_ppt_timeout_sec: int = 1800         # 单段墙钟预算；超时**只存进度，不自动交付**
+    agent_ppt_timeout_sec: int = 1800         # 每次后台运行的总墙钟预算；超时只保存进度，不自动交付
     # PPT 进度落盘目录（相对 backend/）。**用文件** —— 不引入新服务、不动 MySQL。
     agent_ppt_workdir: str = "data/ppt_tasks"
     agent_ppt_token_ttl_sec: int = 600
@@ -154,15 +150,21 @@ class Settings(BaseSettings):
     volc_search_free_budget: int = Field(default=0, ge=0)
     volc_search_usage_path: str = os.path.join(os.path.dirname(_HERE), 'run', 'volc_search_usage.json')
 
-    # Qdrant 向量库
-    vector_backend: str = "qdrant"  # 迁移并验证后可设置为 pgvector
+    # ==== RAG 向量存储 ====
+    # 语料入库以审核台实时链为准（上传→解析→块级审核→入库）；
+    # 离线语料根（final-md/）及其脚本已废弃删除。
+    # 向量存储后端。2026-10 起生产为 pgvector（业务 PostgreSQL + pgvector 扩展，
+    # 见 index_ops/postgres_index.py）；qdrant 仅在显式设置 VECTOR_BACKEND=qdrant 时启用
+    # （代码保留给测试替身与旧库排查）。设成 pgvector 但 DATABASE_URL 不是 PostgreSQL 时
+    # 会在 PostgresIndex 构造处 fail-fast——这是故意的，比静默连旧库好。
+    vector_backend: str = "pgvector"
     qdrant_url: str = "http://localhost:6333"
-    # 本地验证可直接打开向量存储；留空时继续连接 HTTP 服务。
+    # 本地验证可直接打开向量存储；留空时继续连接 HTTP 服务（仅 qdrant 后端使用）。
     qdrant_path: str = ""
     qdrant_collection: str = "school_docs"
     # ★ BM25 词表路径（阶段5A 裁决 三.5）。词表是全语料统计量（idf/avgdl），
     #   与语料一一对应 —— 所以**集合名和词表必须成对切换**：
-    #     QDRANT_COLLECTION=school_docs_phase5 BM25_VOCAB_PATH=model/bm25_vocab_phase5.json
+    #     QDRANT_COLLECTION=school_docs_alt BM25_VOCAB_PATH=model/bm25_vocab_alt.json
     #   留空 = 沿用项目级默认 `model/bm25_vocab.json`（即引入本配置前的行为，逐字不变）。
     #   生产默认仍是空 —— 不设就不会动到旧集合在用的那份词表。
     bm25_vocab_path: str = ""
@@ -173,7 +175,8 @@ class Settings(BaseSettings):
     #   bge-m3 是 8192 token，装得下 chunk_max_len；且自带稀疏（词权重）输出，
     #   多路召回那条路零额外模型。
     #   ⚠️ 换模型后必须**重建 collection**（旧向量与新向量不同源，混在一起检索全废）：
-    #      rm -rf qdrant_local  然后重跑 scripts/knowledge/ingest_local.py
+    #      pgvector 下删除并重建 knowledge_chunks 中该 collection 的行再全量重灌；
+    #      qdrant 后端则删除 collection（本地内嵌模式为删除 qdrant_local 数据目录）。
     embed_model: str = _LOCAL_EMBED if os.path.isdir(_LOCAL_EMBED) else "BAAI/bge-m3"
     # query 侧指令前缀。**bge-m3 不需要**（官方用法是无指令检索），留空即可。
     # ⚠️ 若换回 bge-large-zh-v1.5 之类的模型，必须改回
@@ -221,19 +224,23 @@ class Settings(BaseSettings):
     #   不用重标。换模型/换 dtype 后仍应重跑这个对照（`_work/v4/parity` 那类脚本）。
     rerank_fp16: bool = False
 
-    # 可选 PostgreSQL 业务库；未配置时保留当前 MySQL 服务。
+    # PostgreSQL 业务库（pgvector 向量同库）：必填，缺失时启动即报错，
+    # 不再静默回退旧 MySQL（迁移已完成，回退只会连错库）。
     database_url: str = ""
     redis_url: str = ""
-    # MySQL
-    mysql_url: str = "mysql+pymysql://root:password@localhost:3306/guet_chat?charset=utf8mb4"
 
-    # 管理员种子账号
+    # 管理员种子账号：口令必须由环境提供，不设默认值——公开仓库里的默认口令
+    # 等于给所有未配置部署留一个已知入口。
     admin_username: str = "admin"
-    admin_password: str = "admin123"
+    admin_password: str = ""
+
+    # 学校登录票据的“免二次验证恢复”只允许本机调用。落盘票据等价于教务访问权，
+    # 部署在反代后面时应保持 true（反代会破坏回环判定，等于对外暴露恢复入口）。
+    school_resume_local_only: bool = True
 
     # RAG 检索条数
     top_k: int = 5
-    # 精排/评估前召回的小块候选数（只影响 rag.py 的 expand_limit，扩大召回池避免漏召回）
+    # 精排/评估前召回的小块候选数（只影响 retrieval.py 的 expand_limit，扩大召回池避免漏召回）
     # ★ 这是**每路**（dense / sparse）的原始条数，不是最终池子大小。
     #   2026-10-03 实测：65 份同模板培养方案占了全库 3393 个向量里的 **3116（92%）**，
     #   20 条一路根本召不到被它们挡住的规章制度文档（实测名次 93/73/33/15）。
@@ -245,7 +252,7 @@ class Settings(BaseSettings):
     #   40 与今天的池子同规模（dense 20 + sparse 20 的并集上限），成本不变。
     rerank_pool: int = 40
     # ★ 跨文档**近似**块折叠阈值（字符 5-gram Jaccard）。0 = 关闭。
-    #   见 rag._dedupe_near 的实测：65 份培养方案的同一段模板文字逐字不相等、
+    #   见 retrieval._dedupe_near 的实测：65 份培养方案的同一段模板文字逐字不相等、
     #   所以 _dedupe_by_text（逐字去重）抓不到，只能靠近似判据折叠。
     #   同语料 318 题 A/B：0.6 让 R@1 97.5% → 98.4%（3 题由未命中升到第 1，0 回退）；
     #   0.3 的结果与 0.6 **逐项相同**（R@1/未命中都一样），既然更强折叠换不来收益，
@@ -266,16 +273,11 @@ class Settings(BaseSettings):
     # 用 eval_retrieval.py 的「重复占用槽位」「整窗只有 1 份文档的题」两个指标判断效果。
     max_chunks_per_doc: int = 2
 
-    # ★ 递归切片参数（改动**必须重建索引**才生效）
-    # 取代原 small-to-big 的 chunk_small_* / chunk_parent_*：
-    # 400~800 的块本身就是合格的生成单元，不再需要「小块检索 + 父块生成」两层。
-    chunk_min_len: int = 400         # 非条款块下限：短于此的并入相邻块
-    chunk_target: int = 600          # 累积目标：到了就开始找切点
-    chunk_max_len: int = 800         # 硬上限
-    # ★ 只在**字符硬切**时生效；自然断点处 0% 重叠。
-    #   原实现（chunk_small_overlap=50 无条件叠加）会造出一批近重复块互相抢分——
-    #   断点本身就是完整边界，再叠重叠纯属自伤（见 vector._cut_long_paragraph 的注释）。
-    chunk_overlap_ratio: float = 0.2
+    # ★ 结构切块（documents/catalog/document_chunks.build_chunks）不读字符窗口：
+    # 按标题/表格行/段落等自然边界切，块本身就是合格生成单元（取代旧 small-to-big 两层）。
+    # 下面两个长度参数仅供 scripts/diagnostics/preview_chunks.py 做展示阈值。
+    chunk_min_len: int = 400         # 诊断展示：短块下限
+    chunk_max_len: int = 800         # 诊断展示：长块上限
 
 
 settings = Settings()

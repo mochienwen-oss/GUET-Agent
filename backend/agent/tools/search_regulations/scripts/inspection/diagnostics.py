@@ -198,6 +198,7 @@ def _corpus_snapshot() -> tuple[set[str], dict[str, list[str]], dict[str, str], 
 
 
 def _config_fingerprint() -> dict:
+    from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import POLICY_V1
     values = {
         "collection": settings.qdrant_collection,
         "embed_model": settings.embed_model,
@@ -216,40 +217,14 @@ def _config_fingerprint() -> dict:
         "aux_focus_topn": settings.aux_focus_topn,
         "aux_focus_need": settings.aux_focus_need,
         "multi_signal_focus_cap": settings.multi_signal_focus_cap,
-        "gate_scenario_band": settings.gate_scenario_band,
         "rerank_strict": settings.rerank_strict,
-        "rerank_low": retrieval.DEFAULT_RERANK_LOW,
-        "rerank_high": retrieval.DEFAULT_RERANK_HIGH,
+        "gate_low": POLICY_V1.low_maybe,
+        "gate_high": POLICY_V1.high_support,
     }
     encoded = json.dumps(values, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"))
     return {"sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
             "values": values}
-
-
-def signals_from_trace(query: str, trace_data: dict,
-                       anchors: gate_signals.AnchorIndex | None = None,
-                       absent_reference: str = "") -> dict:
-    """Diagnostics-only projection of a real trace into gate signals.
-
-    Additive telemetry: it does not filter candidates, change the gate, or
-    mutate the retrieval result.
-    """
-    stages = trace_data.get("stages") or {}
-    degradations = trace_data.get("degradations") or []
-    bm25_unavailable = any(item.get("stage") == "bm25"
-                           and item.get("code") in ("vocab_missing", "fallback")
-                           for item in degradations)
-    ranked = stages.get("reranked") or []
-    selected = stages.get("final") or ranked[:5]
-    return gate_signals.collect(
-        query=query, ranked=ranked, selected=selected,
-        dense_rows=stages.get("dense") or [],
-        bm25_rows=stages.get("bm25") or [],
-        bm25_available=not bm25_unavailable,
-        focus_document_id=trace_data.get("focus_document_id"),
-        degradations=degradations, anchors=anchors,
-        absent_reference=absent_reference).to_dict()
 
 
 def load_keyword_map(path: str | Path | None) -> dict[str, list[str]]:

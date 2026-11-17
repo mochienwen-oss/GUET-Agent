@@ -66,6 +66,9 @@
             </div>
             <p v-if="capHint" class="cap-hint">{{ capHint }}</p>
 
+            <!-- 我的课表：搜索框下方，登录学校账号后自动同步（可手动刷新） -->
+            <CourseTableCard v-if="campus.courseTable" />
+
           </div>
         </div>
 
@@ -94,8 +97,6 @@
                   <span>{{ campus.statusText }}</span>
                   <span v-if="campus.detail" class="step-detail">· {{ campus.detail }}</span>
                   <span v-if="campus.service" class="step-service">{{ campus.serviceName }}</span>
-                  <button v-if="campus.available && !campus.visible && campus.taskId" type="button"
-                    class="step-link" @click="campus.open(campus.taskId, campus.service)">重新打开学校页面</button>
                 </p>
               </div>
             </div>
@@ -179,6 +180,7 @@ import MessageBubble from '../components/chat/MessageBubble.vue'
 import BrandLogo from '../components/common/BrandLogo.vue'
 import Icon from '../components/common/Icon.vue'
 import ChatSourceReader from '../components/chat/ChatSourceReader.vue'
+import CourseTableCard from '../components/chat/CourseTableCard.vue'
 import { createConversation } from '../api/chat'
 import { uploadChatFile } from '../api/files'
 import type { ChatFileRef, Message, RetrievedDoc } from '../types/chat'
@@ -254,7 +256,7 @@ async function sendWithFiles() {
       refs.push(await uploadChatFile(conversationId, file))
     }
     pendingFiles.value = []
-    await send(question, undefined, refs)
+    await send(question, refs)
   } catch (error: any) {
     uploadError.value = error?.message || '上传失败'
   } finally {
@@ -287,7 +289,7 @@ watch(() => chat.currentId, () => { void scrollToBottom(true) })
 
 function continuePpt() {
   const task = chat.pptTask
-  if (task?.stage === 'clarify') void send(input.value, task.taskId)
+  if (task?.stage === 'clarify') void send(input.value)
 }
 
 </script>
@@ -306,6 +308,9 @@ function continuePpt() {
   flex: 1;
   overflow-y: auto;
   padding: 32px 24px 8px;
+  /* 白纸式回答列：助手回答直接落在纸面（MessageBubble 不再套卡片），
+     输入区同底色，上下连成一张纸。 */
+  background: var(--surface);
 }
 /* 消息列固定 760 居中，**不随窗口拉伸** —— 4K 屏上一行 40 个字是读不下去的 */
 .thread {
@@ -478,20 +483,6 @@ function continuePpt() {
   padding: 1px 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
-}
-.step-link {
-  margin-left: 4px;
-  padding: 1px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--accent-ink);
-  font-size: 12px;
-  cursor: pointer;
-}
-.step-link:hover {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
 }
 .step-detail {
   overflow: hidden;
@@ -723,12 +714,13 @@ function continuePpt() {
 .dock {
   flex-shrink: 0;
   padding: 12px 24px 24px;
+  background: var(--surface);
 }
 .dock-in {
   max-width: 760px;
   margin: 0 auto;
 }
-/* 演示文稿的状态与审阅面板整体移入 PptReview.vue —— 那里是它唯一的使用处。
+/* 演示文稿的状态与审阅面板在 PptChatWorkspace.vue（Presentations.vue 入口）。
    这里只剩输入岛里的「继续制作」一行与共用的 .ppt-action（定义在 style.css）。 */
 .ppt-clarify {
   display: flex;

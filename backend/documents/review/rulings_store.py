@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """人核裁决 JSON 的读写层。
 
-三个既有事实源（document_rulings / plan_field_rulings）与本次新增的
-document_chunk_rulings 都走同一套读-改-写：**先落 JSON 后落 DB** 是
+plan_field_rulings 与 document_chunk_rulings 都走同一套读-改-写：**先落 JSON 后落 DB** 是
 decide 的硬顺序，所以这里的写必须原子——写同目录临时文件再
 `os.replace`（Windows 上也是原子的），任何一步失败都不碰原文件。
 
@@ -16,7 +15,6 @@ from pathlib import Path
 
 BACKEND_DATA = Path(__file__).resolve().parents[2] / "data"
 
-RULINGS_PATH = BACKEND_DATA / "document_rulings.json"
 FIELD_RULINGS_PATH = BACKEND_DATA / "plan_field_rulings.json"
 CHUNK_RULINGS_PATH = BACKEND_DATA / "document_chunk_rulings.json"
 
@@ -55,15 +53,46 @@ def append_decision(path: Path, decision: dict, *, list_key: str, version: str,
     return data
 
 
-def chunk_rejects() -> dict[str, dict]:
-    """chunk_sha256 → 已剔除裁决行。供建库侧过滤与索引清理消费。"""
-    if not CHUNK_RULINGS_PATH.exists():
-        return {}
-    data = json.loads(CHUNK_RULINGS_PATH.read_text(encoding="utf-8"))
+def purge_chunk_decisions(*, title: str = "", asset_id: str | None = None) -> int:
+    """同一文件重新导入：清除它的历史块裁决，块状态从零开始。
+
+    按标题或 asset_id 匹配（两者皆空则不动）。裁决是「某次导入的某块」
+    的人工结论——源文件删了重导，旧结论不该继续生效。
+    """
+    if not title and not asset_id:
+        return 0
+    path = CHUNK_RULINGS_PATH
+    if not path.exists():
+        return 0
+    data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("version") != CHUNK_VERSION:
         raise ValueError(f"chunk-rulings version 不符：{data.get('version')!r}")
-    return {row["chunk_sha256"]: row
-            for row in data.get("decisions", []) if row.get("action") == "reject"}
+    rows = data.get("decisions", [])
+    kept = [r for r in rows
+            if not ((title and r.get("title") == title)
+                    or (asset_id and r.get("asset_id") == asset_id))]
+    removed = len(rows) - len(kept)
+    if removed:
+        data["decisions"] = kept
+        tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+        try:
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    return removed
+
+
+def chunk_rejects() -> dict[str, dict]:
+    """chunk_sha256 → 已剔除裁决行。供建库侧过滤与索引清理消费。
+
+    与 chunk_decisions 同源取**最后一次**结论：块 sha 是全局内容身份，同一块
+    文本可能出现在多份文件里，一处剔除、另一处确认时两个视图必须一致，
+    否则队列显示已核、建库却仍按旧剔除行过滤掉它。
+    """
+    return {sha: row for sha, row in chunk_decisions().items()
+            if row.get("action") == "reject"}
 
 
 def chunk_decisions() -> dict[str, dict]:

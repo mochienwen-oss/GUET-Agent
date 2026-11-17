@@ -45,9 +45,6 @@ export const useThemeStore = defineStore('theme', {
         apply(this.theme)
       })
     },
-    toggle() {
-      this.set(this.theme === 'light' ? 'dark' : 'light')
-    },
     set(pref: ThemePref) {
       this.pref = pref
       this.theme = resolve(pref)

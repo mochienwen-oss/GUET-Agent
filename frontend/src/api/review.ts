@@ -6,6 +6,12 @@ import api from '.'
 
 export type ReviewScope = 'plan' | 'corpus'
 export type ReviewAction = 'verify' | 'correct' | 'reject'
+/** 审核台内容分类（按块内容，而非文件来源） */
+export type ContentType = 'table' | 'text' | 'image'
+
+export const CONTENT_TYPE_LABELS: Record<ContentType, string> = {
+  table: '表格', text: '文本', image: '图片',
+}
 
 export interface QueueItem {
   scope: ReviewScope
@@ -26,27 +32,10 @@ export interface QueueItem {
   /** corpus 队列项：块全文（铁律 §0.3 审核卡必须显示原文） */
   chunk_text?: string
   char_count?: number
+  /** 内容分类：表格/文本/图片（plan 行恒为 table） */
+  content_type?: ContentType
   human_reason: string
   title?: string
-}
-
-export interface PlanOverviewRow {
-  plan_id: number
-  document_id: number
-  major_name: string
-  admission_year: number
-  pending: number
-}
-
-export interface CorpusOverviewRow {
-  document_id: number
-  title: string
-  pending: number
-}
-
-export interface ReviewOverview {
-  plans: PlanOverviewRow[]
-  corpus: CorpusOverviewRow[]
 }
 
 export interface CorpusReport {
@@ -108,10 +97,6 @@ export const CORRECTABLE_FIELDS: Record<string, Array<{ key: string; label: stri
   ],
 }
 
-export function fetchOverview(): Promise<ReviewOverview> {
-  return api.get('/admin/review/overview').then((r) => r.data)
-}
-
 /** 统一资产行（方案 B）：培养方案与规章文档共用一份身份 */
 export interface AssetRow {
   kind: 'plan' | 'corpus'
@@ -146,6 +131,72 @@ export function fetchCorpusReport(documentId: number): Promise<CorpusReport> {
   return api.get(`/admin/review/corpus/${documentId}/report`).then((r) => r.data)
 }
 
+// —— 预备区文件清单（服务端持久化：切页/刷新不丢） ——
+
+export interface ParseIssues {
+  failed_pages: number[]
+  empty_pages: number[]
+  layout_degraded: boolean
+}
+
+export interface StagingDocMeta {
+  key: string
+  title: string
+  markdown: string
+  category: string
+  source_type: string
+  source_filename: string
+  asset_id: string | null
+  parse_issues: ParseIssues | null
+  created_at: string
+  ingested: boolean
+  failed?: boolean
+  pending: number
+  verified: number
+  rejected: number
+  /** 待裁块按内容类型的构成 */
+  by_type: Record<ContentType, number>
+}
+
+export interface StagingRegisterBody {
+  title: string
+  markdown: string
+  category?: string
+  source_type?: string
+  source_filename?: string
+  asset_id?: string | null
+  parse_issues?: ParseIssues | null
+}
+
+export function fetchStagingDocs(): Promise<{ docs: StagingDocMeta[] }> {
+  return api.get('/admin/review/staging/docs').then((r) => r.data)
+}
+
+export function registerStagingDoc(body: StagingRegisterBody): Promise<StagingDocMeta> {
+  return api.post('/admin/review/staging/docs', body).then((r) => r.data)
+}
+
+export function removeStagingDoc(key: string): Promise<{ ok: boolean }> {
+  return api.delete(`/admin/review/staging/docs/${key}`).then((r) => r.data)
+}
+
+/** 人工编辑块文本（以原块 sha 为身份；入库时替代原文） */
+export function editStagingBlock(key: string, chunkSha256: string, text: string): Promise<{ ok: boolean }> {
+  return api.post(`/admin/review/staging/docs/${key}/block`, { chunk_sha256: chunkSha256, text }).then((r) => r.data)
+}
+
+export function revertStagingBlock(key: string, chunkSha256: string): Promise<{ ok: boolean }> {
+  return api.delete(`/admin/review/staging/docs/${key}/block/${chunkSha256}`).then((r) => r.data)
+}
+
+/** 预备区文件 PDF 原页（blob URL，调用方负责 revoke） */
+export async function fetchStagingPageImage(key: string, page: number): Promise<{ url: string }> {
+  const resp = await api.get(`/admin/review/staging/docs/${key}/page-image`, {
+    params: { page }, responseType: 'blob',
+  })
+  return { url: URL.createObjectURL(resp.data as Blob) }
+}
+
 export function fetchPlanSource(planId: number, anchor = ''): Promise<{
   content: string
   offset: number
@@ -177,4 +228,36 @@ export function fetchPageBbox(
   return api
     .get(`/admin/review/plan/${planId}/page-image`, { params: { page, code } })
     .then((r) => r.data)
+}
+
+// —— 对齐 RAG 新功能：fact_cells 人核 + 父集预览（索引/答案分离） ——
+
+export interface FactCellRow {
+  id: number
+  fact_type: string
+  subject: string
+  value: number | null
+  unit: string | null
+  conditions: Record<string, unknown>
+  table_id: string | null
+  row_id: string | null
+  verification_status: string
+}
+
+export function fetchPlanFacts(planId: number): Promise<{ facts: FactCellRow[] }> {
+  return api.get(`/admin/review/plan/${planId}/facts`).then((r) => r.data)
+}
+
+export function decideFacts(ids: number[], action: 'verify' | 'reject'): Promise<{ ok: boolean; updated: number }> {
+  return api.post('/admin/review/facts/decide', { ids, action }).then((r) => r.data)
+}
+
+/** 父集预览：模型实际回读的整节/整表（SQL 来源），供人工核对 */
+export function fetchParent(params: {
+  document_id: number
+  block_type: string
+  parent_id?: string
+  section_span?: string
+}): Promise<{ text: string; completeness: string }> {
+  return api.get('/admin/review/parent', { params }).then((r) => r.data)
 }

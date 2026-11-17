@@ -30,8 +30,6 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import entities.entity_aliases as EA
-
 RESOLVER_VERSION = "entity_resolver/1.0.0"
 
 ENTITY_TYPES = ("major", "course", "regulation", "institutional_term")
@@ -317,8 +315,8 @@ class Resolver:
         """解析整句，返回 `QueryResolutionEnvelope`。**纯函数、确定性、与提及顺序无关。**
 
         ★ 本函数**只解析一趟**：上下文由调用方通过 `ResolutionContext` 传入。
-          「问句本身明确指出了一个专业」这种来源叫 **query_explicit**，由**运行图**用
-          `query_explicit_context()` 推出来后再调本函数第二趟 —— 见 `graph.resolve_entities`。
+          「问句本身明确指出了一个专业」这种来源叫 **query_explicit**，由调用方
+          推出上下文后再调本函数第二趟。
         """
         if not isinstance(query, str):
             raise ResolverError("query 必须是字符串")
@@ -834,59 +832,6 @@ def _checked_reviewed(rows, label: str) -> tuple:
         checked.append(row)
     return tuple(sorted(checked, key=lambda row: row["alias_id" if label == "aliases"
                                                      else "family_id"]))
-
-
-# ------------------------------------------------------------------ 对外接口
-
-def narrow_candidates(mention, expected_entity_type):
-    """按工具参数**期望的 entity_type** 收窄提及候选。
-
-    **纯过滤函数**：不接运行图、不改提及、不做选择（选择仍是 Task 4 的事）。
-    返回 `(kept, dropped)`，都是候选元组。
-    """
-    if expected_entity_type not in ENTITY_TYPES:
-        raise ResolverError("未知的 entity_type：%r" % (expected_entity_type,))
-    kept = tuple(c for c in mention.candidates if c.entity_type == expected_entity_type)
-    dropped = tuple(c for c in mention.candidates if c.entity_type != expected_entity_type)
-    return kept, dropped
-
-
-def resolve_question(resolver, question, context=None):
-    """**运行图口径的整句解析**：最多两趟；`query_explicit` 是唯一自走的上下文来源。
-
-    · 调用方给了 `context` → 只解析一趟（调用方负责来源）；
-    · 没给 → 先解析一趟；若问句**明确**指到**恰好一个**已确认专业，就用它的
-      `major_code` 作为结构化上下文**再解析一趟**（`context.source == "query_explicit"`）；
-      0 个 / ≥2 个专业一律只有一趟。
-
-    ★ 这条规则放在这里而不是图里：资格考试重放器（`compiler.replay`）必须用**同一份**
-      规则，而它不得为了这几行去 import `agent.runtime.graph` —— 那会把整套运行时
-      （langgraph / llm_client / 工具）拖进离线编译器。
-      **这是唯一一份实现**，`graph.resolve_entities` 也调它。
-    """
-    envelope = resolver.resolve(question, context=context)
-    if context is not None:
-        return envelope
-    derive = getattr(resolver, "query_explicit_context", None)
-    if not callable(derive):
-        return envelope
-    explicit = derive(envelope)
-    if explicit is None:
-        return envelope
-    return resolver.resolve(question, context=explicit)
-
-
-def build_production_resolver(bundle_dir=None) -> Resolver:
-    """**唯一生产工厂**：严格加载 → 只取 reviewed → 构造解析器（设计 §17.7）。"""
-    try:
-        bundle = EA.load_alias_bundle(bundle_dir)
-    except EA.AliasCatalogError as error:
-        raise ResolverError("别名包加载失败：%s" % error) from error
-    return Resolver(bundle.catalog,
-                    EA.reviewed_aliases(bundle),
-                    EA.reviewed_families(bundle),
-                    catalog_sha256=bundle.catalog_sha256,
-                    aliases_sha256=bundle.aliases_sha256)
 
 
 def to_dict(envelope) -> dict:

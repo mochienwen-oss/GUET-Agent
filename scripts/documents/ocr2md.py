@@ -44,7 +44,7 @@ from documents.ingest import tablebuild  # noqa: E402
 
 _EXTS = (".pdf",)
 
-ZOOM = 8.0   # 空单元格二次 OCR 的放大倍率（与 repair_flat_table 同值，实测能救回低置信度格）
+ZOOM = 8.0   # 空单元格二次 OCR 的放大倍率（实测能救回低置信度格）
 
 # 人工补值表（`table_manual.json`，项目根）—— 检测器漏检的格只能人读图补，
 # 而本脚本重跑会**重新生成**整份 md，没有它人工补的值会被覆盖掉。
@@ -80,116 +80,12 @@ def _load_engine():
         sys.exit(1)
 
 
-def page_to_lines(engine, img, to_bgr: bool, page, scale: float, tables: bool,
-                  zoom: float = ZOOM, log=print, patches=None) -> tuple[list[str], dict]:
-    """一页扫描图 → 逐行文本（**表格区域换成 markdown 管道表**）。返回 (行列表, 统计)。
-
-    ★ 这是 ⑧ 的落点：原先 `ocr_page` 只回文本、把 RapidOCR 的坐标框丢掉了，
-      于是扫描页上的表格被拍平成一段连排文字（单元格之间没有分隔，行/列关系全丢）。
-      坐标一直在手上，`backend/tablebuild.py` 就是为它写的纯函数库。
-
-    ★ **保序 + 正文零改动**：`tablebuild.split_regions` 按「列带 + 行数 + 填充率」
-      切出表格区域，**其余部分按 RapidOCR 的原始顺序逐行输出**（不按坐标重排）——
-      没识别出表格的页，输出与改造前**逐字节相同**。这样 A/B 里只有一个变量。
-
-    ⚠️ **空格只报不补**：`build_table` 刻意不做「合并单元格向下补齐」——空有两种来源
-      （真合并 / 检测器漏检），坐标上分不开，补了就会静默填错值。这里做的是
-      **按格子矩形放大重 OCR**（`zoom` 倍），只认「重新识别出来的字」，识别不出就留空并计数。
-    """
-    raw = ocr_engine.ocr_image_with_boxes(img, to_bgr, engine=engine)
-    if not tables:
-        return [b[4] for b in raw], {"tables": 0, "empty": 0, "zoom_fixed": 0}
-
-    # 坐标统一到 **PDF 点**（÷scale）：表格聚类与后面的裁剪都按点算，两套单位混用
-    # 会一个 box 都框不住（repair_flat_table 实测踩过）。
-    boxes = [(b[0] / scale, b[1] / scale, b[2] / scale, b[3] / scale, b[4]) for b in raw]
-    lines: list[str] = []
-    n_tab = n_empty = n_fixed = 0
-    for blk in tablebuild.split_regions(boxes):
-        if blk["kind"] == "text":
-            lines.extend(b[4] for b in blk["boxes"])
-            continue
-        tb = blk["tb"]
-        n_tab += 1
-        if tb["empty"] and zoom > 1:
-            for ri, ci in list(tb["empty"]):
-                if ri >= len(tb["row_ranges"]):
-                    continue
-                ry0, ry1 = tb["row_ranges"][ri]
-                bx0, bx1 = tb["band_ranges"][ci]
-                pad = 3
-                got = ocr_engine.ocr_image_with_boxes(
-                    render_clip(page, (bx0 - pad, ry0 - pad, bx1 + pad, ry1 + pad), zoom),
-                    to_bgr, engine=engine)
-                text = " ".join(t for *_, t in sorted(got, key=lambda b: b[0])).strip()
-                if text and "|" not in text:
-                    tb["rows"][ri][ci] = text
-                    n_fixed += 1
-            tb["empty"] = [(r, c) for r, c in tb["empty"] if not tb["rows"][r][c].strip()]
-        # ★ 顺序不能反：铺开合并单元格会**删除锚点行、行号全变**，之后 row_ranges 就失效了 —
-        #   而空格的放大重 OCR 恰恰要用 row_ranges。所以「先救空格、后铺合并」。
-        sp = tablebuild.spread_merged(tb)
-        if sp["fills"]:
-            log(f"     表{n_tab} 合并单元格铺开 {len(sp['fills'])} 格"
-                f"（删孤儿行 {sp['dropped']}）→ 例 {sp['fills'][:3]}")
-        # ★ 人工补值（声明式）：只填空格、绝不覆盖；**没找到要报出来** ——
-        #   静默跳过就等于「人工补的值又悄悄丢了」，那正是这张表存在的理由。
-        use, miss = tablebuild.apply_manual(tb, patches)
-        for r, c, v, why in use:
-            log(f"     表{n_tab} 人工补值 → 行{r} 列{c} = {v!r}（{why[:40]}）")
-        for p, why in miss:
-            log(f"     ⚠️ 表{n_tab} 人工补值**没套上**：{p.get('row_key')} / {p.get('col')} —— {why}")
-        # ★ 空格数在**铺开 + 补值之后**数 —— 这两个步骤都会填掉一批格子，
-        #   在它们之前数出来的数是虚高的（实测：16 → 实际 0）。这个数要给人核验，
-        #   虚高就等于让人去查一批根本不存在的空格。
-        left = sum(1 for r in tb["rows"] for c in r if not c.strip())
-        n_empty += left
-        md = tablebuild.to_markdown(tb["rows"])
-        if md:
-            lines.extend(md)
-            if left:
-                log(f"     ⚠️ 表{n_tab} 剩 {left} 个空格"
-                    f"（可能是合并单元格，也可能是检测器漏检）→ 位置 {tb['empty'][:6]}")
-        else:                                   # 生不出 markdown 就退回逐行，别丢内容
-            lines.extend(b[4] for b in blk["boxes"])
-    return lines, {"tables": n_tab, "empty": n_empty, "zoom_fixed": n_fixed}
-
-
-def page_text_layer(path: str) -> list[str]:
-    """每页的文字层内容（判断这页要不要 OCR）。
-
-    ⚠️ 用 pymupdf 而不是 pypdf：必须与 pdfextract 同源。两个抽取器对同一份 PDF
-    可能给出不同的页数/字数，那就会出现「按 A 判断这页要 OCR、按 B 这页又有版面分析」
-    两套互相打架的判断。原先这里用 pypdf、pdfextract 用 pymupdf，是个隐患。
-    """
-    import fitz
-    doc = fitz.open(path)
-    try:
-        return [(p.get_text() or "") for p in doc]
-    finally:
-        doc.close()
-
-
-def render_page(page, scale: float):
-    """把一页渲染成 numpy 图像（RGB）。"""
-    import fitz
-    import numpy as np
-
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB)
-    return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
-
-
-def render_clip(page, rect_pts, scale: float):
-    """只渲染一页里的一个矩形（**PDF 点**）→ numpy 图像（RGB）。
-
-    空单元格二次 OCR 用它：整页渲染一次再裁是浪费，`clip` 直接只栅格化那一小块。
-    """
-    import fitz
-    import numpy as np
-
-    clip = fitz.Rect(*rect_pts)
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB)
-    return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+# ★ page_to_lines / render_page / render_clip 已整理到后端共享模块
+#   documents/ingest/scan_ocr.py（管理上传入口与本脚本共用同一实现，
+#   规格三.A.1：不维护两份不一致的 OCR 逻辑）。
+from documents.ingest.scan_ocr import (  # noqa: E402
+    page_to_lines, render_clip, render_page, ZOOM,
+)
 
 
 def doc_key(path: str) -> str:

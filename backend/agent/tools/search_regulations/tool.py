@@ -1,7 +1,8 @@
 """Public search_regulations tool and the only maintenance facade for its RAG."""
 import unicodedata
-
-from langchain_core.tools import tool
+import json
+import re
+from pathlib import Path
 
 from agent.core import Source, ToolResult
 from agent.core.evidence import chunk_id_of, text_hash
@@ -18,8 +19,13 @@ from agent.tools.search_regulations.scripts.evidence_ops.answer_coverage import 
 
 # ★ 冻结：逐字等于 LoRA 训练列里的 description（与 schemas.py 的 PARAMETERS 同一份来源）。
 DESCRIPTION = (
-    "检索桂林电子科技大学的规章制度条文（学籍、学业预警、奖助、教务等）。"
-    "当问题涉及学校规定、政策、办事流程时用它。"
+    "检索桂林电子科技大学的规章制度与培养方案（学籍、学业预警、奖助、教务、"
+    "课程与成绩认定等）。当问题涉及学校规定、政策、办事流程、课程学分/学期、"
+    "成绩认定规则或表格清单时都用它。"
+    "统一入口：工具内部会自动结合语义检索与结构化表格（课程代码精确行、"
+    "分组列举、成绩认定档位、整表）——无需另寻其他工具。"
+    "问题里已明确的专业/年级/文档范围请原样保留在 query 中（不要猜测补全）；"
+    "结果标 partial 或带 verification/unverified 时，必须如实转述该状态。"
 )
 
 
@@ -88,6 +94,125 @@ def _unknown_reason_error(reason) -> ValueError:
 def _score(context: dict):
     value = context.get("rerank_score")
     return value if value is not None else context.get("score")
+
+
+def _build_result_data(query, keywords, reason, raw, gate, contexts) -> dict:
+    """组装模型可见 data（任务 D：证据正文只出现一次）。
+
+    正文全文只随 ``ToolResult.sources[].text`` 注入一次（引用链
+    ``tag_sources``/UI 回看依赖它）；``blocks`` 只保留定位与判档元数据
+    （来源/层级/分数/锚点 id），不再复制正文 —— 此前 blocks 与 sources
+    各带一份全量 chunk 文本，正文以约 2 倍体积进入上下文。
+    """
+    blocks = [{
+        "source": context.get("source"),
+        "heading_path": context.get("heading_path"),
+        "score": _score(context),
+        "document_id": context.get("document_id"),
+        "chunk_idx": context.get("chunk_idx"),
+        # 结构锚点（任务 A/B）：模型/引用可用 row_id+version_id 回查层级结构
+        **({key: context[key] for key in
+            ("version_id", "content_id", "table_id", "row_id", "group_id",
+             "group_path", "entity_type", "note_type")
+            if context.get(key) not in (None, "", [])}),
+        # ★ 内容可信状态（阶段一 A）：review_flags 里可能带着「OCR 待人工核验」
+        #   或「失败页占位」—— 模型必须看见，不得把待核验内容当确定事实。
+        **({"review_flags": context["review_flags"]}
+           if context.get("review_flags") else {}),
+        **({"evidence_unit": context["evidence_unit"]} if "evidence_unit" in context else {}),
+        **({"table_context": context["table_context"]} if "table_context" in context else {}),
+    } for context in contexts]
+    # coverage 需要正文匹配查询词：用完整视图算，再只把信号放进 data。
+    full_blocks = [{**block, "text": context.get("text") or ""}
+                   for block, context in zip(blocks, contexts)]
+    data = {
+        "query": query,
+        "keywords": keywords,
+        "reason": reason,
+        "tier": raw.get("tier"),
+        "blocks": blocks,
+        "sources": [context.get("source") for context in contexts],
+        "missing_files": raw.get("missing_files"),
+        "gate": {key: gate.get(key) for key in
+                 ("status", "reason", "policy_version", "retry_allowed",
+                  "evidence_exposable")}
+        if gate else None,
+        "corrective": raw.get("corrective"),
+        "first_gate": raw.get("first_gate"),
+        "target_record": raw.get("target_record"),
+        **({"evidence_units": raw["evidence_units"]} if "evidence_units" in raw else {}),
+    }
+    data["coverage"] = dict(coverage_signal(query, full_blocks),
+                            basis="query_term_match_not_answer_sufficiency",
+                            scope_filter_applied=False, scope_filtered=None)
+    return data
+
+
+def _plan_documents(query, *, force=False):
+    """Return explicit plan targets, or None for ordinary unscoped searches."""
+    from agent.core.scope import cohort_roles, document_scope
+
+    plan_question = ('培养方案' in query or
+                     bool(re.search(r'毕业学分|总学分|专业必修|培养目标|毕业要求|修业年限|课程学分', query)
+                          and re.search(r'20\d{2}\s*级', query)))
+    if not plan_question and not force:
+        return None
+    years, references, _ = cohort_roles(query)
+    personal_applicability = (bool(re.search(r'我|本人', query)) and
+                              bool(re.search(r'适用|能否|能不能|可以|是否|能.{0,8}毕业', query)))
+    if re.search(r'对比|比较|区别|不同|分别', query) or personal_applicability:
+        years |= references
+        years.update(re.findall(r'20\d{2}', query))
+    elif references:
+        years = references
+    from documents.catalog.document_metadata import load_active_catalog
+    catalog = load_active_catalog()
+    plans = []
+    for row in catalog.get('documents', []):
+        title = row.get('title') or ''
+        if '培养方案' not in title:
+            continue
+        scope = document_scope(title, metadata=row.get('scope'))
+        if scope.get('major') and scope.get('cohort'):
+            plans.append((row, scope))
+    majors = {scope['major'] for _, scope in plans if scope['major'] in query}
+    # Longer exact names win when one major is a substring of another.
+    majors = {name for name in majors if not any(name != other and name in other for other in majors)}
+    explicit_major = re.search(r'([^，。？?；;、和与]{1,25})专业(?:的)?培养方案', query)
+    if explicit_major is None:
+        explicit_major = re.search(r'20\d{2}\s*级(?:的)?([^，。？?；;、和与]{2,25})专业', query)
+    mention = (re.sub(r'^.*?20\d{2}\s*级(?:的)?', '', explicit_major.group(1)).strip()
+               if explicit_major else '')
+    if explicit_major and not majors:
+        candidates = {scope['major'] for _, scope in plans if scope['major'].startswith(mention)}
+        if len(candidates) == 1:
+            majors = candidates
+    if not force and not years and not majors and not explicit_major and not re.search(r'我的|我.{0,12}专业', query):
+        return None
+    if explicit_major and not any(name in mention or name.startswith(mention) for name in majors):
+        inside_known_name = any(found.start() <= explicit_major.start() < found.end()
+                                for name in majors for found in re.finditer(re.escape(name), query))
+        if not inside_known_name:
+            return [], ['未识别指定专业']
+    for match in re.finditer(r'(?:和|与|、)\s*(?:20\d{2}\s*级(?:的)?)?([^，。？?；;、和与]{2,20}?)(?:专业)?培养方案', query):
+        if any(found.start() <= match.start() < found.end()
+               for name in majors for found in re.finditer(re.escape(name), query)):
+            continue
+        fragment = match.group(1).strip()
+        if not any(name in fragment or name.startswith(fragment) for name in majors):
+            return [], ['未识别指定专业']
+    if not years or not majors:
+        return [], ['请明确培养方案的年级和专业']
+    selected, missing = [], []
+    for year in sorted(years):
+        for major in sorted(majors):
+            matches = [row for row, scope in plans
+                       if str(scope['cohort']) == year and scope['major'] == major]
+            if len(matches) == 1 and matches[0].get('document_id') is not None:
+                selected.append(matches[0])
+            else:
+                missing.append(f'{year}级{major}培养方案')
+    return selected, missing
 
 
 def _source(context: dict) -> Source:
@@ -179,23 +304,65 @@ def _close_unexposable(raw: dict, trace: RetrievalTrace, first_gate: dict) -> di
     return closed
 
 
-def search_regulations_result(query: str, keywords: list[str] | None = None,
-                              prev_query: str | None = None,
-                              *, policy: GatePolicy = POLICY_V1,
-                              document_scoped_recovery: bool = False, request_task=None) -> ToolResult:
+def _search_core(query: str, keywords: list[str] | None = None,
+                 prev_query: str | None = None,
+                 *, policy: GatePolicy = POLICY_V1,
+                 document_scoped_recovery: bool = False, request_task=None,
+                 source_question=None, _document_id=None,
+                 _skip_plan_scope=False) -> ToolResult:
+    """普通文本/语义检索主体（融合前的行为，原样保留）。"""
+    if not _skip_plan_scope:
+        scope_query = source_question or getattr(request_task, 'goal', None) or query
+        query_scope = _plan_documents(query)
+        plan_scope = (_plan_documents(scope_query, force=query_scope is not None)
+                      if scope_query != query else query_scope)
+        if plan_scope is not None:
+            selected, missing = plan_scope
+            # A model rewrite may alter the year or major. Once the user's
+            # original scope is authoritative, rank and gate against it too.
+            scoped_query = scope_query if source_question is not None else query
+            results = [_search_core(
+                scoped_query, keywords if scoped_query == query else None,
+                prev_query if scoped_query == query else None,
+                policy=policy, request_task=request_task,
+                _document_id=row['document_id'], _skip_plan_scope=True) for row in selected]
+            sources = [source for result in results for source in result.sources]
+            blocks = [block for result in results for block in result.data.get('blocks', [])]
+            incomplete = bool(missing) or any(result.status != 'success' for result in results)
+            status = ('partial_evidence' if incomplete else 'success') if sources else (
+                'irrelevant_result' if results and not missing and
+                all(result.status == 'irrelevant_result' for result in results) else 'no_evidence')
+            insufficient = [row.get('title') for row, result in zip(selected, results)
+                            if result.status != 'success' and row.get('title')]
+            notice = ('指定范围缺失或证据不足：%s。不能用其他年级或专业的培养方案补位。'
+                      % '、'.join(missing + insufficient)) if missing or insufficient else None
+            return ToolResult(tool='search_regulations', ok=True, status=status,
+                data={'query': query, 'blocks': blocks,
+                      'sources': [source.title for source in sources],
+                      'missing_documents': missing,
+                      'scope_notice': notice,
+                      'scope_filter_applied': True,
+                      'scoped_results': [{'document_id': row['document_id'],
+                                          'title': row.get('title'), 'status': result.status}
+                                         for row, result in zip(selected, results)]},
+                sources=sources,
+                meta={'scoped_retrievals': [result.meta for result in results]})
     keywords = list(keywords or [])
     trace = RetrievalTrace.start(query)
     final_trace = trace
     first_trace_data = None
     scoped_used = False
     task_args = {"request_task": request_task} if request_task is not None else {}
+    if _document_id is not None:
+        task_args.update(document_id=_document_id, explicit_document_scope=True)
     # 空关键词走旧调用形状，保证旧调用方/测试替身与旧检索行为逐字兼容。
     raw = (retrieval.retrieve_frozen(query, prev_query=prev_query, trace=trace,
                                      keywords=keywords, policy=policy, **task_args)
            if keywords else retrieval.retrieve_frozen(query, prev_query=prev_query,
                                                        trace=trace, policy=policy, **task_args))
     gate = raw.get("gate") or {}
-    if gate.get("retry_allowed") and not (raw.get("target_record") or {}).get("recovery_used"):
+    if (_document_id is None and gate.get("retry_allowed")
+            and not (raw.get("target_record") or {}).get("recovery_used")):
         first_decision = GateDecision(
             status=gate.get("status"), reason=gate.get("reason"),
             policy_version=gate.get("policy_version") or "",
@@ -257,37 +424,8 @@ def search_regulations_result(query: str, keywords: list[str] | None = None,
         gate = raw.get("gate") or {}
     contexts = raw.get("contexts") or []
     reason = raw.get("reason")
-    blocks = [{
-        "source": context.get("source"),
-        "heading_path": context.get("heading_path"),
-        "text": context.get("text"),
-        "score": _score(context),
-        "document_id": context.get("document_id"),
-        "chunk_idx": context.get("chunk_idx"),
-        **({"evidence_unit": context["evidence_unit"]} if "evidence_unit" in context else {}),
-        **({"table_context": context["table_context"]} if "table_context" in context else {}),
-    } for context in contexts]
-    gate = raw.get("gate") or {}
-    data = {
-        "query": query,
-        "keywords": keywords,
-        "reason": reason,
-        "tier": raw.get("tier"),
-        "blocks": blocks,
-        "sources": [context.get("source") for context in contexts],
-        "missing_files": raw.get("missing_files"),
-        "gate": {key: gate.get(key) for key in
-                 ("status", "reason", "policy_version", "retry_allowed",
-                  "evidence_exposable")}
-        if gate else None,
-        "corrective": raw.get("corrective"),
-        "first_gate": raw.get("first_gate"),
-        "target_record": raw.get("target_record"),
-        **({"evidence_units": raw["evidence_units"]} if "evidence_units" in raw else {}),
-    }
-    data["coverage"] = dict(coverage_signal(query, blocks),
-                            basis="query_term_match_not_answer_sufficiency",
-                            scope_filter_applied=False, scope_filtered=None)
+    data = _build_result_data(query, keywords, reason, raw, gate, contexts)
+    blocks = data["blocks"]
     state = gate.get("status")
     if state is not None:
         status = _GATE_STATE_TO_STATUS.get(state)
@@ -335,22 +473,62 @@ def search_regulations_result(query: str, keywords: list[str] | None = None,
     )
 
 
-@tool("search_regulations", args_schema=SearchRegulationsArgs, description=DESCRIPTION)
-def search_regulations_tool(query: str, keywords: list[str] | None = None) -> ToolResult:
-    """Retrieve evidence from the frozen GUET regulation corpus."""
-    return search_regulations_result(query, keywords)
+def _named_document_id(scope_query: str):
+    """问题点名了某一份文档（标题核心词唯一命中）→ 返回 document_id。
+
+    任务书三.3：用户明确指定的文档范围不能被模型改写后的 query 覆盖——
+    检索与结构化都必须落到该文档。只在整个问题只命中一份文档时才限定，
+    多命中/无命中一律不猜。
+    """
+    from documents.catalog.document_metadata import load_active_catalog
+    catalog = load_active_catalog()
+    from agent.tools.search_regulations.fusion import title_names_document
+    hits = [row.get('document_id') for row in catalog.get('documents') or []
+            if title_names_document(row.get('title') or '', scope_query or '')]
+    return hits[0] if len(hits) == 1 else None
+
+
+def search_regulations_result(query: str, keywords: list[str] | None = None,
+                              prev_query: str | None = None,
+                              *, policy: GatePolicy = POLICY_V1,
+                              document_scoped_recovery: bool = False, request_task=None,
+                              source_question=None, _document_id=None,
+                              _skip_plan_scope=False) -> ToolResult:
+    """统一检索入口（任务书三段）：普通检索 + 内部结构化融合。
+
+    模型只看到这一个工具；结构化表格能力（精确代码/分组/类别/整表）由
+    ``fusion.fuse`` 在内部按问题线索调用，不再要求模型另选工具或填写
+    结构化参数（query/keywords 调用方式保持不变）。
+    """
+    scope_query = source_question or getattr(request_task, 'goal', None) or query
+    plan_scope = None if _skip_plan_scope else _plan_documents(scope_query)
+    # 培养方案范围优先（_search_core 内部已处理）；否则尝试"点名文档"限定
+    named = None
+    if (not _skip_plan_scope and _document_id is None and plan_scope is None):
+        named = _named_document_id(scope_query)
+    result = _search_core(query, keywords, prev_query, policy=policy,
+                          document_scoped_recovery=document_scoped_recovery,
+                          request_task=request_task, source_question=source_question,
+                          _document_id=_document_id if _document_id is not None else named,
+                          _skip_plan_scope=_skip_plan_scope)
+    if _skip_plan_scope:            # 递归层：核心结果已由顶层统一融合
+        return result
+    from agent.tools.search_regulations import fusion
+    plan_rows = plan_scope[0] if plan_scope else None
+    if plan_rows is None and (_document_id is not None or named is not None):
+        plan_rows = [{"document_id": _document_id or named}]
+    return fusion.fuse(query, result, source_question=source_question,
+                       plan_rows=plan_rows)
 
 
 # Public maintenance/diagnostic facade. External callers must not import scripts/.
 retrieve = retrieval.retrieve
 retrieve_frozen = retrieval.retrieve_frozen
 ensure_collection = indexing.ensure_collection
-add_document = indexing.add_document
 prepare_add_document = indexing.prepare_add_document
 delete_document = indexing.delete_document
 reindex_document = indexing.reindex_document
 reindex_all = indexing.reindex_all
-sync_documents = indexing.sync_documents
 get_stats = indexing.get_stats
 get_document_chunks = indexing.get_document_chunks
 build_bm25_vocab = indexing.build_bm25_vocab
@@ -360,8 +538,6 @@ is_table_sep = indexing._is_table_sep
 is_meaningless = indexing._is_meaningless
 is_complete_article = indexing._is_complete_article
 client = indexing._get_client
-encoder = indexing._get_encoder
-dedupe_near = retrieval._dedupe_near
 shingles = retrieval._shingles
 
 
@@ -369,9 +545,5 @@ def set_client(value) -> None:
     """Inject an in-memory/local Qdrant client for offline maintenance and tests."""
     indexing._client = value
 
-DEFAULT_CRAG_HIGH = retrieval.DEFAULT_CRAG_HIGH
-DEFAULT_CRAG_LOW = retrieval.DEFAULT_CRAG_LOW
-DEFAULT_RERANK_HIGH = retrieval.DEFAULT_RERANK_HIGH
-DEFAULT_RERANK_LOW = retrieval.DEFAULT_RERANK_LOW
 FROZEN_USE_RERANKER = retrieval.FROZEN_USE_RERANKER
 FROZEN_USE_LLM_GRADER = retrieval.FROZEN_USE_LLM_GRADER

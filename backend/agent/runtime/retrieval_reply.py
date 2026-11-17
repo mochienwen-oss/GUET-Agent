@@ -9,5 +9,7 @@ RETRIEVAL_REPLIES = {
 
 def terminal_retrieval_reply(name, result):
     if name == 'search_regulations':
+        if result.get('status') == 'no_evidence' and (result.get('data') or {}).get('scope_notice'):
+            return '目前未找到可用依据。' + result['data']['scope_notice']
         return RETRIEVAL_REPLIES.get(result.get('status'))
     return None
