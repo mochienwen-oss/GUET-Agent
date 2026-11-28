@@ -1,0 +1,21 @@
+/* ============================================================================
+ * styles/index.css —— 样式入口（唯一被 main.ts 引用的样式文件）
+ *
+ * 顺序即优先级，不要调换：
+ *   1. tokens   原始值
+ *   2. theme    语义层（含两套主题）
+ *   3. base     重置与全局基线
+ *   4. utilities 语义工具类
+ *   5. motion   关键帧
+ *   6. element-bridge  EP 变量映射（必须最后，才能覆盖 EP 自己的 :root）
+ *
+ * Element Plus 自身的 CSS 在 main.ts 里先于此文件 import，
+ * 因此这里的 :root 覆盖能生效。
+ * ========================================================================== */
+
+@import './tokens.css';
+@import './theme.css';
+@import './base.css';
+@import './utilities.css';
+@import './motion.css';
+@import './element-bridge.css';

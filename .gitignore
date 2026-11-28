@@ -92,13 +92,15 @@ Thumbs.db
 /backend/data/index/
 
 # 测试与评测代码（仅本地保留，不随代码分发）
+/tools/capture/
 /backend/**/tests/
 /scripts/**/tests/
 test_*.py
 *_test.py
 conftest.py
-.pytest_cache/
 /frontend/tests/
+/frontend/scripts/check-i18n.mjs
+/frontend/scripts/locale-keys.mjs
 *.test.mjs
 *.test.ts
 *.spec.ts

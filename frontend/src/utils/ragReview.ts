@@ -1,4 +1,6 @@
 /** Review only the selected OCR table or page, and bind it to its contents. */
+import { t } from '@/locales'
+
 export interface ReviewTarget {
   key: string
   label: string
@@ -53,14 +55,14 @@ export function reviewTargets(markdown: string): ReviewTarget[] {
     const body = markdown.slice(start, end)
     const state = (page[3] || '').trim()
     if (!state.startsWith('verified=') || state.slice(9) !== pageFingerprint(body)) {
-      targets.push({ key: `page:${page.index}`, label: `第 ${page[1]} 页 OCR 正文` })
+      targets.push({ key: `page:${page.index}`, label: t('admin.ocrTarget.page', { n: page[1] }) })
     }
   }
   for (const [index, match] of [...markdown.matchAll(tablePattern)].entries()) {
     const table = match[0]
     const verified = table.match(/data-verified="([^"]*)"/i)?.[1]
     if (/data-unverified/i.test(table) || (verified !== undefined && verified !== tableFingerprint(table))) {
-      targets.push({ key: `table:${match.index}`, label: `第 ${index + 1} 张 OCR 表格` })
+      targets.push({ key: `table:${match.index}`, label: t('admin.ocrTarget.table', { n: index + 1 }) })
     }
   }
   return targets

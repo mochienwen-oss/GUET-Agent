@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import json
 import logging
 import re
 import secrets
@@ -25,7 +26,6 @@ USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
 # 与真实登录成功时 CAS 使用的 service 一致（抓包证实），登录后 CAS 出票会重定向到
 # /student/sso/login?ticket=... 再由教务 302 到 /student/home。
 SERVICE = 'https://bkjwtest.guet.edu.cn/student/sso/login'
-HOME = 'https://bkjwtest.guet.edu.cn/student/home'
 # 教务会话存在性接口（真实页面每次进主页都会调用，返回 accountAssoc / loginDateTime）。
 LOGIN_INFO = 'https://bkjwtest.guet.edu.cn/student/home/get-account-login-info'
 CHARS = 'ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678'
@@ -150,7 +150,9 @@ _DYNAMIC_TYPES = {
 
 def _reauth_params(html):
     """Read only literal parameters; never execute the school's page scripts."""
-    names = ('reAuthType', 'pwdEncryptSalt', 'isMultifactor', 'reAuthUserId', 'isSleepAccount')
+    # service 是本页要换票的目标系统（教务 = bkjwtest，教学平台 = identity broker），
+    # 换票地址必须与页面里的一致，不能套用登录用的 SERVICE。
+    names = ('reAuthType', 'pwdEncryptSalt', 'isMultifactor', 'reAuthUserId', 'isSleepAccount', 'service')
     values = {}
     for script in html.select('script:not([src])'):
         source = script.string or script.get_text()
@@ -162,10 +164,19 @@ def _reauth_params(html):
             for match in re.finditer(pattern, source):
                 literal = match.group(1)
                 try:
-                    value = literal if literal in ('true', 'false') else ast.literal_eval(literal)
+                    if literal in ('true', 'false'):
+                        value = literal
+                    elif literal.startswith('"'):
+                        # 页面里的 reAuthParams 是一段 JSON：URL 会被写成 "https:\/\/..."，
+                        # 只有按 JSON 解码才能拿回真实地址（ast.literal_eval 会留下反斜杠）。
+                        value = json.loads(literal)
+                    else:
+                        value = ast.literal_eval(literal)
                 except (SyntaxError, ValueError):
                     continue
-                if not isinstance(value, str) or len(value) > 256:
+                if isinstance(value, str) and '\\/' in value:
+                    value = value.replace('\\/', '/')
+                if not isinstance(value, str) or len(value) > (1024 if name == 'service' else 256):
                     continue
                 if name in values and values[name] != value:
                     raise SchoolAuthError('学校二次验证页面存在冲突，请稍后重试')
@@ -187,15 +198,25 @@ def _reauth_params(html):
     return values
 
 
-def _submit_reauth(client, params, password='', code=''):
+def _submit_reauth(client, params, password='', code='', service=None, trust_device=False):
+    """完成 CAS 二次验证并换票。
+
+    service 缺省仍是教务（保持登录链原样）；门户等其它系统显式传入页面里的
+    reAuthParams.service。trust_device=True 时按学校页面的「信任此设备」提交，
+    CAS 会记住本机，之后的静默换票不再被多因子认证拦截。
+    """
     kind = params['reAuthType']
+    target = service or SERVICE
     payload = {
-        'service': SERVICE, 'reAuthType': kind, 'isMultifactor': params['isMultifactor'],
+        'service': target, 'reAuthType': kind, 'isMultifactor': params['isMultifactor'],
         'password': _encrypt(password.strip(), params['pwdEncryptSalt']) if kind in ('', '2', '7') else '',
         'dynamicCode': code.strip() if kind in _DYNAMIC_TYPES else '',
         'uuid': '', 'answer1': '', 'answer2': '', 'otpCode': code.strip() if kind == '10' else '',
     }
-    if params.get('isSleepAccount') == '0':
+    if trust_device:
+        # 学校页面的「信任此设备」按钮就是把这个字段置 true。
+        payload['skipTmpReAuth'] = 'true'
+    elif params.get('isSleepAccount') == '0':
         # The school page permits continuing without marking this device trusted.
         payload['skipTmpReAuth'] = 'false'
     response = _request(client, 'POST', CAS + '/reAuthCheck/reAuthSubmit.do', data=payload,
@@ -213,7 +234,28 @@ def _submit_reauth(client, params, password='', code=''):
         raise SchoolAuthError('学校二次验证未通过，请检查验证信息并重新登录')
     # Like the school page, continue to CAS; only the final teaching-system
     # landing and session check below can establish a successful login.
-    return _request(client, 'GET', CAS + '/login', params={'service': SERVICE})
+    return _request(client, 'GET', CAS + '/login', params={'service': target})
+
+
+def send_dynamic_code(client, params):
+    """按页面上声明的二次验证方式发一条动态码；由调用方持有 client 与 params。"""
+    kind = str(params.get('reAuthType') or '')
+    if kind not in _DYNAMIC_TYPES:
+        raise SchoolAuthError('此验证方式不支持发送动态码')
+    response = _request(client, 'POST', CAS + '/dynamicCode/getDynamicCodeByReauth.do',
+                        data={'userName': params['reAuthUserId'],
+                              'authCodeTypeName': _DYNAMIC_TYPES[kind][0]},
+                        headers={'Referer': CAS + '/reAuthCheck/reAuthLoginView.do',
+                                 'Origin': 'https://cas.guet.edu.cn'})
+    if response.status_code != 200:
+        raise SchoolAuthError('学校动态码发送失败，请稍后重试')
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise SchoolAuthError('学校动态码发送结果无法确认') from exc
+    if not isinstance(data, dict) or data.get('res') not in ('success', 'wechat_success', 'cpdaily_success'):
+        raise SchoolAuthError('学校未确认动态码已发送，请稍后重试')
+    return data
 
 
 def send_reauth_code(challenge_id, username):
@@ -229,23 +271,54 @@ def send_reauth_code(challenge_id, username):
             raise SchoolAuthError('此验证方式不支持发送动态码')
         item['busy'] = True
     try:
-        response = _request(item['client'], 'POST', CAS + '/dynamicCode/getDynamicCodeByReauth.do',
-                            data={'userName': params['reAuthUserId'],
-                                  'authCodeTypeName': _DYNAMIC_TYPES[params['reAuthType']][0]},
-                            headers={'Referer': CAS + '/reAuthCheck/reAuthLoginView.do',
-                                     'Origin': 'https://cas.guet.edu.cn'})
-        if response.status_code != 200:
-            raise SchoolAuthError('学校动态码发送失败，请稍后重试')
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise SchoolAuthError('学校动态码发送结果无法确认') from exc
-        if not isinstance(data, dict) or data.get('res') not in ('success', 'wechat_success', 'cpdaily_success'):
-            raise SchoolAuthError('学校未确认动态码已发送，请稍后重试')
+        send_dynamic_code(item['client'], params)
     finally:
         with _lock:
             if _challenges.get(challenge_id) is item:
                 item['busy'] = False
+
+
+# ── 供其它学校系统（教学平台等）复用的二次验证机件 ─────────────────────────
+#
+# 这些封装只做「把已有的安全边界搬出来」，不改变登录链行为：所有请求仍然必须
+# 落在 *.guet.edu.cn 的 HTTPS 域内，仍然不执行学校页面脚本，也仍然不把 cookie
+# 交给前端。
+
+def client_with_cookies(cookies):
+    """用学校 cookie 建一个客户端；cookie 只注入学校域。"""
+    client = httpx.Client(timeout=20.0, headers={'User-Agent': USER_AGENT})
+    for cookie in cookies or ():
+        client.cookies.set(cookie['name'], cookie['value'],
+                           domain=cookie.get('domain') or 'guet.edu.cn',
+                           path=cookie.get('path') or '/')
+    return client
+
+
+def follow(client, method, url, **kwargs):
+    """按既有跳转链跟随（只允许学校 HTTPS 域）。"""
+    return _request(client, method, url, **kwargs)
+
+
+def read_reauth_params(html):
+    """从二次验证页读出参数（只读字面量，不执行脚本）。"""
+    return _reauth_params(BeautifulSoup(html, 'html.parser'))
+
+
+def dynamic_channel(kind):
+    """动态码验证方式的中文名；不是动态码方式时返回 None。"""
+    entry = _DYNAMIC_TYPES.get(str(kind or ''))
+    return entry[1] if entry else None
+
+
+def submit_reauth(client, params, password='', code='', service=None, trust_device=False):
+    """完成一次二次验证并换票（供门户等其它学校系统复用）。"""
+    return _submit_reauth(client, params, password=password, code=code,
+                          service=service, trust_device=trust_device)
+
+
+def guet_cookies(client):
+    """收集客户端手里的学校域 cookie。"""
+    return _guet_cookies(client)
 
 
 def begin(username):
@@ -464,6 +537,14 @@ def clear_session(session_token):
     """清掉内存会话，返回该会话对应的学校账号（供调用方清落盘副本）。"""
     with _lock:
         value = _sessions.pop(session_token, None)
+    return (value or {}).get('username') or ''
+
+
+def session_username(session_token):
+    """该会话绑定的学校账号；没有会话返回空串。"""
+    with _lock:
+        _purge_sessions()
+        value = _sessions.get(session_token)
     return (value or {}).get('username') or ''
 
 

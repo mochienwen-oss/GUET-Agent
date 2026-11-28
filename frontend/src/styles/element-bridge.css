@@ -1,0 +1,98 @@
+/* ============================================================================
+ * element-bridge.css —— Element Plus 主题桥接
+ *
+ * 规则：只改 CSS 变量，不写 .el-* 深覆写，不用 !important。
+ *       EP 只当"行为层"用（弹层 / 选择 / 表格 / 提示的行为与无障碍），
+ *       视觉必须能被下面这几行变量改掉；改不掉的组件就不用它。
+ * 依据：docs/frontend/04-style-system.md §4
+ * ========================================================================== */
+
+:root {
+  /* 主色 */
+  --el-color-primary: var(--accent);
+  --el-color-primary-light-3: color-mix(in srgb, var(--accent) 70%, var(--surface));
+  --el-color-primary-light-5: color-mix(in srgb, var(--accent) 50%, var(--surface));
+  --el-color-primary-light-7: color-mix(in srgb, var(--accent) 30%, var(--surface));
+  --el-color-primary-light-8: color-mix(in srgb, var(--accent) 20%, var(--surface));
+  --el-color-primary-light-9: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  --el-color-primary-dark-2: var(--accent-hover);
+
+  /* 语义色 */
+  --el-color-success: var(--success);
+  --el-color-warning: var(--warn);
+  --el-color-danger: var(--danger);
+  --el-color-error: var(--danger);
+  --el-color-info: var(--text-muted);
+
+  /* 表面 */
+  --el-bg-color: var(--surface);
+  --el-bg-color-page: var(--bg);
+  --el-bg-color-overlay: var(--surface);
+  --el-fill-color-blank: var(--surface);
+  --el-fill-color: var(--surface-2);
+  --el-fill-color-light: var(--surface-2);
+  --el-fill-color-lighter: var(--surface-2);
+  --el-fill-color-extra-light: var(--surface-2);
+  --el-fill-color-dark: var(--surface-3);
+  --el-fill-color-darker: var(--surface-3);
+  --el-mask-color: var(--scrim);
+  --el-overlay-color-lighter: var(--scrim);
+
+  /* 文字 */
+  --el-text-color-primary: var(--text);
+  --el-text-color-regular: var(--text-muted);
+  --el-text-color-secondary: var(--text-faint);
+  --el-text-color-placeholder: var(--text-faint);
+  --el-text-color-disabled: var(--text-faint);
+
+  /* 描边 */
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+  --el-border-color-extra-light: var(--border);
+  --el-border-color-dark: var(--border-strong);
+  --el-border-color-darker: var(--border-strong);
+  --el-border-color-hover: var(--border-strong);
+
+  /* 圆角 / 字号 / 字体 */
+  --el-border-radius-base: var(--radius-sm);
+  --el-border-radius-small: var(--radius-chip);
+  --el-border-radius-round: var(--radius-pill);
+  --el-font-family: var(--font);
+  --el-font-size-base: var(--fs-body);
+  --el-font-size-small: var(--fs-small);
+  --el-font-size-extra-small: var(--fs-footnote);
+  --el-font-size-medium: var(--fs-lead);
+  --el-font-size-large: var(--fs-subtitle);
+  --el-font-weight-primary: var(--p-weight-medium);
+
+  /* 阴影 */
+  --el-box-shadow: var(--shadow-md);
+  --el-box-shadow-light: var(--shadow-xs);
+  --el-box-shadow-lighter: var(--shadow-xs);
+  --el-box-shadow-dark: var(--shadow-lg);
+
+  /* 控件高度：与 44px 触摸目标对齐 */
+  --el-component-size: 36px;
+  --el-component-size-large: var(--tap);
+  --el-component-size-small: 28px;
+
+  /* 过渡 */
+  --el-transition-duration: var(--fast);
+  --el-transition-duration-fast: var(--fast);
+  --el-transition-function-ease-in-out-bezier: var(--ease);
+}
+
+/* EP 的深色变量表在 theme-chalk/dark/css-vars.css 里挂在 html.dark 上，
+   这里把它接到我们的语义层，避免 Epic 自己那套 #141414 灰。 */
+html.dark {
+  --el-bg-color: var(--surface);
+  --el-bg-color-page: var(--bg);
+  --el-bg-color-overlay: var(--surface);
+  --el-fill-color-blank: var(--surface);
+  --el-text-color-primary: var(--text);
+  --el-text-color-regular: var(--text-muted);
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+}

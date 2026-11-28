@@ -51,7 +51,12 @@ const props = withDefaults(defineProps<{ name: string; size?: number | string }>
 const ICONS: Record<string, IconDef> = {
   // —— 导航 / 通用 ——
   menu: { d: ['M3 12h18', 'M3 6h18', 'M3 18h18'] },
+  sidebarLeft: { d: ['M9 4v16'], rect: [[3, 4, 18, 16, 2]] },
+  sidebarRight: { d: ['M15 4v16'], rect: [[3, 4, 18, 16, 2]] },
   close: { d: ['M6 6l12 12', 'M18 6L6 18'] },
+  calendar: { d: ['M16 3v4', 'M8 3v4', 'M3 10h18'], rect: [[3, 5, 18, 16, 2]] },
+  clock: { d: ['M12 7.5v5l3.2 2'], circle: [[12, 12, 8.5]] },
+  arrowUpRight: { d: ['M7 17L17 7', 'M8 7h9v9'] },
   chat: { d: ['M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-1 1V11.5A8.5 8.5 0 0 1 21 11.5Z', 'M7 10h10', 'M7 14h6'] },
   presentation: { d: ['M3 3h18', 'M5 3v13h14V3', 'M12 16v5', 'M8 21h8', 'M8 8h8', 'M8 11h5'] },
   plus: { d: ['M12 5v14', 'M5 12h14'] },
@@ -68,6 +73,10 @@ const ICONS: Record<string, IconDef> = {
     d: ['M12 2v3', 'M12 19v3', 'M4.2 4.2l2.1 2.1', 'M17.7 17.7l2.1 2.1',
         'M2 12h3', 'M19 12h3', 'M4.2 19.8l2.1-2.1', 'M17.7 6.3l2.1-2.1'],
     circle: [[12, 12, 3]],
+  },
+  // —— 通知 ——
+  bell: {
+    d: ['M18 8.5a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16s-2-1.5-2-6.5', 'M13.8 20.5a2 2 0 0 1-3.6 0'],
   },
   // —— 主题 ——
   sun: {
@@ -102,12 +111,16 @@ const ICONS: Record<string, IconDef> = {
     d: ['M12 3v4', 'M9 12h.01', 'M15 12h.01', 'M9.5 16h5'],
     rect: [[4, 7, 16, 12, 3]],
   },
-  flask: { d: ['M9 3h6', 'M10 3v6L5 19a1 1 0 0 0 .9 1.5h12.2A1 1 0 0 0 19 19L14 9V3', 'M7.5 14h9'] },
   // —— 方向 ——
+  chevronLeft: { d: ['M15 18l-6-6 6-6'] },
   chevronRight: { d: ['M9 18l6-6-6-6'] },
   chevronDown: { d: ['M6 9l6 6 6-6'] },
   arrowLeft: { d: ['M19 12H5', 'M12 19l-7-7 7-7'] },
   alert: { d: ['M12 7.5v5.5', 'M12 16.5h.01'], circle: [[12, 12, 9]] },
+  // 信息：与 alert 同轮廓但点在上、竖线在下——中性提示不该长得像警告
+  info: { d: ['M12 11v5.5', 'M12 7.5h.01'], circle: [[12, 12, 9]] },
+  // 盾牌 + 对勾：一次性的安全校验（二次认证 / 信任本设备），语义上不是警告
+  shield: { d: ['M12 3l7 3v6c0 4.2-3 7.3-7 9-4-1.7-7-4.8-7-9V6z', 'M9.2 12.1l2.1 2.1 3.9-4.2'] },
   // 退出登录：门 + 指向右外的箭头（与 arrowLeft 区分语义：这是「离开」不是「返回」）
   logout: { d: ['M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3', 'M16 17l5-5-5-5', 'M21 12H9'] },
   // 跟随系统：显示器轮廓 + 底座

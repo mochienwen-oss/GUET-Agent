@@ -76,7 +76,9 @@ async def _auto_title(conversation_id: int, question: str, placeholder: str,
 
 @router.post("/chat")
 def chat(body: ChatBody, request: Request, user: User = Depends(require_auth), db: Session = Depends(get_db)):
-    if not (body.message or "").strip():
+    if body.retry_message_id is not None and not body.conversation_id:
+        raise ApiError(400, "重新生成需要指定会话")
+    if body.retry_message_id is None and not (body.message or "").strip():
         raise ApiError(400, "请输入问题")
     if not body.conversation_id:
         conv = Conversation(user_id=user.id,
@@ -98,18 +100,38 @@ def chat(body: ChatBody, request: Request, user: User = Depends(require_auth), d
 
 
 def _chat(body, user, db, lease, *, session_token=''):
+    conv = _get_conv(db, user, body.conversation_id)
+    conversation_id, owner_id = conv.id, user.id
+    file_ids = body.attachments or []
+    user_message_id = replacement_id = None
     question = (body.message or "").strip()
+    if body.retry_message_id is not None:
+        messages = (db.query(Message).filter(Message.conversation_id == conversation_id)
+                    .order_by(Message.id.desc()).limit(2).all())
+        if not messages or messages[0].id != body.retry_message_id:
+            raise ApiError(409, "会话已更新，请重新打开后再试")
+        latest = messages[0]
+        if latest.role == "assistant":
+            replacement_id = latest.id
+            prompt = messages[1] if len(messages) == 2 else None
+        else:
+            prompt = latest
+        if prompt is None or prompt.role != "user":
+            raise ApiError(409, "找不到原始提问")
+        user_message_id = prompt.id
+        question = prompt.content.strip()
+        file_ids = [ref["file_id"] for ref in (prompt.files or [])]
+
     if not question:
         raise ApiError(400, "请输入问题")
-
-    conv = _get_conv(db, user, body.conversation_id)
-    conversation_id = conv.id
+    # 仅当会话标题仍是本问句的占位标题时，首答后才让模型改写标题。
+    placeholder = titles.placeholder_title(question) or "新对话"
 
     # 附件先验归属：只把确实属于本会话、本用户的文件交给模型。
     attachments, attachment_refs = [], []
-    for file_id in (body.attachments or []):
+    for file_id in file_ids:
         try:
-            row = chat_files.get(db, file_id, user_id=user.id, conversation_id=conversation_id)
+            row = chat_files.get(db, file_id, user_id=owner_id, conversation_id=conversation_id)
         except chat_files.FileNotAvailable as error:
             raise ApiError(400, str(error))
         attachments.append(row.id)
@@ -122,10 +144,11 @@ def _chat(body, user, db, lease, *, session_token=''):
         try:
             from agent.runtime.history_memory import covered_id
             # 已进入摘要的消息不再载入，避免每轮全量读取后再过滤。
-            after_id = max(after_id, covered_id(user.id, conv.id))
+            after_id = max(after_id, covered_id(owner_id, conversation_id))
         except Exception:
             pass
-    history = context_store.recent_history(db, conv.id, after_id=after_id)
+    history = context_store.recent_history(db, conversation_id, after_id=after_id,
+                                           before_id=user_message_id)
     if settings.database_url:
         from agent.runtime.history_memory import history as prepare_history, _tokens
         from agent.runtime.registry import schemas
@@ -134,19 +157,20 @@ def _chat(body, user, db, lease, *, session_token=''):
         # Reserve room for trusted instructions, schemas, recalled memory and the response.
         reserve = (_tokens(SYSTEM_PROMPT) + _tokens(json.dumps(schemas(), ensure_ascii=False))
                    + settings.memory_recall_token_budget + get_api_config().tasks['planning'].max_output_tokens)
-        history = prepare_history(history, question, user.id, conv.id, reserve_tokens=reserve)
+        history = prepare_history(history, question, owner_id, conversation_id, reserve_tokens=reserve)
     else:
         history = [{'role': row['role'], 'content': row['content']} for row in history]
     contexts = []
-    n_refs = 0
 
-    # 持久化用户消息并刷新会话时间
-    user_message = Message(conversation_id=conv.id, role="user", content=question,
-                           files=attachment_refs or None)
-    db.add(user_message)
-    conv.updated_at = datetime.utcnow()
-    db.commit()
-    user_message_id = user_message.id
+    if user_message_id is None:
+        user_message = Message(conversation_id=conversation_id, role="user", content=question,
+                               files=attachment_refs or None)
+        db.add(user_message)
+        conv.updated_at = datetime.utcnow()
+        db.flush()
+        user_message_id = user_message.id
+        db.commit()
+    db.close()
 
     async def generate():
         full = ""            # 模型已产出的全部文本
@@ -161,11 +185,11 @@ def _chat(body, user, db, lease, *, session_token=''):
         result_files: list = []
 
         async def _delta_source():
-            nonlocal n_refs, agent_done, agent_answer, terminal_reply, memory_eligible
+            nonlocal agent_done, agent_answer, terminal_reply, memory_eligible
             ppt_announced = False
             async for ev, payload in agent_graph.run_stream(
                     history, question, conversation_id=conversation_id,
-                    owner_id=user.id, user_message_id=user_message_id, attachments=tuple(attachments),
+                    owner_id=owner_id, user_message_id=user_message_id, attachments=tuple(attachments),
                     attachment_refs=tuple(attachment_refs), session_token=session_token):
                 if ev == "delta":
                     yield ("delta", payload)
@@ -189,13 +213,13 @@ def _chat(body, user, db, lease, *, session_token=''):
                     terminal_reply = bool(payload.get('terminal'))
                     memory_eligible = bool(payload.get('memory_eligible'))
                     contexts.extend(agent_answer["contexts"] if agent_answer else payload["contexts"])
-                    n_refs = payload.get("n_refs", len(contexts))
                     agent_calls.extend(payload["calls"])
                     logger.info("[chat] agent calls=%s ctx=%d",
                                 [call.get('name') for call in payload['calls']], len(payload["contexts"]))
 
 
         try:
+            yield f"data: {json.dumps({'user_message_id': user_message_id})}\n\n"
             async for kind, val in _delta_source():
                 if kind == 'replace':
                     full = val
@@ -252,34 +276,37 @@ def _chat(body, user, db, lease, *, session_token=''):
                 from database.db import SessionLocal
                 s = SessionLocal()
                 try:
-                    saved = Message(
-                        conversation_id=conversation_id,
-                        role="assistant",
-                        content=finalized,
-                        answer_json=agent_answer,
-                        retrieved_docs=prepare_references(contexts, finalized, s),
-                        # 结果文件跟着消息走，刷新后仍能找到下载入口。
-                        files=result_files or None,
-                    )
-                    s.add(saved)
+                    if replacement_id is None:
+                        saved = Message(conversation_id=conversation_id, role="assistant")
+                        s.add(saved)
+                    else:
+                        saved = s.get(Message, replacement_id)
+                        if saved is None:
+                            raise ApiError(409, "原回答已不存在，请重新打开会话")
+                    saved.content = finalized
+                    saved.answer_json = agent_answer
+                    saved.retrieved_docs = prepare_references(contexts, finalized, s)
+                    saved.files = result_files or None
                     s.flush()
                     c = s.query(Conversation).filter(Conversation.id == conversation_id).first()
                     if c:
                         c.updated_at = datetime.utcnow()
                     check_cancelled()
-                    if settings.database_url and not any(
+                    if replacement_id is None and settings.database_url and not any(
                             call.get('name') == 'forget_memories' and call.get('status') == 'success'
                             for call in agent_calls):
                         from agent.runtime.user_memory import enqueue
-                        enqueue(s, user_id=user.id, conversation_id=conversation_id,
+                        enqueue(s, user_id=owner_id, conversation_id=conversation_id,
                                 user_message_id=user_message_id, assistant_message_id=saved.id,
                                 completed=memory_eligible)
+                    saved_event = {'message_id': saved.id, 'retrieved_docs': saved.retrieved_docs}
                     s.commit()
-                    yield f"data: {json.dumps({'message_id': saved.id, 'retrieved_docs': saved.retrieved_docs}, ensure_ascii=False)}\n\n"
                 finally:
                     s.close()
+                yield f"data: {json.dumps(saved_event, ensure_ascii=False)}\n\n"
             new_title = await _auto_title(conversation_id, question, placeholder,
-                                          enabled=bool(finalized) and not failed and agent_done and not terminal_reply)
+                                          enabled=replacement_id is None and bool(finalized)
+                                          and not failed and agent_done and not terminal_reply)
             if new_title:
                 yield f"data: {json.dumps({'title': new_title}, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"

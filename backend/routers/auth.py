@@ -154,6 +154,8 @@ def logout(request: Request, response: Response, user: User = Depends(require_au
     username = school_auth.clear_session(token)
     if username:
         school_store.clear(username)
+    from portal import tronclass
+    tronclass.drop_session(token)
     response.delete_cookie(COOKIE_NAME, path='/')
     return {"ok": True}
 

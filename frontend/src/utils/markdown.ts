@@ -10,6 +10,7 @@
 //   只认 `\( \)`、`\[ \]`、`$$ $$` 三种定界符；**故意不认单个 `$`** ——
 //   中文规章里 `$` 和金额容易撞车，误判比不渲染更糟。
 import { marked, Marked } from 'marked'
+import { t } from '@/locales'
 import katex from 'katex'
 import DOMPurify from 'dompurify'
 import 'katex/dist/katex.min.css'
@@ -65,7 +66,7 @@ const rawHtmlAsText = {
     return escapeHtml(value)
   },
   image(href: string, _title: string | null, text: string) {
-    const label = `图片：${text || '查看图片'}`
+    const label = t('chat.image.label', { name: text || t('chat.image.view') })
     try {
       const url = new URL(href, window.location.href)
       if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {

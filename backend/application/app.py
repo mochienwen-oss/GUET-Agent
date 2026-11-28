@@ -3,7 +3,7 @@ import os
 
 from core import platform_boot  # noqa: F401 — 必须在任何 SQLAlchemy 导入之前
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -18,7 +18,7 @@ from routers import admin as admin_router, auth as auth_router, chat as chat_rou
 from routers import campus_query as campus_query_router
 from routers import campus_schedule as campus_schedule_router
 from routers import files as files_router, memories as memories_router, ppt as ppt_router
-from routers import admin_review
+from routers import admin_review, portal as portal_router
 
 
 app = FastAPI(title="校园知识库助手 API", version="3.0.0", lifespan=lifespan)
@@ -55,6 +55,7 @@ app.include_router(files_router.router, prefix="/api", tags=["files"])
 app.include_router(campus_query_router.router, prefix="/api", tags=["campus"])
 app.include_router(campus_schedule_router.router, prefix="/api", tags=["campus"])
 app.include_router(memories_router.router, prefix="/api", tags=["memories"])
+app.include_router(portal_router.router, prefix="/api", tags=["portal"])
 app.include_router(admin_router.router, prefix="/api/admin", tags=["admin"])
 app.include_router(admin_review.router, prefix="/api/admin/review", tags=["review"])
 

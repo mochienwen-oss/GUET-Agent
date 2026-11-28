@@ -17,9 +17,7 @@
 //   - variant='light'：强制白线。用于「浅色主题里的深色底」场景 ——
 //     登录封面、欢迎横幅都是深紫底，若按主题判定会被错误压暗，
 //     深线落在深紫上等于隐形。这正是 hero 图标"显示效果不好"的根因。
-import { computed } from 'vue'
-
-const props = withDefaults(defineProps<{ size?: number; variant?: 'auto' | 'light' }>(),
+withDefaults(defineProps<{ size?: number; variant?: 'auto' | 'light' }>(),
   { size: 32, variant: 'auto' })
 </script>
 

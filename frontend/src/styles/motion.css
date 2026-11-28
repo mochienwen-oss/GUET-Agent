@@ -1,0 +1,145 @@
+/* ============================================================================
+ * motion.css —— 全站精细动效与微交互关键帧
+ *
+ * 规则：动效服务于空间关系、可预期的回弹感（无夸张弹性/弹簧过冲）与状态反馈。
+ *       只过渡 transform / opacity / grid-template-rows / 颜色属性，严禁布局尺寸过渡。
+ * ========================================================================== */
+
+@keyframes ui-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes ui-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ui-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@keyframes ui-pop-origin {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+}
+
+@keyframes ui-sheet-rise {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ui-shimmer {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 正在上课状态指示点：克制的呼吸透明微缩，不做夸张涟漪圈 */
+@keyframes ui-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+.live-dot {
+  animation: ui-live-pulse 2.2s ease-in-out infinite;
+}
+
+/* 顺滑零抖动内联展开（课表点选详情 / 折叠区） */
+.collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--base) var(--ease-sheet),
+    opacity var(--fast) var(--ease);
+}
+.collapse-grid.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.collapse-grid__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 正在生成：三滴水 squash & stretch */
+@keyframes ui-drop {
+  0%,
+  60%,
+  100% {
+    transform: scale(1, 1) translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: scale(0.86, 1.18) translateY(-2px);
+    opacity: 1;
+  }
+}
+
+.thinking {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 12px;
+}
+.thinking .drop {
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  animation: ui-drop 1.5s var(--ease) infinite backwards;
+}
+.thinking .drop:nth-child(2) {
+  animation-delay: 0.14s;
+}
+.thinking .drop:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+/* 尊重系统减弱动态效果 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .thinking .drop {
+    animation-duration: 1.5s !important;
+    animation-iteration-count: infinite !important;
+  }
+
+  .live-dot {
+    animation-duration: 2.2s !important;
+    animation-iteration-count: infinite !important;
+  }
+}

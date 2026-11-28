@@ -1,5 +1,6 @@
 fastapi
 uvicorn[standard]
+websockets>=14
 sqlalchemy>=2.0
 psycopg[binary,pool]
 redis

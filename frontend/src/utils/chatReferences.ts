@@ -1,5 +1,6 @@
-import type { RetrievedDoc } from '../types/chat'
-import { renderMarkdown } from './markdown'
+import { t } from '@/locales'
+import type { RetrievedDoc } from '@/features/chat/types'
+import { renderMarkdown } from '@/utils/markdown'
 
 /** Render only server-known references; code and ordinary Markdown links stay literal. */
 export function renderCitedAnswer(text: string, sources: RetrievedDoc[]) {
@@ -28,7 +29,7 @@ export function renderCitedAnswer(text: string, sources: RetrievedDoc[]) {
       button.className = 'answer-citation'
       button.dataset.citationId = match[1]
       button.textContent = match[1].slice(1)
-      button.setAttribute('aria-label', `查看来源 ${match[1].slice(1)}：${source.title || source.source}`)
+      button.setAttribute('aria-label', t('chat.reference.aria', { no: match[1].slice(1), title: source.title || source.source }))
       fragment.append(button)
       end = match.index! + match[0].length
     }

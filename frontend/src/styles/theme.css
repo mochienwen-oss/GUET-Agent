@@ -1,0 +1,188 @@
+/* ============================================================================
+ * theme.css —— 第 2 层：语义 token
+ *
+ * 规则：这一层**只有含义，没有值**（值随主题切换），命名 --<语义>。
+ *       业务组件只认这里。主题 = 换一份映射，不新增选择器。
+ *       落地时同时打 data-theme 与 .dark（Element Plus 只认后者）。
+ * ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ── 表面与描边 ─────────────────────────────────────────────────────── */
+  --bg: var(--p-neutral-25);            /* 清透浅灰底层 */
+  --sidebar: var(--p-neutral-50);       /* 侧栏柔和冷灰 */
+  --surface: var(--p-neutral-0);        /* 纯净白卡片面 */
+  --surface-2: var(--p-neutral-75);     /* 二级控件面 */
+  --surface-3: var(--p-neutral-100);    /* 三级按压/胶囊底 */
+  --border: var(--p-neutral-200);
+  --border-strong: var(--p-neutral-300);
+  --scrim: var(--p-scrim-light);
+
+  /* ── 文字 ───────────────────────────────────────────────────────────── */
+  --text: var(--p-neutral-800);
+  --text-muted: var(--p-neutral-700);
+  --text-faint: var(--p-neutral-600);
+  --text-on-accent: var(--p-neutral-0);
+  --paper: var(--p-neutral-0);
+
+  /* ── 结构色：可点、选中、链接、焦点环 ───────────────────────────────── */
+  --accent: var(--p-navy-800);
+  --accent-hover: var(--p-navy-600);
+  --accent-soft: var(--p-navy-100);
+  --accent-ink: var(--p-navy-700);
+  --accent-border: var(--p-navy-350);
+
+  /* ── 实底主操作 ─────────────────────────────────────────────────────── */
+  --brand-navy: var(--p-navy-800);
+  --brand-navy-hover: var(--p-navy-600);
+
+  /* ── 数据色：数字、刻度、教室号 ──────────────────────────────────────── */
+  --data: var(--p-amber-700);
+  --data-fill: var(--p-amber-400);
+  --data-soft: var(--p-amber-100);
+
+  /* ── 印章 / 进行中 / 危险 ───────────────────────────────────────────── */
+  --seal: var(--p-red-600);
+  --seal-soft: var(--p-red-100);
+
+  --danger: var(--p-red-600);
+  --success: var(--p-green-700);
+  --success-fill: var(--p-green-500);
+  --warn: var(--p-amber-700);
+
+  /* ── 分区淡彩 ───────────────────────────────────────────────────────── */
+  --tint-blue: var(--p-tint-blue);
+  --tint-indigo: var(--p-tint-indigo);
+  --tint-orange: var(--p-tint-orange);
+  --tint-red: var(--p-tint-red);
+
+  /* ── 品牌色带 ───────────────────────────────────────────────────────── */
+  --band-1: var(--p-band-1);
+  --band-2: var(--p-band-2);
+  --band-3: var(--p-band-3);
+  --band-4: var(--p-band-4);
+
+  /* ── 阴影 ───────────────────────────────────────────────────────────── */
+  --shadow-xs: var(--p-shadow-xs-light);
+  --shadow-md: var(--p-shadow-md-light);
+  --shadow-lg: var(--p-shadow-lg-light);
+
+  /* ── 动效 ───────────────────────────────────────────────────────────── */
+  --ease: var(--p-ease-out);
+  --ease-sheet: var(--p-ease-sheet);
+  --fast: var(--p-duration-fast);
+  --base: var(--p-duration-base);
+  --slow: var(--p-duration-slow);
+
+  /* ── 字体与阶梯 ─────────────────────────────────────────────────────── */
+  --font: var(--p-font-sans);
+  --font-serif: var(--p-font-serif);
+  --font-mono: var(--p-font-mono);
+
+  --fs-caption: var(--p-font-11);
+  --fs-footnote: var(--p-font-12);
+  --fs-small: var(--p-font-13);
+  --fs-body: var(--p-font-14);
+  --fs-lead: var(--p-font-15);
+  --fs-subtitle: var(--p-font-16);
+  --fs-title: var(--p-font-20);
+  --fs-heading: var(--p-font-24);
+  --fs-display: var(--p-font-32);
+
+  --lh-tight: var(--p-lh-tight);
+  --lh-body: var(--p-lh-body);
+  --lh-read: var(--p-lh-read);
+
+  /* ── 间距 ───────────────────────────────────────────────────────────── */
+  --space-1: var(--p-space-1);
+  --space-2: var(--p-space-2);
+  --space-3: var(--p-space-3);
+  --space-4: var(--p-space-4);
+  --space-5: var(--p-space-5);
+  --space-6: var(--p-space-6);
+  --space-8: var(--p-space-8);
+  --space-10: var(--p-space-10);
+  --space-12: var(--p-space-12);
+  --space-16: var(--p-space-16);
+
+  /* ── 圆角 ───────────────────────────────────────────────────────────── */
+  --radius-chip: var(--p-radius-chip);
+  --radius-sm: var(--p-radius-sm);
+  --radius-md: var(--p-radius-md);
+  --radius-lg: var(--p-radius-lg);
+  --radius-xl: var(--p-radius-xl);
+  --radius-2xl: var(--p-radius-2xl);
+  --radius-pill: var(--p-radius-pill);
+
+  /* ── 层级 ───────────────────────────────────────────────────────────── */
+  --z-sticky: var(--p-z-sticky);
+  --z-overlay: var(--p-z-overlay);
+  --z-modal: var(--p-z-modal);
+  --z-toast: var(--p-z-toast);
+
+  /* ── 结构尺寸 ───────────────────────────────────────────────────────── */
+  --sidebar-w: var(--p-sidebar-w);
+  --admin-side-w: var(--p-admin-side-w);
+  --header-h: var(--p-header-h);
+  --tap: var(--p-tap);
+  --container: var(--p-container);
+  --container-wide: var(--p-container-wide);
+  --measure: var(--p-measure);
+  --msg-col: var(--p-msg-col);
+}
+
+/* ── 主题：深邃 OLED 暗色 ─────────────────────────────────────────────── */
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: var(--p-night-950);
+  --sidebar: var(--p-night-900);
+  --surface: var(--p-night-800);
+  --surface-2: var(--p-night-750);
+  --surface-3: var(--p-night-700);
+  --border: var(--p-night-600);
+  --border-strong: var(--p-night-500);
+  --scrim: var(--p-scrim-dark);
+
+  --text: var(--p-night-50);
+  --text-muted: var(--p-night-100);
+  --text-faint: var(--p-night-200);
+  --text-on-accent: var(--p-neutral-0);
+  --paper: var(--p-neutral-0);
+
+  --accent: var(--p-navy-500);
+  --accent-hover: var(--p-navy-600);
+  --accent-soft: var(--p-navy-150);
+  --accent-ink: var(--p-navy-400);
+  --accent-border: var(--p-navy-200);
+
+  --brand-navy: var(--p-navy-500);
+  --brand-navy-hover: var(--p-navy-600);
+
+  --data: var(--p-amber-400);
+  --data-fill: var(--p-amber-400);
+  --data-soft: var(--p-amber-900);
+
+  --seal: var(--p-red-400);
+  --seal-soft: var(--p-red-900);
+
+  --danger: var(--p-red-400);
+  --success: var(--p-green-500);
+  --success-fill: var(--p-green-500);
+  --warn: var(--p-amber-400);
+
+  --tint-blue: var(--p-tint-blue-dark);
+  --tint-indigo: var(--p-tint-indigo-dark);
+  --tint-orange: var(--p-tint-orange-dark);
+  --tint-red: var(--p-tint-red-dark);
+
+  --band-1: var(--p-band-1);
+  --band-2: var(--p-navy-500);
+  --band-3: var(--p-band-3-dark);
+  --band-4: var(--p-band-4);
+
+  --shadow-xs: var(--p-shadow-xs-dark);
+  --shadow-md: var(--p-shadow-md-dark);
+  --shadow-lg: var(--p-shadow-lg-dark);
+}

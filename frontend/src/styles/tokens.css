@@ -1,0 +1,178 @@
+/* ============================================================================
+ * tokens.css —— 第 1 层：原始值（primitive）
+ *
+ * 规则：这一层**只有值，没有含义**，命名一律 --p-<类>-<刻度>。
+ *       业务组件禁止直接引用这里的颜色；只允许直接引用间距 / 字号 / 圆角阶梯。
+ *       语义映射在 theme.css。
+ * ========================================================================== */
+
+@font-face {
+  font-family: 'Outfit';
+  src: url('/fonts/outfit-latin-wght.woff2') format('woff2-variations');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* ── 字体族（iOS PingFang SC / Android Noto Sans SC / Outfit 数字西文） ── */
+  --p-font-sans: 'Outfit', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    'Segoe UI', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  --p-font-serif: var(--p-font-sans);
+  --p-font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* ── 字号阶梯（9 档，严格锁定） ────────────────────────────────────────── */
+  --p-font-11: 11px;  /* caption  · 徽标、节次、状态 */
+  --p-font-12: 12px;  /* footnote · 次要说明、辅助标 */
+  --p-font-13: 13px;  /* small    · 界面默认小字 */
+  --p-font-14: 14px;  /* body     · 正文与控件 */
+  --p-font-15: 15px;  /* lead     · 消息与列表主文字 */
+  --p-font-16: 16px;  /* subtitle · 区块标题 / 移动端防放大输入框字号 */
+  --p-font-20: 20px;  /* title    · 页面内标题 */
+  --p-font-24: 24px;  /* heading  · 页面主标题 */
+  --p-font-32: 32px;  /* display  · 欢迎主标 */
+
+  /* ── 字重（4 档） ─────────────────────────────────────────────────────── */
+  --p-weight-regular: 400;
+  --p-weight-medium: 500;
+  --p-weight-semibold: 600;
+  --p-weight-bold: 700;
+
+  /* ── 行高（3 档） ─────────────────────────────────────────────────────── */
+  --p-lh-tight: 1.25;   /* 标题 */
+  --p-lh-body: 1.65;    /* 界面正文 */
+  --p-lh-read: 1.78;    /* 长回答阅读 */
+
+  /* ── 间距阶梯（4 的倍数） ─────────────────────────────────────────────── */
+  --p-space-1: 4px;
+  --p-space-2: 8px;
+  --p-space-3: 12px;
+  --p-space-4: 16px;
+  --p-space-5: 20px;
+  --p-space-6: 24px;
+  --p-space-8: 32px;
+  --p-space-10: 40px;
+  --p-space-12: 48px;
+  --p-space-16: 64px;
+
+  /* ── 圆角阶梯（iOS HIG / Android M3 硬件曲率呼应） ─────────────────────── */
+  --p-radius-chip: 6px;   /* 小标签、课程微格 */
+  --p-radius-sm: 8px;     /* 小按钮、次级控件 */
+  --p-radius-md: 10px;    /* 输入框、列表项 */
+  --p-radius-lg: 12px;    /* 卡片、胶囊 */
+  --p-radius-xl: 16px;    /* 气泡、浮层卡片 */
+  --p-radius-2xl: 20px;   /* 底部抽屉、对话框 */
+  --p-radius-pill: 999px; /* 胶囊 / 圆形按钮 */
+
+  /* ── 时长与自然缓动曲线 ───────────────────────────────────────────────── */
+  --p-duration-fast: 150ms;
+  --p-duration-base: 230ms;
+  --p-duration-slow: 320ms;
+  --p-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --p-ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* ── 层级（4 层） ─────────────────────────────────────────────────────── */
+  --p-z-sticky: 100;
+  --p-z-overlay: 900;
+  --p-z-modal: 1000;
+  --p-z-toast: 1100;
+
+  /* ── 结构尺寸 ─────────────────────────────────────────────────────────── */
+  --p-sidebar-w: 252px;
+  --p-admin-side-w: 0px;
+  --p-header-h: 52px;
+  --p-header-h-sm: 52px;
+  --p-tap: 44px;              /* iOS HIG 44pt / Android 48dp 最小触控基准 */
+  --p-container: 1080px;
+  --p-container-wide: 1440px;
+  --p-measure: 72ch;
+  --p-msg-col: 740px;
+
+  /* ══════════════════════════════════════════════════════════════════════
+   * 色板：Crisp Native Mobile（清透纯白微灰 + OLED 深邃炭青 + 桂电钴蓝）
+   * ══════════════════════════════════════════════════════════════════════ */
+
+  /* 中性 —— 清透浅灰微蓝底座（参考 iOS systemGroupedBackground） */
+  --p-neutral-0: #ffffff;
+  --p-neutral-25: #f4f5f7;
+  --p-neutral-50: #eef0f4;
+  --p-neutral-75: #f1f3f6;
+  --p-neutral-100: #e5e8ef;
+  --p-neutral-200: #e3e7ee;
+  --p-neutral-300: #cdd4e0;
+  --p-neutral-600: #667185;
+  --p-neutral-700: #4c5565;
+  --p-neutral-800: #11141a;
+
+  /* 中性 —— 深邃 OLED 暗色底座 */
+  --p-night-950: #0b0d11;
+  --p-night-900: #101319;
+  --p-night-850: #12161d;
+  --p-night-800: #161b24;
+  --p-night-750: #1e2430;
+  --p-night-700: #272f3e;
+  --p-night-600: #232a37;
+  --p-night-500: #333d4f;
+  --p-night-200: #8490a3;
+  --p-night-100: #a3aec0;
+  --p-night-50: #f2f5f9;
+
+  /* 桂电钴蓝 —— 结构色（主操作 / 选中态 / 链接 / 焦点环） */
+  --p-navy-900: #12284c;
+  --p-navy-800: #1e4078;
+  --p-navy-700: #183566;
+  --p-navy-600: #29549c;
+  --p-navy-500: #3162b5;
+  --p-navy-400: #8cb4fa;
+  --p-navy-350: #c3d5f2;
+  --p-navy-200: #283e61;
+  --p-navy-150: #182336;
+  --p-navy-100: #eaf0fa;
+
+  /* 校旗琥珀橙 —— 数据色（只给节次、教室号与数值） */
+  --p-amber-900: #2b1f0e;
+  --p-amber-700: #b35900;
+  --p-amber-400: #f08c00;
+  --p-amber-100: #fff3e0;
+
+  /* 珊瑚朱红 —— 进行中状态 / 警告 / 未读角标 */
+  --p-red-900: #33181a;
+  --p-rose-800: #a63258;
+  --p-red-600: #d9383a;
+  --p-red-400: #f26d6f;
+  --p-red-100: #feeceb;
+
+  /* 翡翠绿 —— 在线 / 成功 */
+  --p-green-800: #136c50;
+  --p-green-700: #167c5b;
+  --p-green-500: #2bb67d;
+
+  /* 分区淡彩（浅色 / 深色） */
+  --p-tint-blue: #edf2fa;
+  --p-tint-indigo: #eef0fa;
+  --p-tint-orange: #fff4e3;
+  --p-tint-red: #feeced;
+  --p-tint-blue-dark: #162030;
+  --p-tint-indigo-dark: #192033;
+  --p-tint-orange-dark: #281f12;
+  --p-tint-red-dark: #2c191b;
+
+  /* 品牌色带 */
+  --p-band-1: #12284c;
+  --p-band-2: #1e4078;
+  --p-band-3: #3162b5;
+  --p-band-3-dark: #5e8fe0;
+  --p-band-4: #f08c00;
+
+  /* 遮罩 */
+  --p-scrim-light: rgba(15, 20, 30, 0.34);
+  --p-scrim-dark: rgba(4, 6, 10, 0.64);
+
+  /* 清透冷影 */
+  --p-shadow-xs-light: 0 1px 2px rgba(15, 20, 30, 0.05);
+  --p-shadow-md-light: 0 6px 20px -4px rgba(15, 20, 30, 0.08);
+  --p-shadow-lg-light: 0 18px 44px -10px rgba(15, 20, 30, 0.14);
+  --p-shadow-xs-dark: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --p-shadow-md-dark: 0 6px 20px -4px rgba(0, 0, 0, 0.55);
+  --p-shadow-lg-dark: 0 18px 44px -10px rgba(0, 0, 0, 0.7);
+}

@@ -1,22 +1,13 @@
 import { createApp } from 'vue'
-import { createPinia } from 'pinia'
-import './style.css'
 import App from './App.vue'
-import router from './router'
-import { useThemeStore } from './store/theme'
-import { initDevMock } from './mock/devMock'
-import { installCampus } from './store/campus'
 
-const app = createApp(App)
-const pinia = createPinia()
-app.use(pinia)
-app.use(router)
+// ★ 样式引入顺序是硬要求：
+//   1) Element Plus 的样式（当前只用 ElConfigProvider，不需要任何 EP 样式；
+//      启用 EP 组件时，把对应 theme-chalk 样式 import 到这一行之前）；
+//   2) 再加载我们的 token 层 —— element-bridge.css 靠后加载才能覆盖 EP 变量。
+//   反过来写，EP 的默认色会盖掉 token，且深色主题下的浮层会是白的。
+import './styles/index.css'
 
-// 尽早应用主题，避免首屏闪烁
-useThemeStore(pinia).init()
-// 开发环境：若上次启用了预览模式，则恢复前端 Mock
-initDevMock()
-// 校园服务：课表缓存恢复 + 会话任务状态监听（查询走服务端 HTTP）
-installCampus(pinia)
+import { bootstrap } from './app/bootstrap'
 
-app.mount('#app')
+bootstrap(createApp(App))
