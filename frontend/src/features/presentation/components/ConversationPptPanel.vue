@@ -1,19 +1,23 @@
 <template>
-  <section ref="workspaceElement" class="ppt-workspace" :class="[`mobile-${mobilePane}`, { 'is-compact': compact }]" :style="panelStyle" :aria-label="$t('presentation.workspace.aria.root')">
-    <div class="mobile-switch" :aria-label="$t('presentation.workspace.aria.switch')">
-      <button :aria-pressed="mobilePane === 'chat'" @click="mobilePane = 'chat'">{{ $t('presentation.workspace.pane.chat') }}</button>
-      <button :aria-pressed="mobilePane === 'pages'" @click="mobilePane = 'pages'">{{ $t('presentation.workspace.pane.pages') }}<span v-if="slides.length"> · {{ slides.length }}</span></button>
-    </div>
-
-    <WorkspaceChat v-model:draft="draft" :task="task" :task-id="props.taskId" :loading="loading" :busy="busy" :pause-in-progress="pauseInProgress" :can-resume="canResume" :error="error" :operation-label="operationLabel" :outline-text="outlineText" :pending-message="pendingMessage" :attached="attached" :pending-files="pendingFiles" :selected-slide="selectedSlide" :selected-index="selectedIndex" @send="send()" @approve="approve" @resume="resume" @pause="pauseCreation" @open-outline="openOutline" @open-page="openUpdatedPage" @clear-selection="choosePage(null)" @pick-files="addFiles" @remove-pending="removePendingFile" />
-
-    <div class="panel-separator chat-divider" role="separator" tabindex="0" :aria-label="$t('presentation.workspace.aria.dividerChat')" aria-orientation="vertical" aria-controls="ppt-creation-chat" :aria-valuenow="widths.chat" :aria-valuemin="panelBounds('chat').min" :aria-valuemax="panelBounds('chat').max" @pointerdown="startResize($event, 'chat')" @keydown="resizeKey($event, 'chat')" />
-
+  <section ref="workspaceElement" class="ppt-workspace" :class="{ 'is-compact': compact }" :style="panelStyle" :aria-label="$t('presentation.workspace.aria.root')">
     <section class="presentation-editor" :aria-label="$t('presentation.workspace.aria.editor')">
       <header class="editor-header">
         <div class="work-title"><h1 :title="title">{{ title }}</h1><span class="save-status"><Icon :name="busy ? 'refresh' : 'check'" :size="14" />{{ pauseInProgress ? $t('presentation.workspace.status.pausing') : busy ? $t('presentation.workspace.status.working') : task?.stage === 'paused' ? $t('presentation.workspace.status.paused') : task ? $t('presentation.workspace.status.saved') : $t('presentation.workspace.status.idle') }}</span><span v-if="task?.revision" class="version-label">{{ $t('presentation.workspace.status.version', { n: task.revision }) }}</span></div>
         <div class="header-actions"><button v-if="canRequestExport" class="primary-action" :disabled="busy || loading" @click="requestExport">{{ $t('presentation.workspace.action.requestExport') }}</button><button v-if="canDownload" class="primary-action download-action" :disabled="busy || downloading || !!task?.stale_slide_ids?.length" @click="download"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" /></svg>{{ downloading ? $t('presentation.workspace.action.preparing') : task?.stage === 'draft' ? $t('presentation.workspace.action.confirmDownload') : $t('presentation.workspace.action.download') }}</button></div>
+          <button class="icon-button close-panel" type="button" :aria-label="$t('chat.ppt.closePanel')" @click="emit('close')"><Icon name="close" :size="18" /></button>
       </header>
+      <div v-if="loading || busy || error || task?.background_error || (task?.stage === 'await_design' && task.pending_user) || canResume" class="work-status" aria-live="polite">
+        <p v-if="error || task?.background_error" class="work-error" role="alert">{{ error || task?.background_error }}</p>
+        <template v-else-if="loading || busy">
+          <p>{{ task?.progress?.label || $t('presentation.workspace.status.working') }}</p>
+          <button v-if="task?.can_pause" type="button" class="quiet-button" :disabled="pauseInProgress" @click="pauseCreation">{{ $t('presentation.workspace.composer.pause') }}</button>
+        </template>
+        <template v-else-if="task?.stage === 'await_design' && task.pending_user">
+          <p>{{ task.pending_user.question || task.pending_user.action_hint }}</p>
+          <button v-if="task.pending_user.action_message && task.pending_user.confirmation_id" class="primary-action" type="button" @click="approve">{{ task.pending_user.action_label || $t('common.action.confirm') }}</button>
+        </template>
+        <button v-if="canResume" type="button" class="quiet-button" @click="resume">{{ $t('presentation.workspace.chat.resume') }}</button>
+      </div>
       <div class="editor-toolbar"><div class="canvas-tabs" role="tablist" :aria-label="$t('presentation.workspace.toolbar.tabs')"><button role="tab" :aria-selected="view === 'page'" @click="view = 'page'">{{ $t('presentation.workspace.toolbar.page') }}</button><button role="tab" :aria-selected="view === 'outline'" @click="view = 'outline'">{{ $t('presentation.workspace.toolbar.outline') }}</button></div><div v-if="view === 'page' && livePages.length" class="page-version-switch" :aria-label="$t('presentation.workspace.toolbar.versionSwitch')"><button v-if="savedSlides.length" :aria-pressed="!showingLive" @click="pageVersion = 'saved'">{{ $t('presentation.workspace.toolbar.saved') }}</button><button :aria-pressed="showingLive" @click="pageVersion = 'live'">{{ $t('presentation.workspace.toolbar.live') }}</button></div><button v-if="view === 'page' && currentSlide" class="quiet-button text-edit-toggle" :aria-pressed="editingTexts" :disabled="showingLive" :title="showingLive ? $t('presentation.workspace.toolbar.editTitleLive') : $t('presentation.workspace.toolbar.editTitle')" @click="toggleTextEditor"><Icon name="edit" :size="15" />{{ editingTexts ? $t('presentation.workspace.toolbar.editCollapse') : $t('presentation.workspace.toolbar.edit') }}</button><button class="quiet-button source-toggle" :aria-expanded="showSources" @click="showSources = !showSources"><Icon name="folder" :size="16" />{{ $t('presentation.workspace.toolbar.sources') }}<span v-if="task?.materials?.length"> {{ task.materials.length }}</span></button></div>
       <div ref="editorBodyElement" class="editor-body" :class="{ 'sources-overlay': sourcesOverlay }">
         <WorkspaceRail v-if="view === 'page'" :slides="slides" :current-index="canvasIndex" :can-reorder="canReorder" :preview="slidePreview" @select="showPage" @reorder="onReorder" />
@@ -27,7 +31,10 @@
           <WorkspaceOutline v-else v-model:editing="outlineEditing" v-model:draft="outlineDraft" :outline-text="outlineText" :changed="outlineChanged" :busy="busy" :loading="loading" :has-live-outline="!!task?.live_outline" @edit="editOutline" @cancel="cancelOutlineEdit" @submit="submitOutline" />
         </div>
         <template v-if="showSources"><div class="panel-separator sources-divider" role="separator" tabindex="0" :aria-label="$t('presentation.workspace.aria.dividerSources')" aria-orientation="vertical" aria-controls="ppt-materials-panel" :aria-valuenow="widths.sources" :aria-valuemin="panelBounds('sources').min" :aria-valuemax="panelBounds('sources').max" @pointerdown="startResize($event, 'sources')" @keydown="resizeKey($event, 'sources')" />
-        <WorkspaceMaterials :task="task" @close="showSources = false" />
+        <WorkspaceMaterials :task="task" @close="showSources = false">
+          <input ref="materialPicker" hidden type="file" multiple accept=".txt,.md,.docx,.pdf,.csv,.xlsx,.png,.jpg,.jpeg,.webp" @change="addMaterials" />
+          <button type="button" class="quiet-button" :disabled="busy || !task" @click="materialPicker?.click()"><Icon name="plus" :size="15" />{{ $t('presentation.workspace.composer.attach') }}</button>
+        </WorkspaceMaterials>
 </template>
       </div>
     </section>
@@ -39,29 +46,26 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/common/Icon.vue'
 import WorkspaceCanvas from '@/features/presentation/components/WorkspaceCanvas.vue'
-import WorkspaceChat from '@/features/presentation/components/WorkspaceChat.vue'
 import WorkspaceMaterials from '@/features/presentation/components/WorkspaceMaterials.vue'
 import WorkspaceOutline from '@/features/presentation/components/WorkspaceOutline.vue'
 import WorkspaceRail from '@/features/presentation/components/WorkspaceRail.vue'
 import WorkspaceTextEditor from '@/features/presentation/components/WorkspaceTextEditor.vue'
-import { usePresentationStore } from '@/features/presentation/store'
 import { usePptPreview } from '@/features/presentation/composables/usePptPreview'
 import { usePptPanels } from '@/features/presentation/composables/usePptPanels'
-import { confirmPresentation, continuePresentation, pausePresentation, createPresentationChat, getPresentation, getPresentationBlob,
+import { confirmPresentation, continuePresentation, pausePresentation, getPresentation, getPresentationBlob,
   getPresentationDownload, getPageTexts, reorderPresentationPages, savePageTexts, selectPresentationSlide,
   sendPresentationMessage, uploadPresentationMaterials } from '@/features/presentation/api'
-import type { PptChatAttachment, PptChatMessage, PptMessageRequest, PptPageText, PptSlide, PptTaskStatus } from '@/features/presentation/types'
+import type { PptPageText, PptSlide, PptTask, PptTaskStatus } from '@/features/presentation/types'
 
-const props = defineProps<{ taskId: string }>()
-const emit = defineEmits<{ (e: 'created', id: string): void }>()
+const props = defineProps<{ taskId: string; runningTurn: boolean }>()
+const emit = defineEmits<{ close: []; reply: [string] }>()
 const { t } = useI18n()
-const ppt = usePresentationStore()
-const task = computed(() => ppt.task), savedSlides = computed(() => task.value?.slides || [])
+const task = ref<PptTask | null>(null), savedSlides = computed(() => task.value?.slides || [])
 const livePages = computed(() => task.value?.live_pages || []), pageVersion = ref<'saved' | 'live'>('saved')
 const showingLive = computed(() => !!livePages.value.length && (pageVersion.value === 'live' || !savedSlides.value.length))
 const slides = computed<PptSlide[]>(() => showingLive.value ? livePages.value.map(page => ({ slide_id: page.slide_id, title: page.title, kind: 'live' })) : savedSlides.value)
-const draft = ref(''), pendingFiles = ref<File[]>([]), attached = ref<PptChatAttachment[]>([])
-const submitting = ref(false), loading = ref(false), downloading = ref(false), error = ref(''), operationLabel = ref('')
+const materialPicker = ref<HTMLInputElement>()
+const submitting = ref(false), loading = ref(false), downloading = ref(false), error = ref('')
 const requestingPause = ref(false)
 const pauseInProgress = computed(() => requestingPause.value || !!(task.value?.background_running && task.value.pause_requested))
 const busy = computed(() => submitting.value || !!task.value?.background_running || task.value?.stage === 'generating')
@@ -70,50 +74,49 @@ const editingTexts = ref(false), textUnits = ref<PptPageText[]>([]), textDraft =
 const textLoading = ref(false), savingTexts = ref(false)
 const canReorder = computed(() => !busy.value && !showingLive.value && slides.value.length > 1 && slides.value.every(slide => !!slide.slide_id))
 const textChanged = computed(() => textUnits.value.some(unit => (textDraft.value[unit.id] ?? '').trim() !== unit.text.trim()))
-const pendingMessage = ref<PptChatMessage | null>(null), selectedId = ref<string | null>(null), canvasId = ref<string | null>(null)
+const selectedId = ref<string | null>(null), canvasId = ref<string | null>(null)
 const canvasOrdinal = ref(0)
-const mobilePane = ref<'chat' | 'pages'>('chat'), view = ref<'page' | 'outline'>('page'), showSources = ref(false), outlineDraft = ref('')
+const view = ref<'page' | 'outline'>('page'), showSources = ref(false), outlineDraft = ref('')
 const outlineEditing = ref(false), outlineBase = ref('')
 const outlineText = computed(() => task.value?.live_outline || task.value?.outline || '')
 const outlineChanged = computed(() => outlineEditing.value && outlineText.value !== outlineBase.value)
 const workspaceElement = ref<HTMLElement | null>(null), editorBodyElement = ref<HTMLElement | null>(null)
 const { widths, compact, sourcesOverlay, style: panelStyle, bounds: panelBounds, start: startResize, keydown: resizeKey } = usePptPanels(workspaceElement, editorBodyElement, () => view.value === 'page', () => showSources.value)
 const title = computed(() => task.value?.title || task.value?.brief?.goal || t('presentation.workspace.untitled'))
-const selectedIndex = computed(() => savedSlides.value.findIndex(slide => slide.slide_id === selectedId.value))
-const selectedSlide = computed(() => selectedIndex.value >= 0 ? savedSlides.value[selectedIndex.value] : null)
 const canvasIndex = computed(() => { const index = slides.value.findIndex(slide => slide.slide_id === canvasId.value); return index >= 0 ? index : Math.max(0, Math.min(canvasOrdinal.value, slides.value.length - 1)) })
 const currentSlide = computed(() => slides.value[canvasIndex.value])
 const canDownload = computed(() => !!(savedSlides.value.length || task.value?.pages) && ['draft', 'ready'].includes(task.value?.stage || ''))
 const canRequestExport = computed(() => !!task.value && !savedSlides.value.length && livePages.value.length > 0 && ['dialogue', 'paused', 'failed'].includes(task.value.stage || ''))
 const { previewImages, livePreviewImages, previewError } = usePptPreview(() => task.value)
 function slidePreview(id?: string) { return id ? (showingLive.value ? livePreviewImages.value : previewImages.value)[id] : undefined }
-let mounted = true, viewRun = 0, selectionRun = 0, stateEpoch = 0, pollBusy = false, createdTaskId = ''
+let mounted = true, viewRun = 0, selectionRun = 0, stateEpoch = 0, pollBusy = false
 let pollTimer: ReturnType<typeof setInterval> | undefined
 
 function apply(status: PptTaskStatus) {
   if (!mounted) return
   if (task.value?.taskId === status.task_id && (task.value.revision || 0) > status.revision) return
   stateEpoch++
-  ppt.accept(status)
+  task.value = { ...status, taskId: status.task_id }
+  const history = status.chat_messages || []
+  const latest = history[history.length - 1]
+  emit('reply', latest?.role === 'assistant' && !status.background_running ? latest.content : '')
+  if (status.stage === 'await_design' && (status.live_outline || status.outline)) view.value = 'outline'
   const ids = new Set((status.slides || []).map(slide => slide.slide_id))
   if (selectedId.value && !ids.has(selectedId.value)) selectedId.value = null
   for (const page of status.live_pages || []) ids.add(page.slide_id)
   if (!status.live_pages?.length) pageVersion.value = 'saved'
   if (canvasId.value && !ids.has(canvasId.value)) canvasId.value = null
-  const lastUser = [...(status.chat_messages || [])].reverse().find(message => message.role === 'user')
-  if (pendingMessage.value && lastUser?.content === pendingMessage.value.content) pendingMessage.value = null
+
 }
 watch(outlineText, outline => {
   if (outlineEditing.value && outlineDraft.value !== outlineBase.value) return
   outlineBase.value = outline; outlineDraft.value = outline
 })
 watch(() => props.taskId, async id => {
-  if (id && id === createdTaskId && task.value?.taskId === id) return
   const run = ++viewRun
   requestingPause.value = false
-  error.value = ''; draft.value = ''; pendingFiles.value = []; attached.value = []; pendingMessage.value = null
-  mobilePane.value = 'chat'; view.value = 'page'; showSources.value = false
-  ppt.clearTask()
+  error.value = ''; view.value = 'page'; showSources.value = false
+  task.value = null
   if (!id) { loading.value = false; return }
   loading.value = true
   try {
@@ -125,7 +128,6 @@ watch(() => props.taskId, async id => {
 }, { immediate: true })
 
 watch(() => [busy.value, task.value?.stage, task.value?.taskId], () => {
-  ppt.busy = busy.value
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = undefined
   if (!task.value || (!busy.value && task.value.stage !== 'generating')) return
@@ -137,68 +139,53 @@ watch(() => [busy.value, task.value?.stage, task.value?.taskId], () => {
       const status = await getPresentation(id)
       if (mounted && run === viewRun && epoch === stateEpoch && task.value?.taskId === id) {
         apply(status)
-        if (!status.background_running) void ppt.loadList()
       }
     }
     catch (failure: any) { if (run === viewRun) error.value = failure.message || t('presentation.workspace.error.progress') }
     finally { pollBusy = false }
   }, 3000)
 })
-onBeforeUnmount(() => { mounted = false; viewRun++; if (pollTimer) clearInterval(pollTimer); ppt.busy = false })
+onBeforeUnmount(() => { mounted = false; viewRun++; if (pollTimer) clearInterval(pollTimer) })
 
 async function finish(status: PptTaskStatus, run: number) {
   if (!mounted || run !== viewRun) return
   apply(status)
-  if (!status.background_running) pendingMessage.value = null
-  void ppt.loadList()
+
 }
 async function operate(operation: (run: number) => Promise<void>) {
   if (busy.value || loading.value) return
   const run = viewRun
-  submitting.value = true; ppt.busy = true; error.value = ''
+  submitting.value = true; error.value = ''
   try { await operation(run) }
   catch (failure: any) {
     if (run === viewRun && mounted) {
       error.value = failure.message || t('presentation.workspace.error.operation')
-      pendingMessage.value = null
       if (task.value) try { const status = await getPresentation(task.value.taskId); if (run === viewRun) apply(status) } catch {}
     }
-  } finally { if (run === viewRun && mounted) { submitting.value = false; operationLabel.value = '' } }
-}
-async function send(approval = false) {
-  if (!mounted || busy.value || loading.value || (props.taskId && !task.value)) return
-  if (!approval && !draft.value.trim() && !pendingFiles.value.length && !attached.value.length) return
-  const content = approval ? task.value?.pending_user?.action_message || '' : draft.value.trim() || t('presentation.workspace.chat.autoOutlineRequest')
-  if (!content) return
-  const messageSelection = selectedId.value
-  pendingMessage.value = { id: `pending-${Date.now()}`, role: 'user', content, created_at: new Date().toISOString(), attachments: approval ? [] : [...attached.value, ...pendingFiles.value.map((file, i) => ({ material_id: `pending-${i}`, title: file.name }))] }
-  await operate(async run => {
-    if (!task.value) {
-      operationLabel.value = t('presentation.workspace.progress.creating')
-      const created = await createPresentationChat()
-      if (run !== viewRun || !mounted) return
-      createdTaskId = created.task_id; apply(created); emit('created', created.task_id)
-    }
-    const id = task.value!.taskId
-    if (!approval && pendingFiles.value.length) {
-      operationLabel.value = t('presentation.workspace.progress.uploading')
-      const before = new Set((task.value?.materials || []).map(material => material.material_id))
-      const uploaded = await uploadPresentationMaterials(id, pendingFiles.value)
-      if (run !== viewRun || !mounted) return
-      attached.value.push(...uploaded.materials.filter(material => !before.has(material.material_id)).map(material => ({ material_id: material.material_id, title: material.title })))
-      pendingFiles.value = []
-    }
-    const body: PptMessageRequest = { message: content, expected_revision: task.value?.revision || 0, selected_slide_id: messageSelection, attachments: approval ? [] : [...attached.value] }
-    if (task.value?.stage === 'await_design' && task.value.pending_user?.confirmation_id) { body.confirmation_id = task.value.pending_user.confirmation_id; if (approval) body.approved = true }
-    operationLabel.value = ''
-    const status = await sendPresentationMessage(id, body)
-    if (run !== viewRun || !mounted) return
-    if (!approval) { draft.value = ''; attached.value = [] }
-    await finish(status, run)
-  })
+  } finally { if (run === viewRun && mounted) submitting.value = false }
 }
 async function approve() {
-  if (task.value?.pending_user?.confirmation_id) await send(true)
+  const current = task.value
+  const pending = current?.pending_user
+  if (!current || !pending?.confirmation_id || !pending.action_message) return
+  await operate(async run => {
+    await finish(await sendPresentationMessage(current.taskId, {
+      message: pending.action_message!,
+      expected_revision: current.revision || 0,
+      confirmation_id: pending.confirmation_id!,
+      approved: true,
+      selected_slide_id: null,
+      attachments: [],
+    }), run)
+  })
+}
+async function addMaterials(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  const id = task.value?.taskId
+  if (!id || !files.length) return
+  await operate(async run => { await finish(await uploadPresentationMaterials(id, files), run) })
 }
 async function requestExport() {
   if (!task.value || !canRequestExport.value) return
@@ -243,18 +230,20 @@ async function choosePage(id: string | null) {
 }
 function showPage(index: number) { const slide = slides.value[index]; if (slide) { canvasOrdinal.value = index; canvasId.value = slide.slide_id || null; if (!showingLive.value) void choosePage(slide.slide_id || null) } }
 function stepPage(direction: number) { showPage(canvasIndex.value + direction) }
-function openOutline() { view.value = 'outline'; mobilePane.value = 'pages' }
 function editOutline() { outlineBase.value = outlineText.value; outlineDraft.value = outlineText.value; outlineEditing.value = true }
 function cancelOutlineEdit() { outlineEditing.value = false; outlineBase.value = outlineText.value; outlineDraft.value = outlineText.value }
 async function submitOutline() {
-  if (!outlineDraft.value.trim()) return
-  draft.value = t('presentation.workspace.outline.applyPrefix') + outlineDraft.value
-  await choosePage(null); mobilePane.value = 'chat'; await send()
-  if (!draft.value) cancelOutlineEdit()
+  const current = task.value
+  if (!current || !outlineDraft.value.trim()) return
+  await operate(async run => {
+    await finish(await sendPresentationMessage(current.taskId, {
+      message: t('presentation.workspace.outline.applyPrefix') + outlineDraft.value,
+      expected_revision: current.revision || 0, selected_slide_id: null, attachments: [],
+    }), run)
+    cancelOutlineEdit()
+  })
 }
-function addFiles(files: File[]) { pendingFiles.value.push(...files) }
-function removePendingFile(index: number) { pendingFiles.value.splice(index, 1) }
-function openUpdatedPage(slideId: string) { pageVersion.value = 'saved'; void choosePage(slideId); view.value = 'page'; mobilePane.value = 'pages' }
+watch(() => props.runningTurn, running => { if (!running) void refresh() })
 async function toggleTextEditor() {
   if (editingTexts.value) { editingTexts.value = false; return }
   const slide = currentSlide.value, current = task.value
@@ -314,13 +303,17 @@ async function download() {
 </script>
 <style scoped>
 
-.ppt-workspace { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-columns: var(--chat-width, 350px) 8px minmax(0, 1fr); background: var(--surface); }
+.ppt-workspace { height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
+.work-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 16px; color: var(--text-muted); border-bottom: 1px solid var(--border); font-size: 13px; }
+.work-error { color: var(--danger); }
+.close-panel { flex-shrink: 0; }
+.work-title { flex: 1; }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 40px; min-height: 40px; border-radius: 6px; color: var(--text-muted); }
 .quiet-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 40px; min-height: 40px; border-radius: 6px; color: var(--text-muted); }
 .icon-button:hover { background: var(--surface-2); color: var(--text); } .quiet-button:hover { background: var(--surface-2); color: var(--text); }
 .primary-action { display: inline-flex; justify-content: center; align-items: center; gap: 8px; min-height: 42px; padding: 9px 16px; background: var(--accent); color: var(--surface); border-radius: 6px; font-size: 13px; font-weight: 500; }
 .primary-action:hover { background: var(--accent-hover); }
-.presentation-editor { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.presentation-editor { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .editor-header { min-height: 86px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 24px; border-bottom: 1px solid var(--border); }
 .work-title { min-width: 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .work-title h1 { font-size: 19px; line-height: 1.5; font-weight: 600; max-width: 50ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -336,7 +329,7 @@ async function download() {
 .speaker-notes { flex-shrink: 0; margin-top: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
 .speaker-notes summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 14px; color: var(--text-muted); font-size: 13px; }
 .notes-body { padding: 0 16px 16px; font-size: 14px; line-height: 1.8; white-space: pre-wrap; } .notes-body p + p { margin-top: 8px; }
-.mobile-switch { display: none; } button { transition: background 140ms, color 140ms, border-color 140ms; }
+button { transition: background 140ms, color 140ms, border-color 140ms; }
 button:disabled { opacity: .45; cursor: not-allowed; } button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; } textarea { caret-color: var(--accent); }
 @media (max-width: 1200px) {
@@ -345,10 +338,10 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .download-action { padding-inline: 12px; } .work-title { gap: 6px; }
 }
 @media (max-width: 900px) {
-  .ppt-workspace { display: flex; flex-direction: column; } .mobile-switch { display: flex; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+
   .mobile-switch button { flex: 1; min-height: 44px; color: var(--text-muted); border-bottom: 2px solid transparent; font-size: 13px; }
   .mobile-switch button[aria-pressed=true] { color: var(--accent-ink); border-bottom-color: var(--accent); }
-  .presentation-editor { flex: 1; min-height: 0; } .mobile-chat .presentation-editor { display: none; } .editor-header { min-height: 72px; }
+  .presentation-editor { flex: 1; min-height: 0; } .editor-header { min-height: 72px; }
   .work-title h1 { max-width: 38ch; } .download-action { font-size: 12px; }
 }
 @media (max-width: 550px) {
@@ -368,11 +361,8 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .page-version-switch button:hover { background: var(--surface-2); }
 .page-version-switch button[aria-pressed=true] { color: var(--accent-ink); background: var(--accent-soft); }
 .source-toggle { margin-left: auto; flex-shrink: 0; } .ppt-workspace.is-compact { display: flex; flex-direction: column; }
-.is-compact .panel-separator { display: none; } .is-compact .mobile-switch { display: flex; border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.is-compact .mobile-switch button { flex: 1; min-height: 44px; color: var(--text-muted); border-bottom: 2px solid transparent; font-size: 13px; }
-.is-compact .mobile-switch button[aria-pressed=true] { color: var(--accent-ink); border-bottom-color: var(--accent); }
-.is-compact .presentation-editor { flex: 1; min-height: 0; } .is-compact.mobile-chat .presentation-editor { display: none; }
-.is-compact.mobile-pages .creation-chat { display: none; } .is-compact .editor-toolbar { flex-wrap: wrap; }
+.is-compact .panel-separator { display: none; }
+.is-compact .presentation-editor { flex: 1; min-height: 0; }
 .is-compact .page-version-switch { order: 3; width: 100%; padding: 6px 12px; margin: 0; border-top: 1px solid var(--border); }
 @media (max-width: 900px) {
   .is-compact .page-version-switch button { min-height: 40px; } .icon-button { min-width: 44px; min-height: 44px; }

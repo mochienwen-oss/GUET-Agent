@@ -130,7 +130,7 @@ def main() -> int:
     ok_rows = [row for row in rows if "error" not in row]
     summary = ["# 真实模型环测试汇总", "",
                f"- 题数：{len(rows)}（成功 {len(ok_rows)} / 失败 {len(rows) - len(ok_rows)}）",
-               f"- 模型：见 deploy/llm-api.json active_profile（temperature=0）",
+               "- 模型：见 deploy/llm-api.json active_profile（temperature=0）",
                f"- 环境：隔离库 {TEST_DB}，主语料为空", "",
                "| # | 类别 | 问题 | 工具调用 | terminal | 回答摘录 |", "|---|---|---|---|---|---|"]
     for row in rows:

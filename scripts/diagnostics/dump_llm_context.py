@@ -36,15 +36,6 @@ def _patched(messages, *, task, **kwargs):
 agent_loop.complete_sync = _patched
 
 
-def _preview(content, limit=160):
-    if isinstance(content, str):
-        text = content
-    else:
-        text = json.dumps(content, ensure_ascii=False)
-    text = text.replace("\n", " ⏎ ")
-    return text if len(text) <= limit else text[:limit] + "..."
-
-
 def _write_txt(path: Path, question: str, steps, answer: str):
     lines = [f"# 送给模型的上下文（{question}）", ""]
     for step in steps:

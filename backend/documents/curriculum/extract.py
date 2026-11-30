@@ -17,7 +17,6 @@ import re
 
 from documents.curriculum.fragments import (
     collect_fragments, confirm_sequences, normalize_label, page_index, page_at,
-    table_kind,
 )
 
 _TITLE_RE = re.compile(r"(\d{4})\s*级\s*([^\s（）()]{2,30}?)\s*(?:专业)?\s*(?:[（(][^（）()]{1,20}[）)])?\s*培养方案")
@@ -470,8 +469,8 @@ def extract(markdown: str, units, *, document_id: int, version_id: str,
                                            else "pending")
                 course["verification_source"] = source
                 course["review_reason"] = (
-                    f"跨页归属依据={source}；上一片段末行={inherited.get('last_row')}"
-                    f"，模块块延续到页末={inherited.get('open')}")
+                    f"跨页归属依据={source}；上一片段末行={(inherited or {}).get('last_row')}"
+                    f"，模块块延续到页末={(inherited or {}).get('open')}")
                 _register_module(
                     modules, inferred, table_id=fragment["table_id"], page=page,
                     row_start=None, row_end=None, inheritance="inherited_across_page",

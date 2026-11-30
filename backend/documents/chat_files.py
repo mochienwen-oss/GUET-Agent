@@ -12,7 +12,6 @@
 """
 from __future__ import annotations
 
-import csv
 import io
 import uuid
 from dataclasses import dataclass
@@ -146,25 +145,31 @@ def _formula_stats(path: Path, sheet: str | None) -> tuple[int, int]:
     if path.suffix.lower() != ".xlsx":
         return 0, 0
     import openpyxl
+    formulas = cached = None
     try:
         formulas = openpyxl.load_workbook(path, data_only=False, read_only=True)
         cached = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        names = [sheet] if sheet and sheet in formulas.sheetnames else formulas.sheetnames[:1]
+        total = missing = 0
+        for name in names:
+            try:
+                fs, cs = formulas[name], cached[name]
+            except KeyError:
+                continue
+            for f_row, c_row in zip(fs.iter_rows(values_only=True), cs.iter_rows(values_only=True)):
+                for f_value, c_value in zip(f_row, c_row):
+                    if isinstance(f_value, str) and f_value.startswith("="):
+                        total += 1
+                        if c_value is None:
+                            missing += 1
+        return total, missing
     except Exception:
         return 0, 0
-    names = [sheet] if sheet and sheet in formulas.sheetnames else formulas.sheetnames[:1]
-    total = missing = 0
-    for name in names:
-        try:
-            fs, cs = formulas[name], cached[name]
-        except KeyError:
-            continue
-        for f_row, c_row in zip(fs.iter_rows(values_only=True), cs.iter_rows(values_only=True)):
-            for f_value, c_value in zip(f_row, c_row):
-                if isinstance(f_value, str) and f_value.startswith("="):
-                    total += 1
-                    if c_value is None:
-                        missing += 1
-    return total, missing
+    finally:
+        if formulas is not None:
+            formulas.close()
+        if cached is not None:
+            cached.close()
 
 
 def _frame(path: Path, sheet: str | None):
@@ -172,9 +177,9 @@ def _frame(path: Path, sheet: str | None):
     if path.suffix.lower() == ".csv":
         text, encoding = _decode_csv(path.read_bytes())
         return pd.read_csv(io.StringIO(text)), encoding
-    book = pd.ExcelFile(path)
-    name = sheet if sheet in book.sheet_names else book.sheet_names[0]
-    return pd.read_excel(book, sheet_name=name), None
+    with pd.ExcelFile(path) as book:
+        name = sheet if sheet in book.sheet_names else book.sheet_names[0]
+        return pd.read_excel(book, sheet_name=name), None
 
 
 def describe(row: ChatFile, sheet: str | None = None) -> TableInfo:
@@ -182,11 +187,14 @@ def describe(row: ChatFile, sheet: str | None = None) -> TableInfo:
     path = Path(row.path)
     formula_total, formula_missing = _formula_stats(path, sheet)
     if path.suffix.lower() == ".xlsx":
-        names = [str(name) for name in pd.ExcelFile(path).sheet_names]
+        with pd.ExcelFile(path) as book:
+            names = [str(name) for name in book.sheet_names]
+            active = sheet if sheet in names else names[0]
+            frame, encoding = pd.read_excel(book, sheet_name=active), None
     else:
         names = ["(csv)"]
-    active = sheet if sheet in names else names[0]
-    frame, encoding = _frame(path, active)
+        active = names[0]
+        frame, encoding = _frame(path, active)
     columns = [str(column) for column in frame.columns]
     sample_rows = [{str(key): _plain(value) for key, value in record.items()}
                    for record in frame.head(SAMPLE_ROWS).to_dict(orient="records")]

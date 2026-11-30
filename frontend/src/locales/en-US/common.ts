@@ -15,7 +15,7 @@ export default {
   theme: { label: 'Appearance', light: 'Light', dark: 'Dark', system: 'System' },
   locale: { label: 'Language', 'zh-CN': '简体中文', 'en-US': 'English' },
   nav: {
-    chat: 'Chat', presentations: 'Presentations', profile: 'Profile', admin: 'Admin', login: 'Sign in',
+    chat: 'Chat', profile: 'Profile', admin: 'Admin', login: 'Sign in',
     logout: 'Sign out', newChat: 'New conversation', conversations: 'Conversations', workspace: 'Workspace', account: 'Account',
     desk: 'Desk', expandSidebar: 'Expand sidebar', collapseSidebar: 'Collapse sidebar',
   },

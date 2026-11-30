@@ -12,7 +12,7 @@ import re
 
 from bs4 import BeautifulSoup
 
-from documents.catalog.document_chunks import table_grid
+from documents.review.table_grid import table_grid
 from documents.catalog.text_normalization import normalize_cell_text
 
 _BLANK = "〔空白，原表未填写〕"

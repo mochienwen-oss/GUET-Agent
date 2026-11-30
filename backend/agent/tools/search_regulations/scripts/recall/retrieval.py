@@ -8,7 +8,6 @@ import time
 from agent.core.request_control import check_cancelled
 from agent.core.scope import business_scope_conflict, evidence_use_role
 import unicodedata
-from pathlib import Path
 from core.paths import BACKEND_ROOT
 
 from qdrant_client import models
@@ -25,9 +24,7 @@ from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import (
 from agent.tools.search_regulations.scripts.index_ops.indexing import _get_client, _get_encoder, ensure_collection
 from agent.tools.search_regulations.scripts.querying.query_plan import build_query_plan
 from agent.tools.search_regulations.scripts.inspection.trace import RetrievalTrace
-from agent.tools.search_regulations.scripts.recall.rerank_scores import SCORE_VERSION, predict_scores, threshold_on_single_scale
-from agent.tools.search_regulations.scripts.recall.table_selection import select_table_rows
-from agent.tools.search_regulations.scripts.evidence_ops.target_records import select_target_record
+from agent.tools.search_regulations.scripts.recall.rerank_scores import SCORE_VERSION, predict_scores
 from agent.tools.search_regulations.scripts.evidence_ops.evidence_units import reassemble
 
 # ⚠️ query 侧指令前缀随模型而变，所以放进 config（见 settings.query_prefix）。
@@ -62,11 +59,12 @@ def _reranker_max_length(model_name: str, want: int = 8192) -> int:
 
         path = os.path.join(model_name, "config.json")
         if os.path.isfile(path):
-            conf = json.load(open(path, encoding="utf-8"))
+            cfg_path = path
         else:
             from huggingface_hub import hf_hub_download
-            conf = json.load(open(hf_hub_download(model_name, "config.json"),
-                                  encoding="utf-8"))
+            cfg_path = hf_hub_download(model_name, "config.json")
+        with open(cfg_path, encoding="utf-8") as f:
+            conf = json.load(f)
         n = conf.get("max_position_embeddings")
         if n:
             # 减 2 给 special token 留位（XLMRoberta 的 position id 从 padding_idx 起算）
@@ -152,8 +150,9 @@ def _chunk_from_point(p, score=None) -> dict:
         "block_type": pl.get("block_type") or "",
         "score": round(score, 4) if score is not None else None,
         **{k: pl[k] for k in ("chunk_id", "chunking_version", "source_sha256", "source_span",
+                             "section_span", "version_id", "content_id",
                              "parent_id", "section_parent_id", "previous_id", "next_id",
-                             "row_number", "table_fields", "review_flags") if k in pl},
+                             "review_flags") if k in pl},
     }
 
 
@@ -161,8 +160,7 @@ def _related_evidence(seed: dict, selector: dict) -> list[dict]:
     """Read at most two matching payloads to detect duplicate relation identities."""
     values = {key: seed[key] for key in
               ("document_id", "source_sha256", "chunking_version")}
-    if "row_number" in selector:
-        values["parent_id"] = seed["parent_id"]
+    values["block_type"] = "paragraph"
     values.update(selector)
     records, offset = _get_client().scroll(
         collection_name=settings.qdrant_collection,
@@ -178,18 +176,8 @@ def _document_evidence(seed: dict) -> list[dict]:
     from types import SimpleNamespace
     from agent.tools.search_regulations.scripts.index_ops import indexing
     return [_chunk_from_point(SimpleNamespace(payload=row))
-            for row in indexing._get_doc_records(seed['document_id'])]
-
-
-def _table_evidence(seed: dict) -> list[dict]:
-    must = [models.FieldCondition(key=key, match=models.MatchValue(value=seed[key]))
-            for key in ("document_id", "source_sha256", "chunking_version", "parent_id")]
-    must.append(models.FieldCondition(key="block_type", match=models.MatchValue(value="table")))
-    records, offset = _get_client().scroll(settings.qdrant_collection,
-        scroll_filter=models.Filter(must=must), limit=65, with_payload=True, with_vectors=False)
-    if offset is not None or len(records) > 64:
-        raise ValueError("目标表格读取超过64行上限")
-    return [_chunk_from_point(point) for point in records]
+            for row in indexing._get_doc_records(seed['document_id'])
+            if row.get('block_type') == 'paragraph']
 
 
 def _shingles(text: str, n: int = 5, step: int = 3) -> set:
@@ -391,8 +379,8 @@ def _document_filter(document_id):
     except (TypeError, ValueError):
         return None
     return models.Filter(must=[
-        models.FieldCondition(key="document_id",
-                              match=models.MatchValue(value=wanted))
+        models.FieldCondition(key="document_id", match=models.MatchValue(value=wanted)),
+        models.FieldCondition(key="block_type", match=models.MatchValue(value="paragraph")),
     ])
 
 
@@ -443,7 +431,8 @@ def _retrieve_chunks(query: str, limit: int,
     """
     client = _get_client()
     started = time.perf_counter()
-    doc_filter = _document_filter(document_id) if document_id is not None else None
+    doc_filter = (_document_filter(document_id) if document_id is not None else models.Filter(must=[
+        models.FieldCondition(key="block_type", match=models.MatchValue(value="paragraph"))]))
     if document_id is not None and doc_filter is None:
         return _RetrievedChunks()
     density = client.query_points(collection_name=settings.qdrant_collection,
@@ -752,10 +741,7 @@ def retrieve(query: str, top_k: int | None = None, *,
     check_cancelled()
     from documents.catalog.document_availability import require_ready
     source_revision = require_ready()
-    target_query = query
     focus_document_id = None
-    table_selection = None
-    target_record = None
 
     def _tier_of(decision) -> str:
         return {"supported": "high", "uncertain": "medium"}.get(decision.status, "low")
@@ -783,14 +769,8 @@ def retrieve(query: str, top_k: int | None = None, *,
              best_score: float | None = None, *, decision=None, signals=None) -> dict:
         """统一出口：**`missing_files` 一处计算**，免得 6 个 return 漏掉一个
         （漏掉的那条路径上「缺失提示」静默消失，且只在特定档位才复现）。"""
-        nonlocal target_record
         require_ready(source_revision)
-        if contexts and (decision is None or decision.evidence_exposable):
-            contexts, target_record = select_target_record(target_query, eligible_ranked, contexts,
-                top_k=top_k, max_chars=settings.max_context_chars, fetch_table=_table_evidence,
-                fetch_related=_related_evidence,
-                task=request_task,
-                recovery_available=recovery_round == 0 and not extra_query)
+        contexts = [row for row in contexts if row.get("block_type") == "paragraph"]
         unit_audit = None
         if contexts:
             from documents.catalog.document_availability import require_source
@@ -799,8 +779,6 @@ def retrieve(query: str, top_k: int | None = None, *,
                                document_id=row.get("document_id"))
         if contexts and (decision is None or decision.evidence_exposable):
             def context_priority(row):
-                if row.get("target_record"):
-                    return -1
                 title, path = row.get('source') or '', row.get('heading_path') or []
                 if business_scope_conflict(query, title, heading_path=path):
                     return 4
@@ -843,10 +821,6 @@ def retrieve(query: str, top_k: int | None = None, *,
                   "missing_files": _missing_files(contexts)}
         if unit_audit:
             result["evidence_units"] = unit_audit
-        if table_selection is not None:
-            result["table_selection"] = table_selection
-        if target_record is not None:
-            result["target_record"] = target_record
         if decision is not None:
             result["gate"] = decision.to_dict()
             # Private hand-off to the bounded corrective-query builder. It is
@@ -989,19 +963,10 @@ def retrieve(query: str, top_k: int | None = None, *,
     #   两者都接在 `_cap_per_doc` **之后**（理由见 _expand_flow；跟随同理：补进来的
     #   块没有精排分，接在前面会被 2 块/文档的限额剔光）。
     def _select_top() -> list[dict]:
-        nonlocal table_selection
         if settings.gate_multi_signal and focus_document_id is not None:
             return _cap_per_doc_focus(eligible_ranked, top_k, focus_document_id,
                                       settings.multi_signal_focus_cap)
-        baseline = _cap_per_doc(eligible_ranked, top_k)
-        selected, table_selection = select_table_rows(
-            query, eligible_ranked, baseline, top_k=top_k, per_doc=settings.max_chunks_per_doc,
-            max_chars=settings.max_context_chars,
-            min_score=(threshold_on_single_scale(policy.high_support)
-                       if 0 < policy.high_support < 1 else float("inf")))
-        if trace is not None and table_selection is not None:
-            trace.table_selection = table_selection
-        return selected
+        return _cap_per_doc(eligible_ranked, top_k)
 
     if scoped:
         top = _only_document(_expand_flow(eligible_ranked[:top_k]), document_id)
@@ -1058,10 +1023,6 @@ def retrieve(query: str, top_k: int | None = None, *,
                                     decision.policy_version,
                                     decision.contributing_signals, True, False)
 
-    if (table_selection and table_selection["omitted_chunk_ids"]
-            and decision.status in ("supported", "uncertain") and decision.evidence_exposable):
-        decision = GateDecision("uncertain", "table_enumeration_incomplete", decision.policy_version,
-                                decision.contributing_signals, False, True)
     contexts = top if decision.status in ("supported", "uncertain") else []
     return _out(contexts, _tier_of(decision), decision.reason, best,
                 decision=decision, signals=signals)

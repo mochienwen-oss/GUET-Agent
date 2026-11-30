@@ -35,7 +35,7 @@ UNRESOLVED = "unresolved"
 #: 「数据结构与算法(外文教\n材)」），拼接不损失语义；括号外的换行
 #: （「计算机网络\n操作系统」两门课）不受影响。
 _OPEN = "（《【“‘<(["
-_CLOSE = "））》】”‘>)]"
+_CLOSE = "）》】”’>)]"
 
 _NUMERIC_CONTEXTS = {"credits", "hours_total", "hours_theory", "hours_lab", "hours_practice",
                      "学分", "总学时", "理论学时", "实验学时", "实践学时"}

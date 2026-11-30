@@ -10,11 +10,11 @@ from documents.catalog.document_chunks import VERSION as CHUNKING_VERSION, build
 from agent.tools.search_regulations import tool as rag
 from security.auth import require_admin
 from security.uploads import read_limited, validate_office_archive
-from core.config import settings
 from database.db import (Conversation, Document, Message, User, get_db)
 from core.errors import ApiError
 from routers.schemas import CategoryRename, DocumentCreate, DocumentUpdate, RetrievalTest, SourceMetadataBody
 from sqlalchemy import func
+from sqlalchemy.orm import defer
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn.error")
@@ -38,18 +38,11 @@ async def parse_document(request: Request, file: UploadFile = File(...), user: U
     source_type = mdify.source_type_of(filename)
     try:
         if source_type == "pdf":
-            from documents.ingest import plan_source, scan_ocr
-
-            # ★ 培养方案：只解析十/十一两板块（plan_source 定位失败会自动回退全量）；
-            #   其余 PDF 走通用按页管线，行为不变。
-            plan_pdf = "培养方案" in filename
+            from documents.ingest import scan_ocr
 
             def parse():
-                if plan_pdf:
-                    markdown, stats = plan_source.convert_plan_pdf(content, log=logger.info)
-                else:
-                    markdown, stats = scan_ocr.convert_document(
-                        content, rebuild_tables=True, log=logger.info)
+                markdown, stats = scan_ocr.convert_document(
+                    content, rebuild_tables=True, log=logger.info)
                 return markdown, stats, build_chunks(markdown)
         else:
             def parse():
@@ -77,29 +70,17 @@ async def parse_document(request: Request, file: UploadFile = File(...), user: U
         warnings.append(
             "文字页版面/表格解析不可用，已退回纯文本 —— 表格结构**未解析**，"
             "不是完整识别结果。")
-    if stats.get("source", "").startswith("plan") and stats.get("located"):
-        section_pages = (stats.get("section_pages") or {}).get("pages") or []
-        if section_pages:
-            warnings.append(
-                f"培养方案板块裁剪：仅保留十、十一板块所在页（第 {min(section_pages)}–"
-                f"{max(section_pages)} 页，共 {len(section_pages)} 页），"
-                "其余章节未入库、不可检索。")
     if stats.get("page_parse_errors"):
         broken = "、".join(str(key) for key in sorted(stats["page_parse_errors"]))
         warnings.append(f"第 {broken} 页表格解析失败，已退回纯文本层（见正文占位），请人工确认。")
-    if stats.get("multimodal_fallback_pages"):
-        patched = "、".join(map(str, stats["multimodal_fallback_pages"]))
-        warnings.append(f"第 {patched} 页为多模态兜底结果，属待核验内容，请人工确认。")
-    if stats.get("multimodal_fallback_skipped"):
-        warnings.append(f"板块内存在 OCR 失败页且多模态兜底不可用：{stats['multimodal_fallback_skipped']}")
     # ★ 原始 PDF 由服务器保存为候选资产（规格 4.B）：解析返回不透明 asset_id，
     #   保存（入库）时由管理端透传并绑定到最终文档版本。路径不进任何契约。
     #   保存失败**不是静默成功**：warnings 显式告知来源不可回看。
     asset_id, asset_saved = None, False
     if mdify.source_type_of(filename) == "pdf":
         try:
-            from documents.catalog import table_repository
-            asset_id = table_repository.save_asset(filename, content,
+            from documents.catalog import document_repository
+            asset_id = document_repository.save_asset(filename, content,
                                                    parsed_markdown=markdown)
             asset_saved = True
         except Exception:
@@ -107,7 +88,6 @@ async def parse_document(request: Request, file: UploadFile = File(...), user: U
             warnings.append("原始 PDF 未能保存，保存后无法按原文位置回看（来源不可用）。")
     return {"filename": filename, "source_type": mdify.source_type_of(filename), "markdown": markdown,
             "chunking_version": CHUNKING_VERSION, "chunk_count": len(units),
-            "table_rows": sum(u["block_type"] == "table" for u in units),
             "warnings": warnings, "parse_stats": stats,
             "asset_id": asset_id, "asset_saved": asset_saved}
 
@@ -188,7 +168,7 @@ def create_document(body: DocumentCreate, background: BackgroundTasks,
 def list_documents(user: User = Depends(require_admin), db: Session = Depends(get_db)):
     from documents.catalog.document_availability import snapshot
     availability = snapshot()
-    docs = db.query(Document).order_by(Document.id.desc()).all()
+    docs = db.query(Document).options(defer(Document.content)).order_by(Document.id.desc()).all()
     return [
         {"id": d.id, "title": d.title, "source_type": d.source_type,
          "chunk_count": d.chunk_count,
@@ -296,7 +276,7 @@ def stats(user: User = Depends(require_admin), db: Session = Depends(get_db)):
 
 
 @router.post("/test-retrieval")
-async def test_retrieval(body: RetrievalTest, request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+async def test_retrieval(body: RetrievalTest, request: Request, user: User = Depends(require_admin)):
     """检索调试：**只做效果查看**。参数冻结为标定常量，走 retrieve_frozen 单一入口；
     门控判空时 contexts 为空，但 result 仍带 gate/signals 遥测供排查。"""
     query = (body.query or "").strip()

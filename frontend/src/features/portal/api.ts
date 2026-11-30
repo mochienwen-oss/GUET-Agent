@@ -2,7 +2,7 @@
 //
 // ★ 数据全部由后端代理：服务端用项目登录会话里的学校票据换出教学平台会话，
 //   替浏览器去读接口。前端拿不到、也不需要任何学校 cookie。
-// ★ 全部是 GET，且**不调用 /notifications/read 之类的写接口** —— 打开详情会把
+// ★ 不调用 /notifications/read 之类的学校写接口 —— 打开详情会把
 //   学校侧状态改成「已读」，所以条目只给标题、时间、链接，不做内容预览。
 import api from '@/api/client'
 
@@ -57,6 +57,11 @@ export interface PortalStatus {
 /** 合并读取待办 + 课程公告 + 通知（服务端串行打三个学校接口，超时给足）。 */
 export async function fetchOverview() {
   return (await api.get<PortalOverview>('/portal/overview', { timeout: 25000 })).data
+}
+
+/** 进入页面时同步一次，同时提交邮件候选。 */
+export async function refreshOverview() {
+  return (await api.post<PortalOverview>('/portal/overview/refresh', null, { timeout: 25000 })).data
 }
 
 /** 会话与实时通道状态（诊断用，也用于判断「要不要先登录学校账号」）。 */

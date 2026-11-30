@@ -26,6 +26,10 @@ from sqlalchemy import create_engine, text
 REVIEWED_TAG = "人工复核"
 
 
+class _Abort(Exception):
+    """用于触发 engine.begin() 事务回滚，而不是干净退出提交。"""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="应用人工复核裁定到培养方案库")
     parser.add_argument("db_url", help="SQLAlchemy 数据库 URL")
@@ -43,90 +47,93 @@ def main() -> int:
     reviewed_at = str(review.get("reviewed_at", ""))[:10]
 
     engine = create_engine(args.db_url)
-    with engine.begin() as con:
-        if args.plan_id is not None:
-            plan_id = args.plan_id
-        else:
-            plans = [row[0] for row in con.execute(
-                text("SELECT DISTINCT plan_id FROM plan_courses"))]
-            if len(plans) != 1:
-                print(f"库中有 {len(plans)} 个 plan（{plans}），请用 --plan-id 指定，拒绝盲应用")
-                return 2
-            plan_id = plans[0]
-        print(f"目标 plan_id={plan_id}，裁定 {len(decisions)} 条")
+    try:
+        with engine.begin() as con:
+            if args.plan_id is not None:
+                plan_id = args.plan_id
+            else:
+                plans = [row[0] for row in con.execute(
+                    text("SELECT DISTINCT plan_id FROM plan_courses"))]
+                if len(plans) != 1:
+                    print(f"库中有 {len(plans)} 个 plan（{plans}），请用 --plan-id 指定，拒绝盲应用")
+                    raise _Abort()
+                plan_id = plans[0]
+            print(f"目标 plan_id={plan_id}，裁定 {len(decisions)} 条")
 
-        for item in decisions:
-            kind = item.get("type", "course_module")
+            for item in decisions:
+                kind = item.get("type", "course_module")
 
-            if kind == "course_module":
-                code = item["course_code"]
-                module_name = item["module"]
-                hits = [tuple(row) for row in con.execute(
-                    text("SELECT id, name FROM curriculum_modules "
-                         "WHERE plan_id=:p AND name=:n"),
-                    {"p": plan_id, "n": module_name})]
-                if len(hits) != 1:
-                    print(f"[{code}] 模块「{module_name}」命中 {len(hits)} 个（预期 1），整单中止")
-                    return 2
-                module_id = hits[0][0]
-                reason = f"{REVIEWED_TAG}（{reviewed_at}）：{item.get('rationale', '')}"
-                if args.dry_run:
-                    print(f"[dry-run] {code} -> {module_name}(id={module_id})")
+                if kind == "course_module":
+                    code = item["course_code"]
+                    module_name = item["module"]
+                    hits = [tuple(row) for row in con.execute(
+                        text("SELECT id, name FROM curriculum_modules "
+                             "WHERE plan_id=:p AND name=:n"),
+                        {"p": plan_id, "n": module_name})]
+                    if len(hits) != 1:
+                        print(f"[{code}] 模块「{module_name}」命中 {len(hits)} 个（预期 1），整单中止")
+                        raise _Abort()
+                    module_id = hits[0][0]
+                    reason = f"{REVIEWED_TAG}（{reviewed_at}）：{item.get('rationale', '')}"
+                    if args.dry_run:
+                        print(f"[dry-run] {code} -> {module_name}(id={module_id})")
+                        continue
+                    result = con.execute(
+                        text("UPDATE plan_courses SET module_id=:mid, review_status='verified', "
+                             "verification_source='human_review', review_reason=:reason "
+                             "WHERE plan_id=:p AND course_code=:code"),
+                        {"mid": module_id, "reason": reason, "p": plan_id, "code": code})
+                    if result.rowcount != 1:
+                        print(f"[{code}] 更新 {result.rowcount} 行（预期 1），整单回滚")
+                        raise _Abort()
+                    print(f"{code} -> {module_name}(id={module_id}) ✓")
                     continue
-                result = con.execute(
-                    text("UPDATE plan_courses SET module_id=:mid, review_status='verified', "
-                         "verification_source='human_review', review_reason=:reason "
-                         "WHERE plan_id=:p AND course_code=:code"),
-                    {"mid": module_id, "reason": reason, "p": plan_id, "code": code})
-                if result.rowcount != 1:
-                    print(f"[{code}] 更新 {result.rowcount} 行（预期 1），整单回滚")
-                    return 2
-                print(f"{code} -> {module_name}(id={module_id}) ✓")
-                continue
 
-            if kind == "rule_verify":
-                rule_type = item["rule_type"]
-                hits = [tuple(row) for row in con.execute(
-                    text("SELECT id, rule_type FROM curriculum_rules "
-                         "WHERE plan_id=:p AND rule_type=:rt"),
-                    {"p": plan_id, "rt": rule_type})]
-                if len(hits) != 1:
-                    print(f"[rule] rule_type「{rule_type}」命中 {len(hits)} 个（预期 1），整单中止")
-                    return 2
-                if args.dry_run:
-                    print(f"[dry-run] rule {rule_type}(id={hits[0][0]}) -> verified")
+                if kind == "rule_verify":
+                    rule_type = item["rule_type"]
+                    hits = [tuple(row) for row in con.execute(
+                        text("SELECT id, rule_type FROM curriculum_rules "
+                             "WHERE plan_id=:p AND rule_type=:rt"),
+                        {"p": plan_id, "rt": rule_type})]
+                    if len(hits) != 1:
+                        print(f"[rule] rule_type「{rule_type}」命中 {len(hits)} 个（预期 1），整单中止")
+                        raise _Abort()
+                    if args.dry_run:
+                        print(f"[dry-run] rule {rule_type}(id={hits[0][0]}) -> verified")
+                        continue
+                    result = con.execute(
+                        text("UPDATE curriculum_rules SET review_status='verified' "
+                             "WHERE plan_id=:p AND rule_type=:rt"),
+                        {"p": plan_id, "rt": rule_type})
+                    if result.rowcount != 1:
+                        print(f"[rule] {rule_type} 更新 {result.rowcount} 行（预期 1），整单回滚")
+                        raise _Abort()
+                    print(f"rule {rule_type}(id={hits[0][0]}) -> verified ✓")
                     continue
-                result = con.execute(
-                    text("UPDATE curriculum_rules SET review_status='verified' "
-                         "WHERE plan_id=:p AND rule_type=:rt"),
-                    {"p": plan_id, "rt": rule_type})
-                if result.rowcount != 1:
-                    print(f"[rule] {rule_type} 更新 {result.rowcount} 行（预期 1），整单回滚")
-                    return 2
-                print(f"rule {rule_type}(id={hits[0][0]}) -> verified ✓")
-                continue
 
-            if kind == "requirement_scope":
-                raw_text = item["raw_text"]
-                scope = item["scope"]
-                expect = int(item.get("expect_rows", 1))
-                reason = f"{REVIEWED_TAG}（{reviewed_at}）：{item.get('note', '')}"
-                if args.dry_run:
-                    print(f"[dry-run] requirement「{raw_text}」-> scope={scope}（预期 {expect} 行）")
+                if kind == "requirement_scope":
+                    raw_text = item["raw_text"]
+                    scope = item["scope"]
+                    expect = int(item.get("expect_rows", 1))
+                    reason = f"{REVIEWED_TAG}（{reviewed_at}）：{item.get('note', '')}"
+                    if args.dry_run:
+                        print(f"[dry-run] requirement「{raw_text}」-> scope={scope}（预期 {expect} 行）")
+                        continue
+                    result = con.execute(
+                        text("UPDATE module_requirements SET scope=:scope, "
+                             "review_status='verified', review_reason=:reason "
+                             "WHERE plan_id=:p AND raw_text=:raw"),
+                        {"scope": scope, "reason": reason, "p": plan_id, "raw": raw_text})
+                    if result.rowcount != expect:
+                        print(f"[requirement]「{raw_text}」更新 {result.rowcount} 行（预期 {expect}），整单回滚")
+                        raise _Abort()
+                    print(f"requirement「{raw_text}」-> scope={scope}（{result.rowcount} 行）✓")
                     continue
-                result = con.execute(
-                    text("UPDATE module_requirements SET scope=:scope, "
-                         "review_status='verified', review_reason=:reason "
-                         "WHERE plan_id=:p AND raw_text=:raw"),
-                    {"scope": scope, "reason": reason, "p": plan_id, "raw": raw_text})
-                if result.rowcount != expect:
-                    print(f"[requirement]「{raw_text}」更新 {result.rowcount} 行（预期 {expect}），整单回滚")
-                    return 2
-                print(f"requirement「{raw_text}」-> scope={scope}（{result.rowcount} 行）✓")
-                continue
 
-            print(f"未知裁定类型 {kind}，整单中止")
-            return 2
+                print(f"未知裁定类型 {kind}，整单中止")
+                raise _Abort()
+    except _Abort:
+        return 2
     print("完成：全部裁定已应用（单事务）")
     return 0
 

@@ -22,8 +22,6 @@
 #    折算值是单独的 `A`，全页 OCR 与 6 倍放大都检不到 —— 所以调用方必须把空单元格
 #    报出来人工核，不能靠「补上一行的值」蒙混（那会静默填错值）。
 
-import statistics
-
 MIN_BANDS = 2          # 少于 2 个列带 → 不算表格，退回单列
 
 
@@ -245,7 +243,7 @@ def split_regions(boxes, min_rows: int = MIN_ROWS, min_fill: float = MIN_FILL,
     return out
 
 
-def spread_merged(tb, cols=(0,)) -> list[tuple]:
+def spread_merged(tb, cols=(0,)) -> dict:
     """把**合并单元格**的值铺回它跨越的数据行。返回铺过的 `[(行, 列, 值), ...]`。
 
     背景（这是几何事实，不是缺陷）：纵向合并单元格的文字是**垂直居中**的，落在两行

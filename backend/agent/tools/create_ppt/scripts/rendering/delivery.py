@@ -65,7 +65,7 @@ def reserve_task(owner_id: int, conversation_id: int) -> str:
             if not isinstance(item, dict):
                 continue
             if conversation_id is not None and item.get("owner_id") == owner_id and item.get("conversation_id") == conversation_id \
-                    and item.get("stage") not in ("ready", "draft", "failed",
+                    and item.get("stage") not in ("ready", "draft", "failed", "dialogue",
                                                   "await_clarify", "await_design", "paused", "await_materials", "materials_changed", "brief_changed"):
                 if item.get("stage") != "starting" or \
                         time.time() - item.get("reserved_at", 0) < settings.agent_ppt_timeout_sec:

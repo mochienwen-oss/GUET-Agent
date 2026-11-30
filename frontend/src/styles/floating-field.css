@@ -1,0 +1,50 @@
+.floating-field {
+  position: relative;
+  min-width: 0;
+}
+
+label.floating-field {
+  display: block;
+}
+
+.floating-field__label {
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: var(--floating-inset, 12px);
+  top: 50%;
+  max-inline-size: calc(100% - var(--floating-inset, 12px) - var(--floating-end, 8px));
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--floating-font, var(--fs-body));
+  font-weight: 500;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+  transform: translateY(-50%);
+  transform-origin: left center;
+  transition: top var(--fast) var(--ease), transform var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.floating-field--multiline .floating-field__label {
+  top: var(--floating-textarea-top, 19px);
+}
+
+.floating-field__control:is(:focus, :not(:placeholder-shown)) ~ .floating-field__label {
+  top: var(--floating-active-top, 0px);
+  padding-inline: 4px;
+  background: var(--floating-bg, var(--surface));
+  transform: translate(-4px, -50%) scale(.84);
+}
+
+.floating-field__control:focus ~ .floating-field__label {
+  color: var(--accent-ink);
+}
+
+.floating-field__control:disabled ~ .floating-field__label {
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .floating-field__label { transition: none; }
+}

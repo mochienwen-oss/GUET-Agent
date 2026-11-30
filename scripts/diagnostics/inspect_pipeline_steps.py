@@ -1,10 +1,10 @@
-# inspect_pipeline_steps.py —— 单篇 PDF 分步检查：解析 → 分块 → 结构化发布 → 反查
+# inspect_pipeline_steps.py —— 单篇 PDF 分步检查：解析 → 分块 → 正文版本发布 → 原文定位
 #
 # 每一步产物落盘到 run/pipeline_inspect/<slug>/，可用 --step 单步跑：
 #   --step parse    PDF → Markdown（含页级标记与表格），产物 markdown.md / parse_stats.json
 #   --step chunk    Markdown → 块（build_chunks），产物 chunks.jsonl / chunk_summary.json
-#   --step publish  块 → 结构化表（隔离 SQLite；不触碰正式库），产物 documents.sqlite / publish_report.json
-#   --step verify   反查：结构化查询 + 随机抽样与原文对照，产物 verify_report.json
+#   --step publish  登记正文版本（隔离 SQLite；不触碰正式库），产物 documents.sqlite / publish_report.json
+#   --step verify   核对正文块的原文偏移，产物 verify_report.json
 #
 # 数据库隔离：SQLite 文件位于产物目录，SessionLocal / availability / catalog 全部指向该目录；
 # 正式 PostgreSQL / 正式向量库 / 正式词表不参与。
@@ -12,8 +12,6 @@ import argparse
 import json
 import re
 import sys
-import unicodedata
-from collections import Counter
 from pathlib import Path
 
 try:
@@ -44,7 +42,7 @@ def out_dir(pdf: Path) -> Path:
 
 
 def step_parse(pdf: Path, d: Path):
-    from documents.ingest import mdify, scan_ocr, ocr_engine
+    from documents.ingest import mdify, scan_ocr
     if pdf.suffix.lower() == ".pdf":
         # 纯扫描件走同一入口（保留 OCR 状态）；文字层 PDF 自动逐页判定
         markdown, stats = scan_ocr.convert_document(
@@ -84,48 +82,13 @@ def step_parse(pdf: Path, d: Path):
 def step_chunk(markdown: str, d: Path, category: str, document_id: int):
     from documents.catalog.document_chunks import build_chunks
     units = build_chunks(markdown, category, document_id=document_id)
-    with (d / "chunks.jsonl").open("w", encoding="utf-8") as fh:
+    with (d / "chunks.jsonl").open("w", encoding="utf-8") as handle:
         for unit in units:
-            row = {key: unit.get(key) for key in
-                   ("chunk_idx", "entity_type", "block_type", "text", "heading_path",
-                    "document_id", "table_id", "row_id", "group_id", "group_path",
-                    "row_number", "review_flags", "source_span") if unit.get(key) not in (None, "", [])}
-            if unit.get("table_fields"):
-                row["table_fields"] = [{"header": f["header"], "text": f["text"]}
-                                       for f in unit["table_fields"]]
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    tables = {}
-    for unit in units:
-        if "_table" in unit:
-            tables[unit["table_id"]] = {
-                "table_id": unit["table_id"],
-                "headers": [h["label"] for h in unit["_table"]["headers"]],
-                "groups": [g["label"] for g in unit["_table"].get("groups") or []],
-                "rows": len(unit["_table"].get("rows") or []),
-                "notes": len(unit["_table"].get("notes") or []),
-            }
-    lens = sorted(len(u["text"]) for u in units)
-    summary = {
-        "chunks": len(units),
-        "entity_types": dict(Counter(u.get("entity_type") for u in units)),
-        "block_types": dict(Counter(u.get("block_type") for u in units)),
-        "length": {"min": lens[0], "p50": lens[len(lens) // 2],
-                   "p90": lens[int(len(lens) * 0.9)], "max": lens[-1],
-                   "total": sum(lens)},
-        "with_table_id": sum(1 for u in units if u.get("table_id")),
-        "with_row_id": sum(1 for u in units if u.get("row_id")),
-        "with_group_path": sum(1 for u in units if u.get("group_path")),
-        "with_review_flags": sum(1 for u in units if u.get("review_flags")),
-        "tables": list(tables.values()),
-    }
+            handle.write(json.dumps(unit, ensure_ascii=False) + "\n")
+    summary = {"chunks": len(units), "characters": sum(len(unit["text"]) for unit in units)}
     (d / "chunk_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2),
                                           encoding="utf-8")
-    print(f"[chunk] 块={summary['chunks']} 类型={summary['entity_types']} "
-          f"长度 p50={summary['length']['p50']} max={summary['length']['max']}")
-    print(f"[chunk] 带 table_id={summary['with_table_id']} / row_id={summary['with_row_id']} "
-          f"/ group_path={summary['with_group_path']} / review_flags={summary['with_review_flags']}")
-    print(f"[chunk] 逻辑表={len(tables)} 张；产物：{(d / 'chunks.jsonl').relative_to(ROOT)}  "
-          f"{(d / 'chunk_summary.json').relative_to(ROOT)}")
+    print(f"[chunk] 正文块={summary['chunks']}")
     return units, summary
 
 
@@ -135,7 +98,7 @@ def _isolate(d: Path):
     from sqlalchemy.pool import StaticPool
     from database.db import Base
     import database.db as database_db
-    from documents.catalog import table_repository as repo
+    from documents.catalog import document_repository as repo
     from documents.catalog import document_availability as availability
     from core.config import settings
 
@@ -155,7 +118,7 @@ def _isolate(d: Path):
 
 def step_publish(markdown: str, d: Path, pdf: Path, category: str, document_id: int):
     from database.db import Document
-    from documents.catalog import table_repository as repo
+    from documents.catalog import document_repository as repo
     engine, factory = _isolate(d)
     try:
         with factory() as db:
@@ -168,15 +131,8 @@ def step_publish(markdown: str, d: Path, pdf: Path, category: str, document_id: 
                                              pdf.stem.replace("_", " "), category)
             db.commit()
         with factory() as db:
-            from database.db import (DocumentVersion, LogicalTableRecord, TableGroupRecord,
-                                     TableNoteRecord, TableRowRecord)
-            counts = {
-                "document_versions": db.query(DocumentVersion).count(),
-                "logical_tables": db.query(LogicalTableRecord).count(),
-                "table_groups": db.query(TableGroupRecord).count(),
-                "table_rows": db.query(TableRowRecord).count(),
-                "table_notes": db.query(TableNoteRecord).count(),
-            }
+            from database.db import DocumentVersion
+            counts = {"document_versions": db.query(DocumentVersion).count()}
             version = db.query(DocumentVersion).first()
             version_info = {"version_id": version.version_id,
                             "source_available": version.source_available,
@@ -186,61 +142,20 @@ def step_publish(markdown: str, d: Path, pdf: Path, category: str, document_id: 
         (d / "publish_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
                                                encoding="utf-8")
         print(f"[publish] published={result.get('published')} version={version_info['version_id'][:12]}… "
-              f"database={counts['logical_tables']} 表 / {counts['table_rows']} 行 / "
-              f"{counts['table_groups']} 组 / {counts['table_notes']} 备注")
+              f"versions={counts['document_versions']}")
         print(f"[publish] 产物：{report['db_file']}  {(d / 'publish_report.json').relative_to(ROOT)}")
     finally:
         engine.dispose()
 
 
-def step_verify(d: Path, document_id: int, units):
-    engine, factory = _isolate(d)
-    try:
-        from agent.tools.search_regulations.course_query import query_course_facts_result
-        checks = []
-        # 1) 精确代码反查：从块里取一个真实课程代码
-        codes = []
-        for unit in units:
-            for field in unit.get("table_fields") or []:
-                if field["header"] == "课程代码":
-                    value = (field["text"] or "").strip()
-                    if re.fullmatch(r"0\d{5}", value) and value not in codes:
-                        codes.append(value)
-            if len(codes) >= 2:
-                break
-        for code in codes[:2]:
-            result = query_course_facts_result(course_code=code, document_id=document_id)
-            match = (result.data.get("matches") or [{}])[0]
-            fields = {k: v.get("value") for k, v in (match.get("fields") or {}).items()
-                      if k in ("course_code", "course_name", "credits", "semester")}
-            checks.append({"kind": "course_code", "query": code, "status": result.status,
-                           "fields": fields,
-                           "anchors": {"table_id": match.get("table_id"),
-                                       "row_id": match.get("row_id"),
-                                       "version_id": match.get("version_id")}})
-        # 2) 整表抽样：第一张表的前 3 行
-        from documents.catalog.table_repository import load_table
-        from database.db import SessionLocal, LogicalTableRecord
-        with SessionLocal() as db:
-            table = db.query(LogicalTableRecord).first()
-            payload = load_table(db, table.table_id) if table else None
-        sample = []
-        if payload:
-            headers = {h["header_id"]: h["label"] for h in payload["headers"]}
-            for row in payload["rows"][:3]:
-                sample.append({headers.get(k, k): v.get("value")
-                               for k, v in row["cells"].items()})
-        report = {"course_checks": checks, "table_sample": sample,
-                  "table_title": payload.get("title") if payload else None}
-        (d / "verify_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                                              encoding="utf-8")
-        for check in checks:
-            print(f"[verify] {check['query']} → status={check['status']} {check['fields']}")
-        print(f"[verify] 抽样表：{payload.get('title') if payload else '—'} "
-              f"首行={sample[0] if sample else '—'}")
-        print(f"[verify] 产物：{(d / 'verify_report.json').relative_to(ROOT)}")
-    finally:
-        engine.dispose()
+def step_verify(markdown, d: Path, units):
+    for unit in units:
+        start, end = unit["source_span"]
+        if unit["block_type"] != "paragraph" or markdown[start:end] != unit["raw_text"]:
+            raise ValueError("正文块未能定位到原文")
+    report = {"checked_paragraphs": len(units)}
+    (d / "verify_report.json").write_text(json.dumps(report), encoding="utf-8")
+    print(f"[verify] 已核对 {len(units)} 个正文块")
 
 
 def main():
@@ -258,7 +173,7 @@ def main():
     if args.step in ("publish", "verify", "all"):
         step_publish(markdown, d, pdf, args.category, args.document_id)
     if args.step in ("verify", "all"):
-        step_verify(d, args.document_id, units)
+        step_verify(markdown, d, units)
 
 
 if __name__ == "__main__":

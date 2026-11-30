@@ -1,13 +1,10 @@
 """Public search_regulations tool and the only maintenance facade for its RAG."""
 import unicodedata
-import json
 import re
-from pathlib import Path
 
 from agent.core import Source, ToolResult
 from agent.core.evidence import chunk_id_of, text_hash
 
-from .schemas import SearchRegulationsArgs
 from agent.tools.search_regulations.scripts.index_ops import indexing
 from agent.tools.search_regulations.scripts.recall import retrieval
 from agent.tools.search_regulations.scripts.querying.corrective_query import build_corrective_query
@@ -110,17 +107,14 @@ def _build_result_data(query, keywords, reason, raw, gate, contexts) -> dict:
         "score": _score(context),
         "document_id": context.get("document_id"),
         "chunk_idx": context.get("chunk_idx"),
-        # 结构锚点（任务 A/B）：模型/引用可用 row_id+version_id 回查层级结构
         **({key: context[key] for key in
-            ("version_id", "content_id", "table_id", "row_id", "group_id",
-             "group_path", "entity_type", "note_type")
+            ("version_id", "content_id")
             if context.get(key) not in (None, "", [])}),
         # ★ 内容可信状态（阶段一 A）：review_flags 里可能带着「OCR 待人工核验」
         #   或「失败页占位」—— 模型必须看见，不得把待核验内容当确定事实。
         **({"review_flags": context["review_flags"]}
            if context.get("review_flags") else {}),
         **({"evidence_unit": context["evidence_unit"]} if "evidence_unit" in context else {}),
-        **({"table_context": context["table_context"]} if "table_context" in context else {}),
     } for context in contexts]
     # coverage 需要正文匹配查询词：用完整视图算，再只把信号放进 data。
     full_blocks = [{**block, "text": context.get("text") or ""}
@@ -139,7 +133,6 @@ def _build_result_data(query, keywords, reason, raw, gate, contexts) -> dict:
         if gate else None,
         "corrective": raw.get("corrective"),
         "first_gate": raw.get("first_gate"),
-        "target_record": raw.get("target_record"),
         **({"evidence_units": raw["evidence_units"]} if "evidence_units" in raw else {}),
     }
     data["coverage"] = dict(coverage_signal(query, full_blocks),
@@ -228,7 +221,6 @@ def _source(context: dict) -> Source:
         source_span=list(context.get("source_span") or []),
         source_sha256=context.get("source_sha256") or "",
         block_type=context.get("block_type") or "",
-        row_number=context.get("row_number"),
     )
 
 
@@ -473,18 +465,31 @@ def _search_core(query: str, keywords: list[str] | None = None,
     )
 
 
+def _title_core(title: str) -> str:
+    value = unicodedata.normalize("NFKC", title)
+    value = re.sub(r"[（(][^）)]*[）)]|\d{4}级?", "", value)
+    value = re.sub(r"培养方案|主修|试行|办法", "", value)
+    return re.sub(r'[“”"《》「」『』\s]', "", value)
+
+
 def _named_document_id(scope_query: str):
     """问题点名了某一份文档（标题核心词唯一命中）→ 返回 document_id。
 
     任务书三.3：用户明确指定的文档范围不能被模型改写后的 query 覆盖——
-    检索与结构化都必须落到该文档。只在整个问题只命中一份文档时才限定，
+    只在整个问题只命中一份文档时才限定，
     多命中/无命中一律不猜。
     """
     from documents.catalog.document_metadata import load_active_catalog
     catalog = load_active_catalog()
-    from agent.tools.search_regulations.fusion import title_names_document
-    hits = [row.get('document_id') for row in catalog.get('documents') or []
-            if title_names_document(row.get('title') or '', scope_query or '')]
+    question = unicodedata.normalize("NFKC", scope_query or "")
+    phrases = [_title_core(phrase) for phrase in
+               re.findall(r'[“"《「『]([^”"》」』]{4,60})[”"》」』]', question)]
+    hits = []
+    for row in catalog.get('documents') or []:
+        title = _title_core(row.get('title') or '')
+        if (len(title) >= 3 and title in question
+                or any(len(phrase) >= 4 and phrase in title for phrase in phrases)):
+            hits.append(row.get('document_id'))
     return hits[0] if len(hits) == 1 else None
 
 
@@ -494,31 +499,18 @@ def search_regulations_result(query: str, keywords: list[str] | None = None,
                               document_scoped_recovery: bool = False, request_task=None,
                               source_question=None, _document_id=None,
                               _skip_plan_scope=False) -> ToolResult:
-    """统一检索入口（任务书三段）：普通检索 + 内部结构化融合。
-
-    模型只看到这一个工具；结构化表格能力（精确代码/分组/类别/整表）由
-    ``fusion.fuse`` 在内部按问题线索调用，不再要求模型另选工具或填写
-    结构化参数（query/keywords 调用方式保持不变）。
-    """
+    """Search indexed document prose."""
     scope_query = source_question or getattr(request_task, 'goal', None) or query
     plan_scope = None if _skip_plan_scope else _plan_documents(scope_query)
     # 培养方案范围优先（_search_core 内部已处理）；否则尝试"点名文档"限定
     named = None
     if (not _skip_plan_scope and _document_id is None and plan_scope is None):
         named = _named_document_id(scope_query)
-    result = _search_core(query, keywords, prev_query, policy=policy,
+    return _search_core(query, keywords, prev_query, policy=policy,
                           document_scoped_recovery=document_scoped_recovery,
                           request_task=request_task, source_question=source_question,
                           _document_id=_document_id if _document_id is not None else named,
                           _skip_plan_scope=_skip_plan_scope)
-    if _skip_plan_scope:            # 递归层：核心结果已由顶层统一融合
-        return result
-    from agent.tools.search_regulations import fusion
-    plan_rows = plan_scope[0] if plan_scope else None
-    if plan_rows is None and (_document_id is not None or named is not None):
-        plan_rows = [{"document_id": _document_id or named}]
-    return fusion.fuse(query, result, source_question=source_question,
-                       plan_rows=plan_rows)
 
 
 # Public maintenance/diagnostic facade. External callers must not import scripts/.
@@ -534,7 +526,6 @@ get_document_chunks = indexing.get_document_chunks
 build_bm25_vocab = indexing.build_bm25_vocab
 index_document = indexing._index_document
 build_index_units = indexing._build_index_units
-is_table_sep = indexing._is_table_sep
 is_meaningless = indexing._is_meaningless
 is_complete_article = indexing._is_complete_article
 client = indexing._get_client

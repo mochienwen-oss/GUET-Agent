@@ -143,10 +143,10 @@ def docx_bytes(text: str, *, title: str | None = None,
 
     if sources:
         document.add_heading("资料来源", level=2)
-        for number, source in enumerate(sources, 1):
+        for source in sources:
             name = str(source.get("title") or source.get("source") or "").strip() or "未命名资料"
             suffix = ("（%s）" % source["url"]) if source.get("url") else ""
-            document.add_paragraph("%d. %s%s" % (number, name, suffix), style="List Number")
+            document.add_paragraph("%s%s" % (name, suffix), style="List Number")
 
     buffer = io.BytesIO()
     document.save(buffer)

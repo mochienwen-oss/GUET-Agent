@@ -1,4 +1,5 @@
 <template>
+  <div class="chat-workbench" @keydown.esc="closePpt">
   <div class="chat">
     <div ref="messagesContainer" class="chat__scroll" @scroll="trackMessagesScroll">
       <!-- 空状态：移动优先单手欢迎区 + 错位轻入场提示卡 -->
@@ -11,15 +12,6 @@
             <h1 class="welcome__title">{{ $t('chat.welcome.title') }}</h1>
             <p class="welcome__sub">{{ $t('chat.welcome.subtitle') }}</p>
           </header>
-
-          <RouterLink v-if="chat.pptTask" class="task task--flat" :to="`/presentations/${chat.pptTask.taskId}`">
-            <Icon name="presentation" :size="18" />
-            <span>
-              <strong>{{ chat.pptTask.brief?.goal || $t('chat.ppt.taskFallback') }}</strong>
-              <small>{{ $t('chat.ppt.enterEmpty') }}</small>
-            </span>
-            <Icon name="chevronRight" :size="16" />
-          </RouterLink>
 
           <section class="chips" :aria-label="$t('chat.suggestion.label')">
             <button
@@ -67,14 +59,17 @@
           </div>
         </div>
 
-        <RouterLink v-if="chat.pptTask" class="task" :to="`/presentations/${chat.pptTask.taskId}`">
+        <button v-if="chat.pptTaskId" type="button" class="task" ref="pptButton"
+          :aria-expanded="pptOpen" @click="openPpt">
           <Icon name="presentation" :size="18" />
           <span>
-            <strong>{{ chat.pptTask.brief?.goal || $t('chat.ppt.taskFallback') }}</strong>
+            <strong>{{ $t('chat.ppt.taskFallback') }}</strong>
             <small>{{ $t('chat.ppt.enterThread') }}</small>
           </span>
           <Icon name="chevronRight" :size="16" />
-        </RouterLink>
+        </button>
+        <MessageBubble v-if="pptReply" :msg="{ role: 'assistant', content: pptReply }"
+          :index="-1" :streaming="false" :streaming-index="-2" :last-assistant-index="-2" />
       </div>
     </div>
 
@@ -86,7 +81,9 @@
           v-model="input"
           :placeholder="chat.messages.length === 0 ? $t('chat.composer.placeholder') : $t('chat.composer.placeholderThread')"
           :busy="busy"
-          :disabled="chat.streaming || chat.pptRunning"
+          :disabled="chat.streaming"
+          :active-skill="chat.activeSkill"
+          @select-skill="selectSkill"
           :uploading="uploading"
           :files="pendingFiles"
           :upload-error="uploadError"
@@ -96,12 +93,7 @@
           @pick="filePicker?.click()"
           @pick-table="pickTable"
           @remove-file="(index) => pendingFiles.splice(index, 1)"
-        >
-          <div v-if="chat.pptTask?.stage === 'clarify' && !chat.pptTask.error" class="clarify">
-            <span>{{ $t('chat.ppt.clarifyHint') }}</span>
-            <AppButton size="sm" :disabled="chat.streaming || !input.trim()" @click="continuePpt">{{ $t('chat.ppt.continue') }}</AppButton>
-          </div>
-        </ChatComposer>
+        />
         <p class="dock__hint">{{ $t('chat.footer.verify') }}</p>
       </div>
     </div>
@@ -118,27 +110,54 @@
 
     <input ref="filePicker" class="hidden-input" type="file" accept=".xlsx,.csv" multiple @change="onPickFiles" />
   </div>
+  <Transition name="ppt-panel">
+    <aside v-show="pptOpen && chat.pptTaskId" class="chat-ppt" :aria-label="$t('chat.ppt.taskFallback')">
+      <ConversationPptPanel v-if="chat.pptTaskId" :key="chat.pptTaskId" :task-id="chat.pptTaskId"
+        :running-turn="chat.streaming" @reply="updatePptReply" @close="closePpt" />
+    </aside>
+  </Transition>
+  </div>
 </template>
 
 <script setup lang="ts">
 // ChatPage —— 移动优先常驻底置输入工作区：空状态与对话流共用同一个底部书写框。
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useChatStore } from '@/features/chat/store'
 import { useCampusStore } from '@/features/campus/store'
 import MessageBubble from '@/features/chat/components/MessageBubble.vue'
 import ChatComposer from '@/features/chat/components/ChatComposer.vue'
 import ChatSourceReader from '@/features/chat/components/ChatSourceReader.vue'
-import AppButton from '@/components/ui/AppButton.vue'
 import AppSpinner from '@/components/ui/AppSpinner.vue'
 import Icon from '@/components/common/Icon.vue'
 import BrandLogo from '@/components/common/BrandLogo.vue'
 import { createConversation } from '@/features/chat/api'
 import { uploadChatFile } from '@/features/chat/files'
-import type { ChatFileRef, Message, RetrievedDoc } from '@/features/chat/types'
+import type { ChatFileRef, ChatSkill, Message, RetrievedDoc } from '@/features/chat/types'
 import { useChatStream } from '@/features/chat/composables/useChatStream'
 
+const ConversationPptPanel = defineAsyncComponent(() => import('@/features/presentation/components/ConversationPptPanel.vue'))
 const { t } = useI18n(), chat = useChatStore(), campus = useCampusStore()
+const pptOpen = ref(false), pptButton = ref<HTMLButtonElement>()
+const pptReply = ref('')
+function updatePptReply(text: string) {
+  pptReply.value = text
+  if (text) void scrollToBottom()
+}
+const manuallySelected = ref<ChatSkill | null>(null)
+function openPpt() { pptOpen.value = true }
+function closePpt() {
+  if (!pptOpen.value) return
+  pptOpen.value = false
+  void nextTick(() => pptButton.value?.focus())
+}
+function selectSkill(skill: ChatSkill | null) {
+  chat.activeSkill = skill
+  manuallySelected.value = skill
+  if (skill === 'ppt' && chat.pptTaskId) openPpt()
+  if (!skill || skill !== 'ppt') closePpt()
+  void nextTick(() => composerRef.value?.focus())
+}
 const input = ref(''), composerRef = ref<InstanceType<typeof ChatComposer>>()
 const sourceSelection = ref<{ messageId?: number; source: RetrievedDoc; sources: RetrievedDoc[] } | null>(null)
 
@@ -154,13 +173,13 @@ function openSource(message: Message, source: RetrievedDoc) {
 
 const messagesContainer = ref<HTMLElement>(), followLatest = ref(true)
 const { send, stopStreaming, regenerate } = useChatStream(input, scrollToBottom)
-const busy = computed(() => chat.streaming || chat.pptRunning)
+const busy = computed(() => chat.streaming)
 
 const filePicker = ref<HTMLInputElement>(), pendingFiles = ref<File[]>([])
 const uploading = ref(false), uploadError = ref(''), capHint = ref('')
 
 function pickTable() {
-  if (chat.streaming || chat.pptRunning || uploading.value) return
+  if (chat.streaming || uploading.value) return
   capHint.value = t('chat.attach.capHint')
   filePicker.value?.click()
 }
@@ -176,9 +195,13 @@ function onPickFiles(event: Event) {
   }
 }
 async function sendWithFiles() {
-  if (chat.streaming || chat.pptRunning || uploading.value) return
+  if (chat.streaming || uploading.value) return
   capHint.value = ''
-  if (!pendingFiles.value.length) { await send(); return }
+  const skill = manuallySelected.value ?? undefined
+  if (!input.value.trim()) return
+  manuallySelected.value = null
+  if (skill !== 'ppt') chat.activeSkill = skill ?? null
+  if (!pendingFiles.value.length) { await send(undefined, undefined, skill); return }
   const question = input.value.trim()
   if (!question) { uploadError.value = t('chat.attach.needQuestion'); return }
   uploading.value = true; uploadError.value = ''
@@ -192,7 +215,7 @@ async function sendWithFiles() {
     const refs: ChatFileRef[] = []
     for (const file of pendingFiles.value) refs.push(await uploadChatFile(conversationId, file))
     pendingFiles.value = []
-    await send(question, refs)
+    await send(question, refs, skill)
   } catch (error: unknown) {
     uploadError.value = error instanceof Error && error.message ? error.message : t('chat.attach.failed')
   } finally { uploading.value = false }
@@ -203,7 +226,7 @@ const lastAssistantIndex = computed(() => {
   const answer = chat.messages[index]
   const prompt = chat.messages[index - 1]
   return answer?.role === 'assistant' && prompt?.role === 'user' &&
-    (answer.id ?? prompt.id) !== undefined && !chat.pptRunning ? index : -1
+    (answer.id ?? prompt.id) !== undefined && prompt.skill !== 'ppt' ? index : -1
 })
 function trackMessagesScroll() {
   const element = messagesContainer.value
@@ -215,11 +238,32 @@ async function scrollToBottom(force = false) {
   await nextTick()
   if (followLatest.value && messagesContainer.value) messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
 }
-function continuePpt() { if (chat.pptTask?.stage === 'clarify') void send(input.value) }
-watch(() => chat.currentId, () => { sourceSelection.value = null; void scrollToBottom(true) })
+watch(() => chat.currentId, () => {
+  sourceSelection.value = null
+  manuallySelected.value = null
+  pptOpen.value = false
+  void scrollToBottom(true)
+})
+watch(() => chat.pptTaskId, taskId => {
+  pptReply.value = ''
+  if (taskId && chat.streaming) openPpt()
+})
+watch(() => [chat.activeSkill, chat.streaming] as const, ([skill, running]) => {
+  if (skill === 'ppt' && running && chat.pptTaskId) openPpt()
+})
 </script>
 
 <style scoped>
+.chat-workbench { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.chat-ppt { flex: 0 0 min(57%, 880px); min-width: 440px; max-width: calc(100% - 310px); min-height: 0; border-inline-start: 1px solid var(--border); }
+.ppt-panel-enter-active, .ppt-panel-leave-active { transition: opacity var(--base) var(--ease), transform var(--base) var(--ease); }
+.ppt-panel-enter-from, .ppt-panel-leave-to { opacity: 0; transform: translateX(20px); }
+@media (max-width: 1100px) {
+  .chat-ppt { position: absolute; z-index: 4; inset: 0; min-width: 0; max-width: none; border: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ppt-panel-enter-active, .ppt-panel-leave-active { transition: none; }
+}
 .chat { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
 .chat__scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-3); }
 .thread { max-width: var(--msg-col); margin: 0 auto; }
@@ -246,7 +290,6 @@ watch(() => chat.currentId, () => { sourceSelection.value = null; void scrollToB
 .task strong { font-size: var(--fs-body); font-weight: 600; }
 .task small { display: block; font-size: var(--fs-footnote); color: var(--text-muted); }
 .task:hover { border-color: var(--accent-border); color: var(--accent-ink); }
-.task--flat { margin-top: var(--space-4); }
 
 .campus-step { margin: -8px 0 var(--space-5); padding: var(--space-2) 0 var(--space-2) var(--space-3); border-left: 1px solid var(--border-strong); }
 .step__body { min-width: 0; }
@@ -259,7 +302,6 @@ watch(() => chat.currentId, () => { sourceSelection.value = null; void scrollToB
 
 .dock { flex-shrink: 0; padding: var(--space-2) var(--space-5) var(--space-4); background: var(--surface); border-top: 1px solid var(--border); }
 .dock__in { max-width: var(--msg-col); margin: 0 auto; }
-.clarify { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin-top: var(--space-2); font-size: var(--fs-small); color: var(--text-muted); }
 .dock__hint { margin: 6px 0 0; text-align: center; font-size: 11px; color: var(--text-faint); }
 .hidden-input { display: none; }
 

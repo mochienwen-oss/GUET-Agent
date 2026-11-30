@@ -14,13 +14,13 @@
       <p v-if="info?.required" class="mfa__channel">{{ channelText }}</p>
 
       <div ref="codeBox" class="mfa__code">
-        <AppField :label="$t('portal.mfa.code')" :error="error || undefined" :html-for="fieldId">
+        <AppField :error="error || undefined">
           <AppInput
             :id="fieldId"
             v-model="code"
             autocomplete="one-time-code"
             :maxlength="8"
-            :placeholder="$t('portal.mfa.codePlaceholder')"
+            :label="$t('portal.mfa.code')"
             :invalid="!!error"
             :disabled="sending || submitting"
             @enter="submit"

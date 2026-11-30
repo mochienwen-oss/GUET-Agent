@@ -3,13 +3,11 @@
     <div class="modal">
       <div class="modal-title">{{ $t('adminDocs.docManager.moveTitle') }}</div>
       <div class="modal-desc">{{ $t('adminDocs.docManager.moveDesc', { title }) }}</div>
-      <input
-        v-model="category"
-        class="modal-input"
-        list="cat-list"
-        :placeholder="$t('adminDocs.state.uncategorized')"
-        @keydown.enter.prevent="emit('confirm')"
-      />
+      <label class="modal-field floating-field">
+        <input v-model="category" class="modal-input floating-field__control" list="cat-list"
+          placeholder=" " @keydown.enter.prevent="emit('confirm')" />
+        <span class="floating-field__label">{{ $t('admin.document.category') }}</span>
+      </label>
       <div class="modal-actions">
         <button class="modal-btn cancel" @click="emit('cancel')">{{ $t('common.action.cancel') }}</button>
         <button class="modal-btn ok" @click="emit('confirm')">{{ $t('common.action.confirm') }}</button>
@@ -59,6 +57,7 @@ const emit = defineEmits<{ (e: 'cancel'): void; (e: 'confirm'): void }>()
   margin-bottom: 14px;
   line-height: 1.7;
 }
+.modal-field { margin-bottom: 16px; --floating-inset: 14px; }
 .modal-input {
   width: 100%;
   height: 42px;
@@ -68,7 +67,6 @@ const emit = defineEmits<{ (e: 'cancel'): void; (e: 'confirm'): void }>()
   background: var(--surface);
   color: var(--text);
   font-size: var(--fs-body);
-  margin-bottom: 16px;
 }
 .modal-input:focus {
   border-color: var(--accent);

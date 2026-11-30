@@ -235,7 +235,7 @@ def main() -> int:
           f"{rk(args.top_k, False):>8.1%}{mr_(False):>8.3f}")
     print(f"  {'加门控':<12}{rk(1, True):>8.1%}{rk(3, True):>8.1%}"
           f"{rk(args.top_k, True):>8.1%}{mr_(True):>8.3f}")
-    print(f"\n  按题型 R@1（加门控）：")
+    print("\n  按题型 R@1（加门控）：")
     for k in sorted(by):
         sub = [r for r in a_rec if r["kind"] == k]
         if not sub:

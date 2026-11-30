@@ -1,14 +1,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 
-type Panel = 'chat' | 'rail' | 'sources'
-/** 三处分隔线共享尺寸边界；窄工作区切换视图，不挤压画布。 */
+type Panel = 'rail' | 'sources'
+/** 两处分隔线共享尺寸边界；窄工作区切换视图，不挤压画布。 */
 export function usePptPanels(workspace: Ref<HTMLElement | null>, editor: Ref<HTMLElement | null>, pageView: () => boolean, sourcesOpen: () => boolean) {
-  const widths = ref({ chat: 350, rail: 166, sources: 300 })
+  const widths = ref({ rail: 136, sources: 300 })
   const workspaceWidth = ref(0), editorWidth = ref(0), viewportWidth = ref(window.innerWidth)
   const compact = computed(() => viewportWidth.value <= 900 || (workspaceWidth.value > 0 && workspaceWidth.value < 720))
   const sourcesOverlay = computed(() => compact.value || editorWidth.value < (pageView() ? 680 : 560))
   function bounds(panel: Panel) {
-    if (panel === 'chat') return { min: 280, max: Math.max(280, Math.min(560, workspaceWidth.value - 398)) }
     const railSpace = pageView() ? widths.value.rail + 8 : 0
     if (panel === 'sources') return { min: 240, max: Math.max(240, Math.min(440, editorWidth.value - (sourcesOverlay.value ? 32 : 280 + railSpace + 8))) }
     const sourceSpace = sourcesOpen() && !sourcesOverlay.value ? widths.value.sources + 8 : 0
@@ -18,7 +17,7 @@ export function usePptPanels(workspace: Ref<HTMLElement | null>, editor: Ref<HTM
   function measure() {
     viewportWidth.value = window.innerWidth
     workspaceWidth.value = workspace.value?.clientWidth || 0; editorWidth.value = editor.value?.clientWidth || 0
-    if (!compact.value) { set('chat', widths.value.chat); set('sources', widths.value.sources); set('rail', widths.value.rail) }
+    if (!compact.value) { set('sources', widths.value.sources); set('rail', widths.value.rail) }
   }
   let stopDrag: (() => void) | undefined
   function start(event: PointerEvent, panel: Panel) {
@@ -44,7 +43,7 @@ export function usePptPanels(workspace: Ref<HTMLElement | null>, editor: Ref<HTM
     event.preventDefault()
     set(panel, event.key === 'Home' ? min : event.key === 'End' ? max : widths.value[panel] + (event.key === 'ArrowRight' ? step : -step) * direction)
   }
-  const style = computed(() => ({ '--chat-width': `${widths.value.chat}px`, '--rail-width': `${widths.value.rail}px`, '--sources-width': `${widths.value.sources}px` }))
+  const style = computed(() => ({ '--rail-width': `${widths.value.rail}px`, '--sources-width': `${widths.value.sources}px` }))
   let observer: ResizeObserver | undefined
   onMounted(() => { observer = new ResizeObserver(measure); if (workspace.value) observer.observe(workspace.value); if (editor.value) observer.observe(editor.value); window.addEventListener('resize', measure); measure() })
   watch([pageView, sourcesOpen], measure)

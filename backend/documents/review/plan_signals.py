@@ -125,7 +125,7 @@ def scan_plan(db: Session, plan_id: int) -> list[dict]:
                 path=path or "(未命名)", credits=s.reported_credits), pk=s.id))
 
     severity_rank = {SEVERITY_HIGH: 0, SEVERITY_MID: 1}
-    items.sort(key=lambda it: (severity_rank[it["severity"]], it["table"], it["row_id"]))
+    items.sort(key=lambda it: (severity_rank[it["severity"]], it["table"], str(it["row_id"])))
     for it in items:
         it["source_sha256"] = source_sha
     return items

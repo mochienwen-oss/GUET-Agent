@@ -53,7 +53,11 @@ class TaskNotAvailable(LookupError):
 
 
 def _path(task_id: str) -> Path:
-    return ROOT / ("%s.json" % task_id)
+    root = ROOT.resolve()
+    target = (root / ("%s.json" % task_id)).resolve()
+    if target.parent != root:
+        raise TaskNotAvailable("校园服务任务不存在")
+    return target
 
 
 def _write(record: dict) -> None:
@@ -127,7 +131,12 @@ def load(task_id: str, *, user_id: int | None = None) -> dict:
     path = _path(str(task_id or ""))
     if not path.is_file():
         raise TaskNotAvailable("校园服务任务不存在")
-    record = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        raise TaskNotAvailable("校园服务任务不存在")
+    if not isinstance(record, dict):
+        raise TaskNotAvailable("校园服务任务不存在")
     if user_id is not None and int(record.get("user_id", 0)) != int(user_id):
         raise TaskNotAvailable("校园服务任务不存在")
     return record

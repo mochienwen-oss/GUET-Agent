@@ -53,13 +53,10 @@
           {{ $t('adminReview.group.verifyWarn') }}
         </p>
         <p v-else class="gm-warn danger">{{ $t('adminReview.group.rejectWarn') }}</p>
-        <textarea
-          v-if="asking.action === 'reject'"
-          v-model="asking.reason"
-          class="gm-reason"
-          rows="2"
-          :placeholder="$t('adminReview.group.reasonPlaceholder')"
-        />
+        <label v-if="asking.action === 'reject'" class="gm-reason-field floating-field floating-field--multiline">
+          <textarea v-model="asking.reason" class="gm-reason floating-field__control" rows="2" placeholder=" " />
+          <span class="floating-field__label">{{ $t('adminReview.group.reasonPlaceholder') }}</span>
+        </label>
         <div class="gm-actions">
           <button class="gbtn cancel" @click="asking = null">{{ $t('common.action.cancel') }}</button>
           <button class="gbtn" :class="asking.action === 'verify' ? 'verify' : 'reject-solid'" @click="confirmAsk">
@@ -210,7 +207,8 @@ function confirmAsk() {
 .gm-num b.high { color: var(--seal); }
 .gm-warn { font-size: 12px; line-height: 1.7; color: var(--data); background: var(--tint-orange); border: 1px solid var(--data-fill); border-radius: 8px; padding: 8px 11px; margin-top: 10px; }
 .gm-warn.danger { color: var(--seal); background: var(--tint-red); border-color: var(--seal); }
-.gm-reason { width: 100%; margin-top: 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-2); padding: 8px 10px; font-size: 12.5px; font-family: var(--font); color: var(--text); resize: vertical; }
+.gm-reason-field { margin-top: 10px; --floating-bg: var(--surface-2); --floating-inset: 11px; --floating-font: 13px; }
+.gm-reason { display: block; width: 100%; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-2); padding: 8px 10px; font-size: 12.5px; font-family: var(--font); color: var(--text); resize: vertical; }
 .gm-reason:focus { outline: none; border-color: var(--accent-border); }
 .gm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 

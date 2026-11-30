@@ -15,6 +15,7 @@ tablebuild 坐标重建），把"整页扫描 OCR"变成后端可调用的模块
 """
 from __future__ import annotations
 
+from html import escape
 import time
 
 from documents.ingest import ocr_engine
@@ -114,8 +115,8 @@ def page_to_lines(engine, img, to_bgr: bool, page, scale: float, tables: bool,
         #   原表确实为空 —— **不得**表述为「原表未填写」（阶段一问题 1）。
         html = ("<table>" + "".join(
             "<tr>" + "".join(
-                (f'<th data-unverified="1">{v}</th>' if ri == 0 else
-                 (f'<td data-unrecognized="1">{v}</td>' if not v.strip() else f"<td>{v}</td>"))
+                (f'<th data-unverified="1">{escape(v)}</th>' if ri == 0 else
+                 (f'<td data-unrecognized="1">{escape(v)}</td>' if not v.strip() else f"<td>{escape(v)}</td>"))
                 for v in row) + "</tr>" for ri, row in enumerate(tb["rows"]))
             + "</table>")
         lines.append(html)
@@ -176,6 +177,7 @@ def convert_document(content: bytes, *, scale: float = DEFAULT_SCALE,
             check_cancelled()
             layer_chars = len(layers[index].strip())
             page_no = index + 1
+            ocr_error = None
             # ★ 页级来源标记（阶段一问题 3）：机读注释绑定每页内容的来源方式，
             #   build_chunks 依 source_span 关联段落 —— 扫描页 OCR 正文携带
             #   「待人工核验」贯穿检索/证据；文字层正文不被误标（kind=text）；
@@ -222,12 +224,13 @@ def convert_document(content: bytes, *, scale: float = DEFAULT_SCALE,
                     stats["scan_pages"].append(page_no)
                 except Exception as error:       # 引擎缺失/加载失败/单页异常：如实
                     kind = "failed"
-                    body = f"【第 {page_no} 页 OCR 失败：{type(error).__name__}: {error}】"
+                    ocr_error = f"{type(error).__name__}: {error}"
+                    body = f"【第 {page_no} 页 OCR 失败：{ocr_error}】"
                     stats["failed_pages"].append(page_no)
                 parts.append(body)
             stats["per_page"].append({"page": page_no, "kind": kind,
                                       "chars": len((parts[-1] or "").strip()),
-                                      "error": stats["failed_pages"][-1]
+                                      "error": ocr_error
                                       if kind == "failed"
                                       else page_errors.get(page_no)})
     finally:

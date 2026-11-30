@@ -59,20 +59,22 @@
       <div class="modal modal-editor">
         <div class="modal-title">{{ $t('adminDocs.upload.previewTitle', { name: queue[editing].filename }) }}</div>
         <div class="editor-fields">
-          <label class="editor-field">
-            <span>{{ $t('adminDocs.upload.title') }}</span>
-            <input v-model="queue[editing].title" :placeholder="$t('adminDocs.upload.titlePlaceholder')" />
+          <label class="editor-field floating-field">
+            <input v-model="queue[editing].title" class="floating-field__control" placeholder=" " />
+            <span class="floating-field__label">{{ $t('adminDocs.upload.title') }}</span>
           </label>
-          <label class="editor-field">
-            <span>{{ $t('admin.document.category') }}</span>
-            <input v-model="queue[editing].category" list="upload-cat-list" :placeholder="$t('adminDocs.upload.categoryPlaceholder')" />
+          <label class="editor-field floating-field">
+            <input v-model="queue[editing].category" class="floating-field__control" list="upload-cat-list" placeholder=" " />
+            <span class="floating-field__label">{{ $t('admin.document.category') }}</span>
           </label>
           <datalist id="upload-cat-list">
             <option v-for="c in categories" :key="c" :value="c" />
           </datalist>
         </div>
-        <div class="editor-preview-label">{{ $t('adminDocs.upload.result') }}</div>
-        <textarea v-model="queue[editing].markdown" class="editor-textarea" spellcheck="false"></textarea>
+        <label class="editor-preview floating-field floating-field--multiline">
+          <textarea v-model="queue[editing].markdown" class="editor-textarea floating-field__control" spellcheck="false" placeholder=" " />
+          <span class="floating-field__label">{{ $t('adminDocs.upload.result') }}</span>
+        </label>
         <p v-if="reviewTargets(queue[editing].markdown).length" class="hint" role="status">
           {{ $t('adminDocs.upload.ocrHint') }}
         </p>
@@ -329,10 +331,10 @@ async function saveAll() {
 .modal-desc { font-size: 13px; color: var(--text-muted); margin-top: 6px; }
 .modal-hint { font-size: 12px; color: var(--text-faint); margin-top: 4px; }
 .editor-fields { display: flex; gap: 12px; margin-top: 14px; }
-.editor-field { flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-faint); }
-.editor-field input { height: 32px; border: 1px solid var(--border-strong); border-radius: 6px; padding: 0 10px; font-size: 13px; font-family: var(--font); color: var(--text); }
-.editor-preview-label { font-size: 12px; color: var(--text-faint); margin: 12px 0 6px; }
-.editor-textarea { width: 100%; height: 320px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.7; font-family: var(--font); color: var(--text); resize: vertical; background: var(--surface-2); }
+.editor-field { flex: 1; --floating-font: 13px; --floating-inset: 11px; }
+.editor-field input { width: 100%; height: 32px; border: 1px solid var(--border-strong); border-radius: 6px; padding: 0 10px; font-size: 13px; font-family: var(--font); color: var(--text); }
+.editor-preview { margin-top: 16px; --floating-textarea-top: 21px; --floating-bg: var(--surface-2); --floating-inset: 13px; --floating-font: 13px; }
+.editor-textarea { display: block; width: 100%; height: 320px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.7; font-family: var(--font); color: var(--text); resize: vertical; background: var(--surface-2); }
 .modal-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
 .modal-btn { height: 32px; padding: 0 14px; border-radius: 8px; font-size: 13px; font-family: var(--font); cursor: pointer; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); }
 .modal-btn.ok { background: var(--brand-navy); border-color: var(--brand-navy); color: var(--text-on-accent); }

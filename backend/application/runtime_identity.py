@@ -13,11 +13,11 @@ def local_sanity():
     """
     log = logging.getLogger("uvicorn.error")
     try:
-        vocab_path = Path(settings.bm25_vocab_path)
+        from agent.tools.search_regulations.scripts.index_ops import bm25
+        vocab_path = Path(bm25.vocab_path())
         if not vocab_path.is_file():
             log.warning("身份提示：BM25 词表不存在（%s）——检索稀疏通道不可用", vocab_path)
         else:
-            from agent.tools.search_regulations.scripts.index_ops import bm25
             vocab = bm25.load_vocab()
             if not vocab or not vocab.get("terms"):
                 log.warning("身份提示：BM25 词表为空——稀疏检索失效，请重建词表")

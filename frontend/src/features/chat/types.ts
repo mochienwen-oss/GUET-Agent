@@ -1,5 +1,11 @@
 import type { PptTask } from '@/features/presentation/types'
 
+export type ChatSkill = 'ppt' | 'classroom'
+
+export function composerSkill(value: unknown): ChatSkill | null {
+  return value === 'ppt' || value === 'classroom' ? value : null
+}
+
 export interface RetrievedDoc {
   source: string
   /** 剥掉公文外壳与文号的**简短真名**（后端 `citations.short_title` 生成）。
@@ -66,6 +72,8 @@ export interface Message {
   id?: number
   role: 'user' | 'assistant'
   content: string
+  skill?: ChatSkill
+  ppt_task_id?: string
   retryError?: string
   retrieved_docs?: RetrievedDoc[]
   /** 本条消息关联的会话文件：用户上传的表格，或工具生成的表格结果。 */
@@ -127,6 +135,8 @@ export interface ChatStreamEvent {
   message_id?: number
   retrieved_docs?: RetrievedDoc[]
   content?: string
+  skill?: ChatSkill | null
+  campus_result?: CampusResult
   replace?: string
   title?: string
   error?: string

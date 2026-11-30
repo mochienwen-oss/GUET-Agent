@@ -29,11 +29,7 @@ def _norm(value: str) -> str | None:
 def _evidence_numbers(units) -> set:
     out = set()
     for u in units:
-        for m in _UNIT_NUM.finditer(u.text or ""):
-            n = _norm(m.group(1))
-            if n is not None:
-                out.add(n)
-        # 裸数值也收录，供无单位但出现在表中的数字对账
+        # 裸数值全量收录（覆盖带单位与表中无单位数字），用于与答案数值对账
         for m in re.finditer(r"\d+(?:\.\d+)?", u.text or ""):
             n = _norm(m.group(0))
             if n is not None:

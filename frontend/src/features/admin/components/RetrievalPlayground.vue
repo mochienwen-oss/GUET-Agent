@@ -10,11 +10,10 @@
 
       <div class="pg-body">
         <div class="pg-query">
-          <input
-            v-model="query"
-            :placeholder="$t('adminDocs.playground.placeholder')"
-            @keydown.enter.prevent="run"
-          />
+          <label class="pg-field floating-field">
+            <input v-model="query" class="floating-field__control" placeholder=" " @keydown.enter.prevent="run" />
+            <span class="floating-field__label">{{ $t('adminDocs.playground.queryLabel') }}</span>
+          </label>
           <button class="btn-accent" @click="run" :disabled="loading || !query.trim()">
             {{ loading ? $t('admin.retrieval.running') : $t('adminDocs.playground.run') }}
           </button>
@@ -172,8 +171,9 @@ async function run() {
   display: flex;
   gap: 10px;
 }
+.pg-field { flex: 1; --floating-inset: 15px; --floating-font: 15px; }
 .pg-query input {
-  flex: 1;
+  width: 100%;
   height: 44px;
   padding: 0 14px;
   border: 1px solid var(--border-strong);
@@ -181,9 +181,6 @@ async function run() {
   background: var(--surface);
   color: var(--text);
   font-size: 15px;
-}
-.pg-query input::placeholder {
-  color: var(--text-faint);
 }
 .pg-query input:focus {
   border-color: var(--accent);

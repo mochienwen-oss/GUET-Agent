@@ -28,7 +28,6 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 
 RESOLVER_VERSION = "entity_resolver/1.0.0"
 
@@ -554,7 +553,7 @@ class Resolver:
         return EntityCandidate(
             candidate_id=family["family_id"], entity_type=family["entity_type"],
             canonical_name=family["canonical_label"], tier="T2",
-            sources=("reviewed_alias",), scope={},
+            sources=("reviewed_alias",), scope=dict(row["scope"] or {}),
             instance_ids=tuple(sorted(family["members"])),
             alias_id=row["alias_id"], family_id=family["family_id"])
 
@@ -563,7 +562,7 @@ class Resolver:
     def _resolve_span(self, query, start, end, candidates, context) -> MentionResolution:
         filtered, kept, narrowed = [], [], False
         for candidate in candidates:
-            if not _scope_ok(candidate.scope, context):
+            if not _scope_ok(candidate.scope, context, self._major_by_name):
                 filtered.append(candidate)
                 continue
             instances = self._narrow(candidate, context)
@@ -766,11 +765,11 @@ def _context_keys(context, major_by_name):
     return grades, codes
 
 
-def _scope_ok(scope, context) -> bool:
+def _scope_ok(scope, context, major_by_name=None) -> bool:
     """**已知维度**冲突才算冲突；上下文缺失的维度不参与判定。"""
     if not scope:
         return True
-    grades, codes = _context_keys(context, {})
+    grades, codes = _context_keys(context, major_by_name or {})
     if "grade" in scope and grades and scope["grade"] not in grades:
         return False
     if "major_code" in scope and codes and scope["major_code"] not in codes:

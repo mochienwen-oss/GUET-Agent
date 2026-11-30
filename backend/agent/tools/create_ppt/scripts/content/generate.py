@@ -27,9 +27,7 @@ material_policy=provided_only时禁止查询，只列关键gaps；其他模式�
 compare_course(course,majors)。用户没给专业或课程名时不要编造参数，改用
 search_regulations 检索或留下待澄清点。用户明确给出专业和《课程名》、询问
 培养方案中的课程事实时，至少一项必须用 query_course 查询该专业和课程，
-不要用 search_regulations 的模糊片段代替课程卡。不得把未知事实写成结论。
-public_candidates是用户允许按缺口读取的公开资料池；仅缺少其对应事实时，可选择
-read_public_material(url,question)，URL必须逐字来自该资料池，不得猜测URL或搜索新网站。"""
+不要用 search_regulations 的模糊片段代替课程卡。不得把未知事实写成结论。"""
 
 
 def _course_task_present(brief: dict, tasks: list) -> bool:
@@ -60,7 +58,7 @@ def plan(brief: dict) -> dict:
     if tasks and not _course_task_present(brief, tasks):
         raise ValueError("明确指定的专业课程尚未使用 query_course 核查")
     allowed = {"search_regulations": ("query",), "query_course": ("major", "course"),
-                "compare_course": ("course", "majors"), "read_public_material": ("url", "question")}
+                "compare_course": ("course", "majors")}
     seen = set()
     for task in tasks:
         if not isinstance(task, dict) or task.get("name") not in allowed or \
@@ -69,9 +67,6 @@ def plan(brief: dict) -> dict:
             raise ValueError("研究任务格式无效")
         if any(not task["args"].get(k) for k in allowed[task["name"]]):
             raise ValueError("研究任务缺少工具参数")
-        if task["name"] == "read_public_material" and task["args"]["url"] not in {
-                c["url"] for c in brief.get("public_candidates") or []}:
-            raise ValueError("公开资料URL不在用户指定的补充范围中")
         if task["question"] in seen:
             raise ValueError("研究问题重复")
         seen.add(task["question"])

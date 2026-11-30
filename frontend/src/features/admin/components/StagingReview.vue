@@ -53,7 +53,10 @@
 
       <!-- 人工编辑：修正解析/OCR 错误，保存后随 verify 入库 -->
       <div v-if="editingSha === b.chunk_sha256" class="bedit" @click.stop>
-        <textarea v-model="editDraft" class="bedit-area" rows="6" spellcheck="false" />
+        <label class="bedit-field floating-field floating-field--multiline">
+          <textarea v-model="editDraft" class="bedit-area floating-field__control" rows="6" spellcheck="false" placeholder=" " />
+          <span class="floating-field__label">{{ $t('adminStaging.review.textLabel') }}</span>
+        </label>
         <div class="bedit-acts">
           <button class="btn-primary" :disabled="!editDraft.trim() || savingEdit" @click="saveEdit(b)">
             {{ savingEdit ? $t('common.action.saving') : $t('adminStaging.review.saveEdit') }}
@@ -297,7 +300,8 @@ async function verifyAll() {
 .btext { margin-top: 8px; font-size: 12.5px; line-height: 1.85; color: var(--text); white-space: pre-wrap; max-height: 140px; overflow-y: auto; }
 
 .bedit { margin-top: 10px; }
-.bedit-area { width: 100%; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--surface-2); padding: 9px 11px; font-size: 12.5px; line-height: 1.8; font-family: var(--font); color: var(--text); resize: vertical; }
+.bedit-field { --floating-bg: var(--surface-2); --floating-textarea-top: 21px; --floating-font: 13px; }
+.bedit-area { display: block; width: 100%; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--surface-2); padding: 9px 11px; font-size: 12.5px; line-height: 1.8; font-family: var(--font); color: var(--text); resize: vertical; }
 .bedit-area:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .bedit-acts { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .bedit-hint { font-size: 11px; color: var(--text-faint); }

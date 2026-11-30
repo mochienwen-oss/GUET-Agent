@@ -125,7 +125,7 @@ async def _execute(operation, task_id, owner_id, revision, args, kwargs):
             if stop.is_set():
                 with delivery._LOCK:
                     state = delivery.owned_state(task_id, owner_id)
-                    if state.get('stage') not in {'draft', 'ready', 'await_design'}:
+                    if state.get('stage') not in {'draft', 'ready', 'await_design', 'dialogue'}:
                         from agent.tools.create_ppt.scripts.execution import chat_history
                         state.update(stage='paused', next_node='master', pause_requested=True,
                                      activity='已暂停制作，可继续已保存的进度')

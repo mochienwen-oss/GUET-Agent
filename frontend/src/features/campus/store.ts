@@ -93,7 +93,7 @@ export const useCampusStore = defineStore('campus', () => {
   }
   // —— 课程表：欢迎页搜索框下方的表格 + 手动/自动同步 ——
   // · 会话恢复/登录 → 读后端缓存展示（不直接打学校接口）；
-  // · 每次登录成功 → LoginPage 调 syncTable() 自动同步一遍；
+  // · 进入已登录页面 → AppLayout 自动同步一遍；
   // · 「同步」按钮 → 同一个 syncTable()；
   // · 428（学校会话缺失/过期）静默失败，在卡片上留提示，不影响缓存展示。
   const courseTable = ref<CourseTableData | null>(null)
@@ -106,26 +106,33 @@ export const useCampusStore = defineStore('campus', () => {
     } catch { /* 网络问题不阻塞界面，保留上一次数据 */ }
   }
 
-  async function syncTable(semesterId?: number) {
-    if (tableSyncing.value || !auth.sessionMarker) return
+  let syncingMarker = ''
+  async function syncTable(semesterId?: number, notificationBatch?: boolean) {
+    const marker = auth.sessionMarker
+    if (!marker || syncingMarker === marker) return
+    syncingMarker = marker
     tableSyncing.value = true
     tableHint.value = ''
     try {
-      courseTable.value = await syncCourseTable(semesterId)
+      const table = await syncCourseTable(semesterId, notificationBatch)
+      if (auth.sessionMarker === marker) courseTable.value = table
     } catch (error: unknown) {
+      if (auth.sessionMarker !== marker) return
       const e = error as { response?: { data?: { error?: string } }; message?: string }
       const text = e.response?.data?.error || e.message || t('campus.error.sync')
       tableHint.value = NEEDS_LOGIN.test(text) ? t('campus.table.needLogin') : text
     } finally {
-      tableSyncing.value = false
+      if (syncingMarker === marker) {
+        syncingMarker = ''
+        tableSyncing.value = false
+      }
     }
   }
 
   function initSchedule() {
     watch(() => auth.sessionMarker, (marker) => {
       if (!marker) { clear(); courseTable.value = null; tableHint.value = ''; return }
-      // 只读缓存。真正的「每次登录后同步」由 LoginPage 登录成功后调 syncTable() 显式触发，
-      // 这里再自动同步会与之撞车（两个请求同时打教务）。
+      // 先展示缓存，外壳负责从学校更新。
       void loadCourseTable()
     }, { immediate: true })
     // 切会话：恢复该会话最近的校园任务状态（结果已落库的显示完成态）。

@@ -42,7 +42,6 @@ const route = useRoute()
 const ui = useUiStore()
 const links = [
   { to: '/', icon: 'chat', label: 'common.nav.chat' },
-  { to: '/presentations', icon: 'presentation', label: 'common.nav.presentations' },
 ]
 
 function active(to: string) {

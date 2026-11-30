@@ -14,14 +14,13 @@
 # 诚实性：单页解析失败 → 该页 kind=failed（渲染为可见占位，不静默丢页）；
 #         连续 3 页失败视为系统性故障，直接抛错（不把"服务挂了"伪装成"页面空白"）。
 import base64
-from dataclasses import dataclass
 from functools import lru_cache
 import json
 from pathlib import Path
 import time
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.config import settings
 from core.paths import PROJECT_ROOT
@@ -327,7 +326,7 @@ def document_for_pdf(content: bytes, page_range: tuple[int, int] | None = None,
                          f"上一次输出被拒收：{problem}。请重新输出整页 JSON；多级表头请拍平成与数据列"
                          "一一对应的单元格，确保每一行展开后列宽一致；说明性段落不得省略。"},
                     ]}
-            except (RuntimeError, ValueError, json.JSONDecodeError, KeyError) as exc:
+            except (httpx.HTTPError, RuntimeError, ValueError, json.JSONDecodeError, KeyError) as exc:
                 problem = f"{type(exc).__name__}: {str(exc)[:300]}"
                 if attempt == 2:
                     break
@@ -364,7 +363,7 @@ def convert_pdf(content: bytes, page_range: tuple[int, int] | None = None,
     started = time.monotonic()
     document = document_for_pdf(content, page_range=page_range, page_ranges=page_ranges)
     errors = document.pop("_errors", {})
-    markdown, stats = pipeline_output(document, require_sequence=not page_ranges)
+    markdown, stats = pipeline_output(document, require_sequence=not (page_ranges or page_range))
     config = get_config()
     stats.update({
         "source": "multimodal",

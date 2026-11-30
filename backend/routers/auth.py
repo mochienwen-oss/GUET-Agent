@@ -1,11 +1,13 @@
 # routers/auth.py —— 注册 / 登录 / 登出 / 当前用户
 import base64
 import secrets
+import time
 import httpx
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from sqlalchemy.orm import Session
 
-from security.auth import COOKIE_NAME, SESSION_SECONDS, check_origin, create_token, csrf_for, require_auth
+from security.auth import (COOKIE_NAME, SCHOOL_SESSION_SECONDS, SESSION_SECONDS, check_origin,
+                           create_token, csrf_for, require_auth, session_expiry)
 from database.db import Session as SessionModel, User, get_db
 from core.errors import ApiError
 from core.config import settings
@@ -21,9 +23,9 @@ def _user_dict(user: User) -> dict:
     return {"id": user.id, "username": user.username, "name": user.name, "role": user.role, "avatar": user.avatar}
 
 
-def _login_response(response: Response, request: Request, token: str, user: User):
+def _login_response(response: Response, request: Request, token: str, user: User, ttl=SESSION_SECONDS):
     secure = request.url.scheme == 'https' or request.headers.get('origin', '').startswith('https://')
-    response.set_cookie(COOKIE_NAME, token, max_age=SESSION_SECONDS, httponly=True,
+    response.set_cookie(COOKIE_NAME, token, max_age=ttl, httponly=True,
                         secure=secure, samesite='lax', path='/')
     response.headers['Cache-Control'] = 'no-store'
     return {'user': _user_dict(user), 'csrf_token': csrf_for(token)}
@@ -78,7 +80,8 @@ def school_login(body: SchoolLoginBody, request: Request, response: Response, db
     return _enter_school(db, request, response, username, cookies)
 
 
-def _enter_school(db: Session, request: Request, response: Response, username: str, cookies: list):
+def _enter_school(db: Session, request: Request, response: Response, username: str, cookies: list,
+                  *, ttl=SCHOOL_SESSION_SECONDS):
     """学校账号通过验证后的统一收尾：建号、发令牌、记会话。"""
     successful_login(request, username)
     if username == settings.admin_username:
@@ -94,9 +97,12 @@ def _enter_school(db: Session, request: Request, response: Response, username: s
         db.add(user)
         db.commit()
         db.refresh(user)
-    token = create_token(db, user.id)
-    school_auth.remember_session(token, cookies, username)
-    return _login_response(response, request, token, user)
+    token = create_token(db, user.id, ttl=ttl)
+    school_auth.remember_session(token, cookies, username, expires_at=session_expiry(db.get(SessionModel, token)))
+    previous_token = request.cookies.get(COOKIE_NAME)
+    if previous_token:
+        _revoke_session(db, previous_token)
+    return _login_response(response, request, token, user, ttl)
 
 
 def _local_request(request: Request) -> bool:
@@ -125,8 +131,11 @@ def school_resume(body: SchoolChallengeBody, request: Request, response: Respons
         raise ApiError(503, '暂时无法连接学校认证系统')
     if not result:
         raise ApiError(401, '没有可复用的学校登录状态')
-    username, cookies = result
-    return _enter_school(db, request, response, username, cookies)
+    username, cookies, saved_at = result
+    remaining = int(saved_at + SCHOOL_SESSION_SECONDS - time.time())
+    if remaining <= 0:
+        raise ApiError(401, '没有可复用的学校登录状态')
+    return _enter_school(db, request, response, username, cookies, ttl=remaining)
 
 
 @router.post('/school/reauth-code')
@@ -144,18 +153,23 @@ def school_reauth_code(body: SchoolReauthCodeBody, request: Request, response: R
     return {'ok': True}
 
 
-@router.post("/logout")
-def logout(request: Request, response: Response, user: User = Depends(require_auth), db: Session = Depends(get_db)):
-    token = request.state.sai_session_token
+def _revoke_session(db: Session, token: str):
     s = db.query(SessionModel).filter(SessionModel.token == token).first()
-    if s:
-        db.delete(s)
-        db.commit()
+    if not s:
+        return ""
+    db.delete(s)
+    db.commit()
     username = school_auth.clear_session(token)
-    if username:
-        school_store.clear(username)
     from portal import tronclass
     tronclass.drop_session(token)
+    return username
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response, user: User = Depends(require_auth), db: Session = Depends(get_db)):
+    username = _revoke_session(db, request.state.sai_session_token)
+    if username:
+        school_store.clear(username)
     response.delete_cookie(COOKIE_NAME, path='/')
     return {"ok": True}
 

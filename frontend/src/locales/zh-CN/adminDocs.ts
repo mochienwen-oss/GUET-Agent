@@ -48,6 +48,7 @@ export default {
   },
   playground: {
     title: '检索调试台',
+    queryLabel: '检索问题',
     hint: '输入问题查看知识库实际召回情况。检索参数（top_k / 精排阈值 / 评估器）由后端标定固定，此处只做效果查看。',
     placeholder: '例如：转专业需要哪些条件？',
     run: '检索',

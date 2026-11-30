@@ -27,7 +27,7 @@ import threading
 import time
 from pathlib import Path
 
-from agent.core.request_control import check_cancelled, remaining_seconds
+from agent.core.request_control import check_cancelled
 
 logger = logging.getLogger('uvicorn.error')
 
@@ -65,9 +65,6 @@ if os.name == 'nt':  # pragma: no cover - 分支由 Windows 测试覆盖
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
     _JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
     _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-    _PROCESS_SET_QUOTA = 0x0100
-    _PROCESS_TERMINATE = 0x0001
-    _STILL_ACTIVE = 259
 
     class _IO_COUNTERS(ctypes.Structure):
         _fields_ = [('ReadOperationCount', ctypes.c_ulonglong),

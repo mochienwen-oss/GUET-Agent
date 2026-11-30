@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from agent.runtime import graph as agent_graph
-from agent.runtime import context_builder, tool_results
+from agent.runtime import chat_skills, context_builder, tool_results
 from agent.runtime.retrieval_reply import RETRIEVAL_REPLIES
 from conversations import conversation_context_store as context_store
 from llm import cost_budget, llm_client
@@ -20,9 +20,10 @@ from core.config import settings
 from database.db import Conversation, Document, Message, User, get_db
 from core.errors import ApiError
 from agent.tools.create_ppt.tool import StateCorrupt
+from agent.tools.create_ppt.scripts.rendering.delivery import TaskCorrupt
 from routers.schemas import ChatBody, ConversationCreate, ConversationRename
 from agent.core.request_control import ConversationLease, bounded_stream
-from agent.core.request_control import check_cancelled
+from agent.core.request_control import check_cancelled, run_sync
 from starlette.background import BackgroundTask
 from documents import chat_files
 from documents.catalog.document_availability import SourceUnavailable
@@ -104,6 +105,8 @@ def _chat(body, user, db, lease, *, session_token=''):
     conversation_id, owner_id = conv.id, user.id
     file_ids = body.attachments or []
     user_message_id = replacement_id = None
+    selected_skill = body.skill
+    retry_intent = None
     question = (body.message or "").strip()
     if body.retry_message_id is not None:
         messages = (db.query(Message).filter(Message.conversation_id == conversation_id)
@@ -121,9 +124,53 @@ def _chat(body, user, db, lease, *, session_token=''):
         user_message_id = prompt.id
         question = prompt.content.strip()
         file_ids = [ref["file_id"] for ref in (prompt.files or [])]
+        retry_intent = (prompt.answer_json or {}).get('intent') or (prompt.answer_json or {}).get('skill') or (
+            (latest.answer_json or {}).get('skill') if replacement_id else None)
 
     if not question:
         raise ApiError(400, "请输入问题")
+    prior = db.query(Message).filter(Message.conversation_id == conversation_id)
+    if user_message_id is not None:
+        prior = prior.filter(Message.id < user_message_id)
+    recent = prior.order_by(Message.id.desc()).limit(6).all()
+    route_history = [{"role": item.role, "content": item.content} for item in reversed(recent)]
+    previous_prompt = next((item for item in recent if item.role == 'user'), None)
+    previous_meta = (previous_prompt.answer_json or {}) if previous_prompt else {}
+    previous_intent = previous_meta.get('intent') or previous_meta.get('skill')
+    previous_answer = next((item for item in recent
+                            if item.role == 'assistant' and previous_prompt and item.id > previous_prompt.id), None)
+    has_table = bool(file_ids) or any(
+        ref.get('filename', '').lower().endswith(('.xlsx', '.csv'))
+        for item in recent for ref in (item.files or []))
+    direct_intent = chat_skills.match_intent(question, has_table=has_table)
+    follow_up = None if direct_intent else chat_skills.follow_up_intent(question, previous_intent)
+    format_reply = chat_skills.requested_format(question) if previous_intent == 'clarify' else None
+    intent = retry_intent or direct_intent or format_reply or follow_up or selected_skill
+    if intent == 'test_email' and body.retry_message_id is not None:
+        raise ApiError(409, "重新生成不会再次发送测试邮件，请发送一条新的测试指令")
+    task_request = f'{previous_prompt.content}\n生成格式：{question}' if format_reply == 'ppt' else question
+    classroom_follow_up = intent == 'classroom' and follow_up == 'classroom'
+    previous_classroom_request = previous_prompt.content if classroom_follow_up else None
+    search_query = None
+    if intent == 'knowledge' and follow_up == 'knowledge':
+        search_query = chat_skills.update_search_query(
+            previous_meta.get('search_query') or previous_prompt.content, question)
+    previous_file_id = None
+    if intent in chat_skills.DOCUMENT_INTENTS:
+        if chat_skills.refers_to_previous_file(question):
+            previous_file_id = next((
+                ref['file_id'] for item in recent if item.role == 'assistant' for ref in (item.files or [])
+                if ref.get('filename', '').lower().endswith(('.docx', '.md'))
+            ), None)
+        elif follow_up in chat_skills.DOCUMENT_INTENTS and previous_answer:
+            suffix = '.docx' if previous_intent == 'word' else '.md'
+            previous_file_id = next((ref['file_id'] for ref in previous_answer.files or []
+                                     if ref.get('filename', '').lower().endswith(suffix)), None)
+    task_message = (db.query(Message).filter(
+        Message.conversation_id == conversation_id,
+        Message.answer_json['ppt_task_id'].as_string().is_not(None))
+        .order_by(Message.id.desc()).first())
+    ppt_task_id = (task_message.answer_json or {}).get('ppt_task_id') if task_message else None
     # 仅当会话标题仍是本问句的占位标题时，首答后才让模型改写标题。
     placeholder = titles.placeholder_title(question) or "新对话"
 
@@ -183,14 +230,85 @@ def _chat(body, user, db, lease, *, session_token=''):
         terminal_reply = False
         memory_eligible = False
         result_files: list = []
+        current_intent = intent
+        current_ppt = None
+        campus_result = None
 
         async def _delta_source():
-            nonlocal agent_done, agent_answer, terminal_reply, memory_eligible
-            ppt_announced = False
+            nonlocal agent_done, agent_answer, terminal_reply, memory_eligible, current_intent, current_ppt, campus_result
+            clarifying_question = ''
+            if current_intent is None:
+                current_intent, clarifying_question = await run_sync(
+                    chat_skills.infer_intent, question, route_history, previous_intent)
+            visible_skill = current_intent if current_intent in chat_skills.VISIBLE_SKILLS else None
+            yield ('skill', {'skill': visible_skill})
+            from database.db import SessionLocal
+            with SessionLocal() as session:
+                prompt = session.get(Message, user_message_id)
+                prompt.answer_json = {key: val for key, val in (prompt.answer_json or {}).items()
+                                      if key not in {'intent', 'skill', 'search_query'}}
+                prompt.answer_json = {**prompt.answer_json,
+                                      'intent': current_intent,
+                                      **({'skill': visible_skill} if visible_skill else {}),
+                                      **({'search_query': search_query} if search_query else {})}
+                session.commit()
+            if current_intent == 'test_email':
+                from notifications.service import send_test_email
+
+                await run_sync(send_test_email, owner_id)
+                text = '测试邮件已提交给 QQ 邮箱，收件地址是你已验证的邮箱。邮件包含校园通知、待办和考试三类示例，请查看收件箱。'
+                agent_done = terminal_reply = True
+                agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
+                yield ('delta', text)
+                return
+            if current_intent == 'clarify':
+                if not clarifying_question:
+                    _, clarifying_question = await run_sync(
+                        chat_skills.infer_intent, question, route_history, previous_intent)
+                clarifying_question = clarifying_question or '你希望我在聊天里直接给出内容，还是生成文件？'
+                agent_done = terminal_reply = True
+                agent_answer = {'status': 'answer', 'text': clarifying_question, 'contexts': []}
+                yield ('delta', clarifying_question)
+                return
+            if current_intent == 'ppt':
+                from agent.tools.create_ppt.scripts.execution import background, workflow
+                from agent.tools.create_ppt.scripts.rendering import delivery
+                state = None
+                if ppt_task_id:
+                    try:
+                        state = await run_sync(delivery.owned_state, ppt_task_id, owner_id)
+                    except ApiError as error:
+                        if error.status_code != 404:
+                            raise
+                if state is None:
+                    state = await run_sync(workflow.create_chat, task_request, owner_id, conversation_id)
+                if state.get('conversation_id') != conversation_id:
+                    raise ApiError(404, 'PPT 任务不属于当前会话')
+                task_id = state['task_id']
+                with SessionLocal() as session:
+                    prompt = session.get(Message, user_message_id)
+                    prompt.answer_json = {'intent': 'ppt', 'skill': 'ppt', 'ppt_task_id': task_id}
+                    session.commit()
+                if body.retry_message_id is None or state.get('pending_chat_message') == task_request:
+                    state = background.start(workflow.message, task_id, owner_id, state['revision'],
+                                             task_request, state.get('selected_slide_id'))
+                current_ppt = task_id
+                yield ('ppt', {'ppt_task': {'task_id': task_id, 'stage': state['stage'],
+                                            'renderer': state['renderer']}})
+                text = '已在当前会话打开 PPT。可以在右侧查看制作进度和预览。'
+                if background.running(task_id):
+                    text = '已提交 PPT 制作。可以在右侧查看进度，并确认大纲或预览页面。'
+                agent_done = terminal_reply = True
+                agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
+                yield ('delta', text)
+                return
             async for ev, payload in agent_graph.run_stream(
                     history, question, conversation_id=conversation_id,
                     owner_id=owner_id, user_message_id=user_message_id, attachments=tuple(attachments),
-                    attachment_refs=tuple(attachment_refs), session_token=session_token):
+                    attachment_refs=tuple(attachment_refs), session_token=session_token, intent=current_intent,
+                    search_query=search_query, previous_file_id=previous_file_id,
+                    continue_classroom=classroom_follow_up,
+                    previous_classroom_request=previous_classroom_request):
                 if ev == "delta":
                     yield ("delta", payload)
                 elif ev == 'replace':
@@ -202,11 +320,9 @@ def _chat(body, user, db, lease, *, session_token=''):
                 elif ev == 'campus_action':
                     # 校园服务任务：只表示"该打开学校页面了"，不代表已查到结果。
                     yield ('campus_action', payload)
-                elif ev == "ppt":
-                    if not ppt_announced and "ppt_task" in payload:
-                        ppt_announced = True
-                        yield ("delta", "正在制作 PPT；如需补充信息，我会在这里追问。\n")
-                    yield ("ppt", payload)
+                elif ev == 'campus_result':
+                    campus_result = payload['campus_result']
+                    yield ('campus_result', payload)
                 else:
                     agent_done = True
                     agent_answer = payload.get("answer")
@@ -226,10 +342,7 @@ def _chat(body, user, db, lease, *, session_token=''):
                     emitted = len(full)
                     yield f"data: {json.dumps({'replace': full}, ensure_ascii=False)}\n\n"
                     continue
-                if kind == "ppt":
-                    yield f"data: {json.dumps(val, ensure_ascii=False)}\n\n"
-                    continue
-                if kind in ('file', 'campus_action'):
+                if kind in ('ppt', 'skill', 'file', 'campus_action', 'campus_result'):
                     yield f"data: {json.dumps(val, ensure_ascii=False)}\n\n"
                     continue
                 delta = val
@@ -241,7 +354,7 @@ def _chat(body, user, db, lease, *, session_token=''):
         except (asyncio.CancelledError, GeneratorExit):
             failed = cancelled = True
             raise
-        except StateCorrupt:
+        except (StateCorrupt, TaskCorrupt):
             failed = True
             yield f"data: {json.dumps({'ppt_error': {'stage': 'resume', 'error': 'state_corrupt', 'recoverable': True}}, ensure_ascii=False)}\n\n"
         except ApiError as exc:
@@ -284,7 +397,11 @@ def _chat(body, user, db, lease, *, session_token=''):
                         if saved is None:
                             raise ApiError(409, "原回答已不存在，请重新打开会话")
                     saved.content = finalized
-                    saved.answer_json = agent_answer
+                    saved.answer_json = ({**(agent_answer or {}),
+                                          **({'skill': current_intent} if current_intent in chat_skills.VISIBLE_SKILLS else {}),
+                                          **({'ppt_task_id': current_ppt} if current_ppt else {}),
+                                          **({'campus_result': campus_result} if campus_result else {})}
+                                         if agent_answer else None)
                     saved.retrieved_docs = prepare_references(contexts, finalized, s)
                     saved.files = result_files or None
                     s.flush()
@@ -358,6 +475,9 @@ def get_messages(conversation_id: int, user: User = Depends(require_auth), db: S
             .all())
     return [
         {"id": m.id, "role": m.role, "content": m.content,
+         **{key: m.answer_json[key] for key in ('skill', 'ppt_task_id', 'campus_result')
+            if m.answer_json and key in m.answer_json
+            and (key != 'skill' or m.answer_json[key] in chat_skills.VISIBLE_SKILLS)},
          "retrieved_docs": m.retrieved_docs,
          "answer": m.answer_json,
          "files": m.files or [],

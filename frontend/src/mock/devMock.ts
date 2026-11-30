@@ -220,9 +220,7 @@ async function mockAdapter(config: InternalAxiosRequestConfig): Promise<AxiosRes
     return makeResponse(config, { ok: true })
   }
 
-  if (url === '/ppt/tasks' && method === 'get') {
-    return makeResponse(config, [])
-  }
+
   if (url === '/campus/session-state' && method === 'get') {
     return makeResponse(config, { has_session: true, expires_in: 5400 })
   }

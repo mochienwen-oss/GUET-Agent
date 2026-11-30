@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -62,50 +63,88 @@ def _usable(cookie: dict) -> bool:
     return not isinstance(expires, (int, float)) or expires > time.time()
 
 
-def save(username: str, cookies: list[dict]) -> None:
-    """保存一个账号的学校 cookie；只留 guet.edu.cn 域。"""
-    username = (username or '').strip()
-    if not username or not cookies:
-        return
+def usable_cookies(cookies):
     keep = []
-    for cookie in cookies:
+    for cookie in cookies or ():
+        if not _usable(cookie):
+            continue
         domain = str(cookie.get('domain') or '').lstrip('.')
         if domain != 'guet.edu.cn' and not domain.endswith('.guet.edu.cn'):
             continue
-        if _usable(cookie):
-            keep.append(cookie)
-    if not keep:
-        return
-    payload = json.dumps({'username': username, 'saved_at': int(time.time()), 'cookies': keep},
-                         ensure_ascii=False).encode('utf-8')
-    token = Fernet(_key()).encrypt(payload)
-    path = _path(username)
-    tmp = path.with_suffix('.tmp')
-    with open(tmp, 'wb') as handle:
+        keep.append(cookie)
+    return keep
+
+
+def _write(path, data):
+    token = Fernet(_key()).encrypt(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        tmp = Path(handle.name)
         handle.write(token)
     try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def load(username: str) -> list[dict] | None:
-    """读取并解密；文件缺失、损坏或账号不符时返回 None。"""
-    username = (username or '').strip()
-    if not username:
-        return None
-    path = _path(username)
+def _read(path):
     if not path.exists():
         return None
     try:
         data = json.loads(Fernet(_key()).decrypt(path.read_bytes()))
     except (InvalidToken, ValueError, OSError):
         return None
-    if not isinstance(data, dict) or data.get('username') != username:
+    return data if isinstance(data, dict) else None
+
+
+def save(username: str, cookies: list[dict], *, saved_at=None) -> None:
+    """保存一个账号的学校 cookie；只留 guet.edu.cn 域。"""
+    username = (username or '').strip()
+    keep = usable_cookies(cookies)
+    if username and keep:
+        _write(_path(username), {"username": username, "saved_at": saved_at or int(time.time()), "cookies": keep})
+
+
+def load(username: str) -> tuple[list[dict], int] | None:
+    """读取可用票据及其首次登录时间。"""
+    username = (username or '').strip()
+    if not username:
         return None
-    cookies = [cookie for cookie in data.get('cookies') or [] if _usable(cookie)]
-    return cookies or None
+    from security.auth import SCHOOL_SESSION_SECONDS
+
+    data = _read(_path(username))
+    if (not data or data.get("username") != username
+            or time.time() >= data.get("saved_at", 0) + SCHOOL_SESSION_SECONDS):
+        return None
+    cookies = usable_cookies(data.get("cookies") or [])
+    return (cookies, data["saved_at"]) if cookies else None
+
+
+def _session_path(token):
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return _directory() / ("session-" + digest + ".enc")
+
+
+def save_session(token, username, cookies, expires):
+    _write(_session_path(token), {"username": username, "cookies": cookies, "expires": expires})
+
+
+def load_session(token):
+    path = _session_path(token)
+    data = _read(path)
+    if not data:
+        return None
+    if data["expires"] <= time.time():
+        path.unlink(missing_ok=True)
+        return None
+    data["cookies"] = usable_cookies(data.get("cookies") or [])
+    return data if data["cookies"] else None
+
+
+def clear_session(token):
+    path = _session_path(token)
+    data = _read(path)
+    path.unlink(missing_ok=True)
+    return data.get("username", "") if data else ""
 
 
 def clear(username: str) -> None:

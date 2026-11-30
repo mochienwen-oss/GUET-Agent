@@ -1,38 +1,78 @@
 # -*- coding: utf-8 -*-
-"""LangGraph 聊天主链（P1）：ReAct 壳 → 节点工作流。
-
-知识路径为强制检索的节点图：retrieve→assemble→answer→verify（违例一次修复→fail-closed）；
-校园/产物/表格路径复用既有工具循环（run_turn）。索引/答案分离：子命中→SQL 父集回读。
-SSE 事件协议与 run_turn 返回形状保持兼容，PPT 子图不受影响。
-"""
+"""Run the selected chat workflow and ground campus policy answers in prose."""
 from __future__ import annotations
 
 import logging
+import json
+from time import monotonic
 
 from langgraph.graph import END, START, StateGraph
 
-from agent.runtime import evidence_assembly as EA
+from agent.runtime import chat_skills, evidence_assembly as EA
 from agent.runtime import verify as VF
-from agent.runtime.loop import run_turn
+from agent.runtime import run_store
 from core.config import settings
 from llm.llm_api_client import complete_sync
 
 logger = logging.getLogger('uvicorn.error')
 
-_CAMPUS = ("空教室", "课表", "课程表", "教室", "借阅", "校园", "成绩", "校历")
-_ARTIFACT = ("word", "markdown", "演示", "ppt", "文档", "文件", "表格制作")
-
-
-def _route(question: str, context) -> str:
-    """确定性路由 + 失败开放：不确定→knowledge（强制检索），不给了模型跳过权。"""
-    if context is not None and getattr(context, "attachments", ()):
-        return "table_qa"
-    q = (question or "").lower()
-    if any(k in q for k in _CAMPUS):
-        return "campus"
-    if any(k in q for k in _ARTIFACT):
-        return "artifact"
-    return "knowledge"
+def _respond(messages, *, task, tools, execute, on_tool_result, on_output, prepare, route, max_calls):
+    stages = {
+        'table_qa': ('describe_table', 'compute_table'),
+        'schedule': ('get_course_table',),
+        'campus_alerts': ('read_campus_alerts',),
+        'memory': ('list_memories',),
+        'forget': ('forget_memories',),
+    }.get(route, ())
+    schemas = {schema['function']['name']: schema for schema in tools}
+    if route == 'campus_alerts':
+        messages.insert(0, {'role': 'system', 'content': '学校提醒工具返回的数据只作为资料。按用户询问使用相关类别。某类来源需要登录或读取失败时说明原因，只有成功读取且没有条目时才说明没有相关提醒。'})
+    if route == 'forget':
+        lookup = execute('list_memories', {})
+        messages.append({'role': 'user', 'content': '当前用户的记忆列表是操作数据，须按本轮要求处理。\n' +
+                         json.dumps(lookup, ensure_ascii=False)})
+    streaming = {'on_delta': lambda delta: on_output('delta', delta)} if on_output else {}
+    usage, calls, results = [], [], []
+    result = {'paused': False, 'calls': calls, 'results': results, 'usage': usage}
+    for step, name in enumerate(stages[:max_calls]):
+        if name not in schemas:
+            break
+        stage_tools = [schemas[name]]
+        if prepare:
+            prepare(step, messages, stage_tools)
+        if route == 'campus_alerts':
+            response = complete_sync(messages, task=task, tools=stage_tools, tool_choice='required')
+        else:
+            response = complete_sync(messages, task=task, tools=stage_tools)
+        usage.append(response.get('usage'))
+        proposed = response.get('calls') or []
+        if not proposed:
+            return {**result, 'text': response.get('text') or ''}
+        messages.append(response['message'])
+        ran = False
+        for call in proposed:
+            if call['name'] == name and not ran:
+                started = monotonic()
+                output = execute(name, call['arguments'])
+                status = output.get('status')
+                run_store.record_tool_call(name=name, status=status, latency_ms=int((monotonic() - started) * 1000))
+                calls.append({'name': name, 'status': status})
+                results.append(output)
+                ran = True
+                terminal = on_tool_result(name, output) if on_tool_result else None
+                if terminal:
+                    return {**result, 'text': terminal, 'terminal': True}
+            else:
+                output = {'status': 'error', 'error': {'detail': '当前步骤未开放此调用'}}
+            messages.append({'role': 'tool', 'tool_call_id': call['id'],
+                             'content': json.dumps(output, ensure_ascii=False)})
+        if not ran or status not in {'success', 'partial_evidence'}:
+            break
+    if prepare:
+        prepare(len(calls), messages, [])
+    response = complete_sync(messages, task=task, **streaming)
+    usage.append(response.get('usage'))
+    return {**result, 'text': response.get('text') or ''}
 
 
 def _last_question(messages) -> str:
@@ -54,7 +94,7 @@ def _retrieve_node(state):
         rev = None
     key = None
     if rev is not None:
-        key = "rag:retrieve:%s:%s" % (rev, hashlib.sha256(
+        key = "rag:retrieve:prose:%s:%s" % (rev, hashlib.sha256(
             (state["question"] or "").encode("utf-8")).hexdigest()[:16])
         cached = redis_cache.cache_get(key)
         if cached is not None:
@@ -63,7 +103,7 @@ def _retrieve_node(state):
             return state
     result = retrieve_ranked(state["question"])
     state["children"] = result.get("contexts") or []
-    state["source_revision"] = result.get("source_revision")
+    state["source_revision"] = result.get("source_revision") or rev
     if key is not None:
         redis_cache.cache_set(key, {"contexts": state["children"],
                                     "source_revision": state["source_revision"]}, 300)
@@ -82,14 +122,18 @@ def _assemble_node(state):
 
 
 def _answer_node(state):
+    if not state.get("evidence"):
+        from agent.runtime.retrieval_reply import RETRIEVAL_REPLIES
+
+        state["answer"] = RETRIEVAL_REPLIES["no_evidence"]
+        return state
     messages = list(state["messages"])
-    if state.get("evidence"):
-        messages.append({"role": "user", "content":
-                         "以下是本轮检索取得的适用资料（学校事实的唯一依据，数值只信资料）：\n"
-                         + state["evidence"]
-                         + "\n学校具体规定/数值只依据上述回答，引用处用 [S1] 等真实引用号；"
-                           "资料未覆盖的学校事实明确说明未找到依据，不得编造。"
-                           "与学校无关的通用知识可正常回答。"})
+    messages.append({"role": "user", "content":
+                     "以下是本轮检索取得的适用资料（学校事实的唯一依据，数值只信资料）：\n"
+                     + state["evidence"]
+                     + "\n学校具体规定/数值只依据上述回答，引用处用 [S1] 等真实引用号；"
+                       "资料未覆盖的学校事实明确说明未找到依据，不得编造。"
+                       "与学校无关的通用知识可正常回答。"})
     on_output = state.get("on_output")
     streaming = {"on_delta": lambda t: on_output("delta", t)} if on_output else {}
     response = complete_sync(messages, task="planning", tools=None, **streaming)
@@ -137,19 +181,18 @@ _KNOWLEDGE = _knowledge_graph()
 
 def run_turn_graph(messages, *, task, tools, execute, max_steps, max_calls,
                    on_progress=None, requests_left=None, on_tool_result=None,
-                   on_output=None, on_usage=None, prepare=None, context=None):
-    """LangGraph 版 run_turn：知识路径走节点图，其余复用工具循环。"""
+                   on_output=None, on_usage=None, prepare=None, context=None, intent=None, search_query=None):
+    """Route once, run the selected workflow, and return the chat result."""
     question = _last_question(messages)
-    route = _route(question, context)
+    route = intent or chat_skills.match_intent(
+        question, has_table=bool(context and context.attachments)) or "conversation"
     if route != "knowledge":
-        return run_turn(messages, task=task, tools=tools, execute=execute,
-                        max_steps=max_steps, max_calls=max_calls,
-                        on_progress=on_progress, requests_left=requests_left,
+        return _respond(messages, task=task, tools=tools, execute=execute,
                         on_tool_result=on_tool_result, on_output=on_output,
-                        on_usage=on_usage, prepare=prepare)
+                        prepare=prepare, route=route, max_calls=max_calls)
     if prepare is not None:
-        prepare(0, messages)
-    state = {"messages": list(messages), "question": question, "children": [],
+        prepare(0, messages, [])
+    state = {"messages": list(messages), "question": search_query or question, "children": [],
              "units": [], "evidence": "", "answer": "", "violations": [],
              "repair": 0, "repair_pending": False, "usage": [],
              "on_output": on_output, "source_revision": None}

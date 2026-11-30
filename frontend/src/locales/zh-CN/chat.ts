@@ -29,6 +29,8 @@ export default {
   tool: {
     label: '快捷功能',
     ppt: 'PPT 制作',
+    classroom: '查空教室',
+    clear: '取消当前功能',
     table: '数据处理',
   },
   attach: {
@@ -47,11 +49,8 @@ export default {
   },
   ppt: {
     taskFallback: '演示文稿制作任务',
-    enterEmpty: '进入工作区继续制作与审阅',
-    enterThread: '在独立工作区查看方案、审阅页面与下载',
-    clarifyHint: '回答上方问题后，选择继续制作；普通发送会作为新问题处理。',
-    continue: '继续制作 PPT',
-    userStopped: '用户中断',
+    enterThread: '在会话内预览和编辑',
+    closePanel: '关闭 PPT 预览',
   },
   history: {
     title: '会话',
@@ -62,6 +61,7 @@ export default {
     unpin: '取消置顶',
     rename: '重命名',
     renameTitle: '重命名会话',
+    nameLabel: '会话名称',
     delete: '删除会话',
     deleteConfirm: '删除后该会话的消息无法恢复，确定删除吗？',
     untitled: '未命名会话',

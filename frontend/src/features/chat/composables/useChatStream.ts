@@ -1,7 +1,7 @@
 import { ref, type Ref } from 'vue'
 import { createConversation } from '@/features/chat/api'
 import { streamChat } from '@/features/chat/stream'
-import type { ChatFileRef, Message } from '@/features/chat/types'
+import { composerSkill, type ChatFileRef, type ChatSkill, type Message } from '@/features/chat/types'
 import { useCampusStore } from '@/features/campus/store'
 import { useChatStore } from '@/features/chat/store'
 import { t } from '@/locales'
@@ -12,9 +12,9 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
   const campus = useCampusStore()
   const abortController = ref<AbortController | null>(null)
 
-  async function send(text?: string, attachments?: ChatFileRef[]) {
+  async function send(text?: string, attachments?: ChatFileRef[], skill?: ChatSkill) {
     const question = typeof text === 'string' ? text.trim() : input.value.trim()
-    if (!question || chat.streaming || chat.pptRunning) return
+    if (!question || chat.streaming) return
     input.value = ''
 
     // 首次提问：先建会话拿到 id
@@ -28,7 +28,7 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
       chat.currentId = convId
     }
 
-    chat.messages.push({ role: 'user', content: question })
+    chat.messages.push({ role: 'user', content: question, skill })
     chat.messages.push({ role: 'assistant', content: '' })
     // 附件跟着本轮走：界面显示文件名，网络只传 id，后端会再校验归属
     if (attachments?.length) chat.messages[chat.messages.length - 2].files = attachments
@@ -36,11 +36,11 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
     await chat.loadConversations()
     await scrollToBottom(true)
     await runStream(convId, question, chat.messages.length - 1,
-      attachments?.map(file => file.file_id))
+      attachments?.map(file => file.file_id), undefined, skill)
   }
 
   async function runStream(convId: number, question: string, assistantIndex: number,
-    attachments?: string[], retry?: { messageId: number; previous: Message }) {
+    attachments?: string[], retry?: { messageId: number; previous: Message }, skill?: ChatSkill) {
     const controller = new AbortController()
     const target = chat.messages[assistantIndex]
     const prompt = chat.messages[assistantIndex - 1]
@@ -50,7 +50,7 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
     try {
       if (retry) await scrollToBottom(true)
       const streamError = await receiveStream(convId, question, target, prompt, controller,
-        attachments, retry?.messageId)
+        attachments, retry?.messageId, skill)
       if (retry && target.id === undefined) retryError = streamError || t('chat.fallback.error')
       await chat.loadConversations()
     } catch (e: any) {
@@ -79,19 +79,15 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
 
   function stopStreaming() {
     abortController.value?.abort()
-    if (chat.pptRunning && chat.pptTask) {
-      chat.pptRunning = false
-      chat.pptTask.stage = 'paused'
-      chat.pptTask.error = { stage: 'paused', error: t('chat.ppt.userStopped'), recoverable: true }
-    }
+
   }
 
   async function regenerate(index: number) {
-    if (chat.streaming || chat.pptRunning || chat.currentId === null ||
+    if (chat.streaming || chat.currentId === null ||
         index !== chat.messages.length - 1) return
     const previous = chat.messages[index]
     const prompt = chat.messages[index - 1]
-    if (previous?.role !== 'assistant' || prompt?.role !== 'user') return
+    if (previous?.role !== 'assistant' || prompt?.role !== 'user' || prompt.skill === 'ppt') return
     const messageId = previous.id ?? prompt.id
     if (messageId === undefined) return
     chat.messages[index] = { role: 'assistant', content: '' }
@@ -100,7 +96,7 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
 
   async function receiveStream(
     conversationId: number, message: string, target: Message, prompt: Message | undefined,
-    controller: AbortController, attachments?: string[], retryMessageId?: number
+    controller: AbortController, attachments?: string[], retryMessageId?: number, skill?: ChatSkill
   ) {
     // ★ 流式刷新的调度策略（这是「回答动画经常卡住」的根因修复）。
     //
@@ -159,7 +155,7 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
 
     try {
       await streamChat({ conversationId, message,
-        signal: controller.signal, attachments, retryMessageId }, async obj => {
+        signal: controller.signal, attachments, retryMessageId, skill }, async obj => {
         if (obj.user_message_id !== undefined && prompt?.role === 'user') {
           prompt.id = obj.user_message_id
         }
@@ -200,18 +196,20 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
           target.content = obj.error
           scheduleScroll()
         }
+        if (obj.skill !== undefined) {
+          const skill = composerSkill(obj.skill)
+          if (prompt) prompt.skill = skill ?? undefined
+          target.skill = skill ?? undefined
+          if (chat.currentId === conversationId) chat.activeSkill = skill
+        }
+        if (obj.campus_result) target.campus_result = obj.campus_result
         if (obj.ppt_task) {
-          const task = obj.ppt_task
-          localStorage.setItem(`ppt_task_${conversationId}`, task.task_id)
-          chat.pptTask = { taskId: task.task_id, stage: task.stage,
-            progress: task.progress, question: task.question }
-          chat.pptRunning = !['clarify', 'draft', 'ready'].includes(task.stage)
-          if (task.renderer === 'ppt-master') void chat.syncPpt(task.task_id)
+          target.ppt_task_id = obj.ppt_task.task_id
+          if (chat.currentId === conversationId) chat.pptTaskId = obj.ppt_task.task_id
         }
         if (obj.ppt_error) {
-          chat.pptTask = { taskId: obj.ppt_error.task_id || chat.pptTask?.taskId || '',
-            stage: 'failed', error: obj.ppt_error }
-          chat.pptRunning = false
+          target.content = obj.ppt_error.error
+          scheduleScroll()
         }
       })
     } finally {

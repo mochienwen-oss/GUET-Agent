@@ -14,6 +14,7 @@ import { computed, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import {
   fetchOverview,
+  refreshOverview,
   startPortalMfa,
   verifyPortalMfa,
   type PortalMfaStart,
@@ -51,6 +52,8 @@ export const usePortalStore = defineStore('portal', () => {
   let failures = 0
   let queued = false
   let unwatch: (() => void) | null = null
+  let inFlight: Promise<void> | undefined
+  let entry = 0
 
   const todos = computed(() => overview.value?.todos ?? [])
   const bulletins = computed(() => overview.value?.bulletins ?? [])
@@ -94,15 +97,16 @@ export const usePortalStore = defineStore('portal', () => {
   }
 
   /** 重拉一次只读数据。并发时只记一个「待补拉」，避免同一刻打三次学校接口。 */
-  async function reload() {
-    if (!auth.sessionMarker) return
-    if (loading.value) { queued = true; return }
+  async function fetchData(refresh: boolean, marker: string) {
     loading.value = true
     try {
-      overview.value = await fetchOverview()
+      const data = await (refresh ? refreshOverview() : fetchOverview())
+      if (auth.sessionMarker !== marker) return
+      overview.value = data
       error.value = ''
       lastSync.value = Date.now()
     } catch (err) {
+      if (auth.sessionMarker !== marker) return
       const message = (err as Error)?.message || ''
       // 顺序有意义：二次认证的回包里也可能出现「登录」，必须先判 MFA。
       error.value = NEEDS_MFA.test(message) ? 'needMfa'
@@ -112,11 +116,24 @@ export const usePortalStore = defineStore('portal', () => {
       if (error.value === 'needLogin') streamState.value = 'expired'
     } finally {
       loading.value = false
+      inFlight = undefined
       if (queued) {
         queued = false
         window.setTimeout(() => void reload(), 800)
       }
     }
+  }
+
+  async function reload(refresh = false) {
+    const marker = auth.sessionMarker
+    if (!marker) return
+    if (inFlight) {
+      if (!refresh) { queued = true; return inFlight }
+      await inFlight
+      if (auth.sessionMarker !== marker) return
+    }
+    inFlight = fetchData(refresh, marker)
+    await inFlight
   }
 
   function schedule(delay = 400) {
@@ -187,8 +204,10 @@ export const usePortalStore = defineStore('portal', () => {
    *   而不是「去登录学校账号 / 补一次动态码」。所以顺序固定：先 reload，
    *   成功才连通道；失败就把通道标成对应状态，把原因留给面板上的提示说。
    */
-  async function sync() {
-    await reload()
+  async function sync(refresh = false) {
+    const marker = auth.sessionMarker
+    await reload(refresh)
+    if (auth.sessionMarker !== marker || !unwatch) return
     if (!error.value) {
       connect()
       return
@@ -199,22 +218,27 @@ export const usePortalStore = defineStore('portal', () => {
   }
 
   /** 进入应用外壳时调用：有登录会话就同步一次（reload + connect）。 */
-  function start() {
+  function start(prepareEntry: () => Promise<void>) {
     if (unwatch) return
-    unwatch = watch(() => auth.sessionMarker, (marker) => {
+    unwatch = watch(() => auth.sessionMarker, async (marker) => {
+      const sequence = ++entry
+      disconnect()
+      if (streamState.value === 'expired') streamState.value = 'idle'
+      autoOpened = false
       if (!marker) {
-        disconnect()
         overview.value = null
         error.value = ''
         lastSync.value = 0
-        autoOpened = false
         return
       }
-      void sync()
+      const campusEntry = marker !== 'preview' && !auth.isAdmin
+      if (campusEntry) await prepareEntry()
+      if (sequence === entry && marker === auth.sessionMarker) await sync(campusEntry)
     }, { immediate: true })
   }
 
   function stop() {
+    entry += 1
     unwatch?.()
     unwatch = null
     disconnect()
@@ -239,16 +263,7 @@ export const usePortalStore = defineStore('portal', () => {
     return result
   }
 
-  /** 学校账号刚登录成功：学校票据变了，通道要重建，数据要重取。 */
-  function restart() {
-    disconnect()
-    error.value = ''
-    // 学校账号换了（或刚授权）：这是一次「新登录进入」，允许再自动弹一次。
-    autoOpened = false
-    void sync()
-  }
-
   return { overview, todos, bulletins, pendingTodos, freshBulletins, badge, loading, error,
     streamState, lastSync, seenAt, autoOpenRequest, markSeen, requestAutoOpen,
-    reload, sync, connect, disconnect, start, stop, restart, startMfa, verifyMfa }
+    reload, sync, connect, disconnect, start, stop, startMfa, verifyMfa }
 })

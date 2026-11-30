@@ -6,7 +6,7 @@ Related rows are context, not independently reranked hits or proof of an answer.
 import re
 
 from agent.core.request_control import check_cancelled
-from agent.tools.search_regulations.scripts.recall.linked_context import restore_headers, links_for, resolve_link
+from agent.tools.search_regulations.scripts.recall.linked_context import links_for, resolve_link
 
 VERSION = "evidence-units/1"
 
@@ -21,8 +21,6 @@ def _cost(row):
 
 
 def _kind(row):
-    if row.get("block_type") == "table":
-        return "table"
     if row.get("block_type") == "article":
         return "article"
     if any(re.match(r"^第[一二三四五六七八九十百零〇\d]+条", part.strip())
@@ -39,7 +37,7 @@ def _eligible(row):
 
 
 def reassemble(seeds, fetch_related, *, max_chars, max_unit_chars=4000, fetch_document=None):
-    """Add a table's first-row candidate or one prev/next of the same section.
+    """Add a neighboring paragraph from the same section.
 
     fetch_related(seed, selector) returns a list of actual payload-derived rows.
     Missing/ambiguous links and budgets are observable, never silent truncation.
@@ -47,14 +45,6 @@ def reassemble(seeds, fetch_related, *, max_chars, max_unit_chars=4000, fetch_do
     """
     unique = {}
     for index, row in enumerate(seeds):
-        if _eligible(row):
-            try:
-                row = restore_headers(row, fetch_related)
-            except InterruptedError:
-                raise
-            except Exception as error:
-                row = dict(row, review_flags=list(row.get('review_flags') or []) +
-                           ['表头未确认：' + type(error).__name__])
         key = _key(row) if None not in _key(row) else ("unstructured", index)
         if key in unique and unique[key].get("text") != row.get("text"):
             raise ValueError("同一证据块身份出现不同正文")
@@ -142,17 +132,7 @@ def reassemble(seeds, fetch_related, *, max_chars, max_unit_chars=4000, fetch_do
             if requirement is not None:
                 requirement.update(status='obtained', target_chunk_id=linked['chunk_id'])
         selectors = []
-        if group["kind"] == "table":
-            if seed.get("table_fields"):
-                # Current field projections already carry header/rowspan context.
-                if any("表头未确认" in flag or "网格存在空缺" in flag
-                       for flag in seed.get("review_flags") or []):
-                    group["warnings"].append("table_structure_unconfirmed")
-                continue
-            group["warnings"].append("header_unconfirmed")
-            if seed.get("row_number") != 1:
-                selectors.append(({"row_number": 1}, "table_first_row_candidate"))
-        elif group["kind"] == "section":
+        if group["kind"] == "section":
             selectors = [({"chunk_id": seed[name]}, name) for name in ("previous_id", "next_id")
                          if seed.get(name)]
         for selector, relation in selectors:

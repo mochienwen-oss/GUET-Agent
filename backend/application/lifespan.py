@@ -69,14 +69,19 @@ async def lifespan(app: FastAPI):
             if not worked:
                 await asyncio.sleep(2)
 
-    memory_task = asyncio.create_task(memory_worker()) if settings.database_url else None
+    from notifications.mail import configured as email_configured
+    from notifications.service import run_worker as email_worker
+    tasks = [asyncio.create_task(worker()) for worker, enabled in (
+        (memory_worker, bool(settings.database_url)), (email_worker, email_configured()),
+    ) if enabled]
     try:
         yield
     finally:
-        if memory_task:
-            memory_task.cancel()
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
             try:
-                await memory_task
+                await task
             except asyncio.CancelledError:
                 pass
         from agent.tools.create_ppt.scripts.execution.background import shutdown

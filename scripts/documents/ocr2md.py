@@ -40,11 +40,8 @@ sys.path.insert(0, os.path.join(ROOT, "backend"))
 
 from documents.ingest import mdify  # noqa: E402
 from documents.ingest import pdfextract  # noqa: E402
-from documents.ingest import tablebuild  # noqa: E402
 
 _EXTS = (".pdf",)
-
-ZOOM = 8.0   # 空单元格二次 OCR 的放大倍率（实测能救回低置信度格）
 
 # 人工补值表（`table_manual.json`，项目根）—— 检测器漏检的格只能人读图补，
 # 而本脚本重跑会**重新生成**整份 md，没有它人工补的值会被覆盖掉。
@@ -84,7 +81,7 @@ def _load_engine():
 #   documents/ingest/scan_ocr.py（管理上传入口与本脚本共用同一实现，
 #   规格三.A.1：不维护两份不一致的 OCR 逻辑）。
 from documents.ingest.scan_ocr import (  # noqa: E402
-    page_to_lines, render_clip, render_page, ZOOM,
+    page_text_layer, page_to_lines, render_page,
 )
 
 
@@ -118,7 +115,8 @@ def convert_one(engine, path: str, scale: float, check_only: bool, to_bgr: bool,
     """
     import fitz
 
-    layers = page_text_layer(path)
+    with open(path, "rb") as _f:
+        layers = page_text_layer(_f.read())
     n_pages = len(layers)
     need = [i for i, t in enumerate(layers) if len(t.strip()) < TEXT_LAYER_MIN]
     print(f"\n{'=' * 88}\n{os.path.basename(path)}")
@@ -238,7 +236,8 @@ def main():
             for n in sorted(ns):
                 if n.lower().endswith(_EXTS):
                     fp = os.path.join(dp, n)
-                    layers = page_text_layer(fp)
+                    with open(fp, "rb") as _f:
+                        layers = page_text_layer(_f.read())
                     if any(len(t.strip()) < TEXT_LAYER_MIN for t in layers):
                         targets.append(fp)
         print(f"扫描目录下共 {len(targets)} 个 PDF 存在「无文字层」的页")

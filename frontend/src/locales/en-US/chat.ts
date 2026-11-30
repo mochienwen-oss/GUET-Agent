@@ -28,6 +28,8 @@ export default {
   tool: {
     label: 'Quick actions',
     ppt: 'Make slides',
+    classroom: 'Find a room',
+    clear: 'Clear the selected feature',
     table: 'Work with data',
   },
   attach: {
@@ -46,11 +48,8 @@ export default {
   },
   ppt: {
     taskFallback: 'Presentation task',
-    enterEmpty: 'Open the workspace to keep building and reviewing',
-    enterThread: 'Review the outline, pages and download in its own workspace',
-    clarifyHint: 'Answer the question above, then continue; a normal send counts as a new question.',
-    continue: 'Continue the deck',
-    userStopped: 'Stopped by you',
+    enterThread: 'Preview and edit in this conversation',
+    closePanel: 'Close slide preview',
   },
   history: {
     title: 'Conversations',
@@ -61,6 +60,7 @@ export default {
     unpin: 'Unpin conversation',
     rename: 'Rename',
     renameTitle: 'Rename conversation',
+    nameLabel: 'Conversation name',
     delete: 'Delete conversation',
     deleteConfirm: 'Messages in this conversation will be removed. Delete it?',
     untitled: 'Untitled conversation',

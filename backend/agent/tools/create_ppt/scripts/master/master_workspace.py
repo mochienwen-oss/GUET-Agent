@@ -3,15 +3,13 @@ import base64
 import csv
 import io
 import json
-import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-from agent.core.request_control import check_cancelled, remaining_seconds
+from agent.core.request_control import remaining_seconds
 from agent.skills.ppt_master import skill_dir
 
 #: 由 skill 模块解析，不再写死仓库路径；升级/搬迁只需要改 manifest.json。

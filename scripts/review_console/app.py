@@ -839,67 +839,68 @@ def pdf_page(plan_id: int, page: int, hl: str = "", crop: int = 0):
     if not cache.exists():
         import fitz
         doc = fitz.open(f)
-        if page < 1 or page > doc.page_count:
-            raise HTTPException(404, "页码越界：共 %d 页" % doc.page_count)
-        pg = doc[page - 1]
-        hits = []
-        for t in terms:
-            for rect in pg.search_for(t):
-                pg.draw_rect(rect, color=(0.86, 0.15, 0.15), width=1.6)
-                hits.append(rect)
-        if crop and hits:
-            r = hits[0]
-            # 以命中行所在表格为裁剪范围：横向取贯穿该行的表格竖线（含模块/课程类别列），
-            # 纵向取整张表（露出各级模块分组名与课程行），避免只裁到课程名一列。
-            xs, ys, bounds = [], [], []
-            for dr in pg.get_drawings():
-                for it in dr["items"]:
-                    if it[0] == "l":
-                        p1, p2 = it[1], it[2]
-                        if abs(p1.x - p2.x) < 1 and abs(p1.y - p2.y) >= 8:
-                            if min(p1.y, p2.y) <= r.y1 + 2 and max(p1.y, p2.y) >= r.y0 - 2:
-                                xs += [p1.x, p2.x]
-                        elif abs(p1.y - p2.y) < 1 and abs(p1.x - p2.x) >= 40:
-                            if min(p1.x, p2.x) <= r.x0 <= max(p1.x, p2.x):
-                                ys.append(p1.y)
-                                bounds.append((p1.y, min(p1.x, p2.x)))
-                    elif it[0] == "re":
-                        rr = it[1]
-                        if rr.width < 1.5 and rr.height >= 8:
-                            if rr.y0 <= r.y1 + 2 and rr.y1 >= r.y0 - 2:
-                                xs += [rr.x0, rr.x1]
-                        elif rr.height < 1.5 and rr.width >= 40:
-                            if rr.x0 <= r.x0 <= rr.x1:
-                                ys.append(rr.y0)
-                                bounds.append((rr.y0, rr.x0))
-            if xs and min(xs) < r.x0 and max(xs) > r.x1:
-                x0, x1 = min(xs) - 8, max(xs) + 8
+        try:
+            if page < 1 or page > doc.page_count:
+                raise HTTPException(404, "页码越界：共 %d 页" % doc.page_count)
+            pg = doc[page - 1]
+            hits = []
+            for t in terms:
+                for rect in pg.search_for(t):
+                    pg.draw_rect(rect, color=(0.86, 0.15, 0.15), width=1.6)
+                    hits.append(rect)
+            if crop and hits:
+                r = hits[0]
+                # 以命中行所在表格为裁剪范围：横向取贯穿该行的表格竖线（含模块/课程类别列），
+                # 纵向取整张表（露出各级模块分组名与课程行），避免只裁到课程名一列。
+                xs, ys, bounds = [], [], []
+                for dr in pg.get_drawings():
+                    for it in dr["items"]:
+                        if it[0] == "l":
+                            p1, p2 = it[1], it[2]
+                            if abs(p1.x - p2.x) < 1 and abs(p1.y - p2.y) >= 8:
+                                if min(p1.y, p2.y) <= r.y1 + 2 and max(p1.y, p2.y) >= r.y0 - 2:
+                                    xs += [p1.x, p2.x]
+                            elif abs(p1.y - p2.y) < 1 and abs(p1.x - p2.x) >= 40:
+                                if min(p1.x, p2.x) <= r.x0 <= max(p1.x, p2.x):
+                                    ys.append(p1.y)
+                                    bounds.append((p1.y, min(p1.x, p2.x)))
+                        elif it[0] == "re":
+                            rr = it[1]
+                            if rr.width < 1.5 and rr.height >= 8:
+                                if rr.y0 <= r.y1 + 2 and rr.y1 >= r.y0 - 2:
+                                    xs += [rr.x0, rr.x1]
+                            elif rr.height < 1.5 and rr.width >= 40:
+                                if rr.x0 <= r.x0 <= rr.x1:
+                                    ys.append(rr.y0)
+                                    bounds.append((rr.y0, rr.x0))
+                if xs and min(xs) < r.x0 and max(xs) > r.x1:
+                    x0, x1 = min(xs) - 8, max(xs) + 8
+                else:
+                    x0, x1 = r.x0 - 70, r.x0 + 470
+                table_left = min(xs) if xs else r.x0 - 70
+                if ys:
+                    # 高亮行所在的“模块分组块”：分组边界线会从左起第二列（模块子列）开始画
+                    gb = sorted({y for (y, lx) in bounds if lx <= table_left + 22})
+                    top = max([y for y in gb if y <= r.y0 - 2] or [min(ys)])
+                    bot = min([y for y in gb if y >= r.y1 + 2] or [max(ys)])
+                    if top - min(ys) < 60:  # 第一组：连同表头一起裁，避免把表头文字切一半
+                        top = min(ys)
+                    if bot - top < 470:  # 太薄的组补足上下文，避免图太小
+                        if top - min(ys) >= max(ys) - bot:
+                            top = max(min(ys), bot - 470)
+                        else:
+                            bot = min(max(ys), top + 470)
+                    y0, y1 = top - 6, bot + 6
+                else:
+                    y0, y1 = r.y0 - 240, r.y1 + 240
+                clip = fitz.Rect(max(pg.rect.x0 + 4, x0), max(pg.rect.y0 + 4, y0),
+                                 min(pg.rect.x1 - 4, x1), min(pg.rect.y1 - 4, y1))
+                pix = pg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), clip=clip)
             else:
-                x0, x1 = r.x0 - 70, r.x0 + 470
-            table_left = min(xs) if xs else r.x0 - 70
-            if ys:
-                # 高亮行所在的“模块分组块”：分组边界线会从左起第二列（模块子列）开始画
-                bs = sorted(set(ys))
-                gb = sorted({y for (y, lx) in bounds if lx <= table_left + 22})
-                top = max([y for y in gb if y <= r.y0 - 2] or [min(ys)])
-                bot = min([y for y in gb if y >= r.y1 + 2] or [max(ys)])
-                if top - min(ys) < 60:  # 第一组：连同表头一起裁，避免把表头文字切一半
-                    top = min(ys)
-                if bot - top < 470:  # 太薄的组补足上下文，避免图太小
-                    if top - min(ys) >= max(ys) - bot:
-                        top = max(min(ys), bot - 470)
-                    else:
-                        bot = min(max(ys), top + 470)
-                y0, y1 = top - 6, bot + 6
-            else:
-                y0, y1 = r.y0 - 240, r.y1 + 240
-            clip = fitz.Rect(max(pg.rect.x0 + 4, x0), max(pg.rect.y0 + 4, y0),
-                             min(pg.rect.x1 - 4, x1), min(pg.rect.y1 - 4, y1))
-            pix = pg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), clip=clip)
-        else:
-            pix = pg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0))
-        pix.save(cache)
-        doc.close()
+                pix = pg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0))
+            pix.save(cache)
+        finally:
+            doc.close()
     return FileResponse(cache, media_type="image/png")
 
 
@@ -2292,13 +2293,13 @@ def publish_draft(did: int, request: Request):
 
     import hashlib
     from agent.tools.search_regulations.scripts.index_ops import indexing
-    from documents.catalog import table_repository
+    from documents.catalog import document_repository
     from database.db import Document, SessionLocal
 
     source_path = ROOT / (row["source_path"] or "")
     asset_id = None
     if source_path.is_file() and source_path.suffix.lower() == ".pdf":
-        asset_id = table_repository.save_asset(source_path.name, source_path.read_bytes(),
+        asset_id = document_repository.save_asset(source_path.name, source_path.read_bytes(),
                                                parsed_markdown=markdown)
     source_type = "pdf" if source_path.suffix.lower() == ".pdf" else "md"
     parse_issues = _jsonv(row["parse_issues"]) or {}

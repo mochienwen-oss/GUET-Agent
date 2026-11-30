@@ -1,4 +1,4 @@
-import type { ChatStreamEvent } from '@/features/chat/types'
+import type { ChatSkill, ChatStreamEvent } from '@/features/chat/types'
 import { getCsrfToken } from '@/api/csrf'
 import { t } from '@/locales'
 
@@ -9,6 +9,7 @@ export interface ChatStreamRequest {
   /** 本轮附带、已由后端校验归属的会话文件 id。 */
   attachments?: string[]
   retryMessageId?: number
+  skill?: ChatSkill
 }
 
 /** 读取既有 SSE 协议；界面状态由调用者按事件更新。 */
@@ -16,7 +17,7 @@ export async function streamChat(
   request: ChatStreamRequest,
   onEvent: (event: ChatStreamEvent) => Promise<void>
 ) {
-  const { conversationId, message, signal, attachments, retryMessageId } = request
+  const { conversationId, message, signal, attachments, retryMessageId, skill } = request
   const resp = await fetch('/api/chat', {
     method: 'POST',
     headers: {
@@ -24,6 +25,7 @@ export async function streamChat(
       'X-CSRF-Token': getCsrfToken(),
     },
     body: JSON.stringify({ message, conversation_id: conversationId,
+      ...(skill ? { skill } : {}),
       ...(retryMessageId !== undefined ? { retry_message_id: retryMessageId } : {}),
       ...(attachments && attachments.length ? { attachments } : {}) }),
     signal,

@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
 """门户（公告 / 待办 / 通知）只读接口 + 实时推送 + 教学平台二次认证。
 
-前端用法：进页面拉一次 /api/portal/overview，然后挂 /api/portal/stream；
+前端用法：进页面调用 /api/portal/overview/refresh，然后挂 /api/portal/stream；
 收到 portal / resync 事件就重拉 overview；错误 428 分两种——「教学平台要求二次
 认证」走 /api/portal/mfa/start + /mfa/verify 补一次动态码，「登录已失效」才提示
 重新登录学校账号。
 
-除 SSE 与二次认证两条 POST 外全部为 GET，不写学校侧任何状态（二次认证只是完成
-学校自己的登录校验，不改学校业务数据）。
+同步只读取学校数据，并提交本站的邮件提醒候选。二次认证只完成学校的登录校验。
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -39,6 +39,31 @@ class MfaCode(BaseModel):
 @router.get('/portal/overview')
 def portal_overview(request: Request, user: User = Depends(require_auth)):
     return tronclass.overview(request.state.sai_session_token)
+
+
+@router.post('/portal/overview/refresh')
+def refresh_portal_overview(request: Request, user: User = Depends(require_auth)):
+    from core.errors import ApiError
+    from notifications.campus import portal_events, school_error_status
+    from notifications.mail import utcnow
+    from notifications.service import record_collection
+
+    token = request.state.sai_session_token
+    observed = utcnow()
+    def record(sources):
+        try:
+            record_collection(user.id, token, observed, sources)
+        except Exception as error:
+            logging.getLogger(__name__).warning('email_collection_failed kind=%s', type(error).__name__)
+
+    try:
+        overview = tronclass.overview(token)
+    except ApiError as error:
+        record(dict.fromkeys(('todo', 'notification'), (school_error_status(error), [])))
+        raise
+    record({source: ('ok', portal_events(source, overview[key], None, observed))
+            for source, key in (('todo', 'todos'), ('notification', 'notifications'))})
+    return overview
 
 
 @router.get('/portal/todos')

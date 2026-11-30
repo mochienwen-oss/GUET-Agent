@@ -423,12 +423,12 @@ def _apply(job_id, token, changes, *, next_cursor, finished, source_ids):
                         store.put(namespace, key, entry)
                         existing.append((key, entry))
                         changed = True
-                    elif patch.id and store.get(namespace, patch.id):
+                    elif patch.id and (existing_item := store.get(namespace, patch.id)):
                         if patch.action == 'delete':
                             store.delete(namespace, patch.id)
                             changed = True
                         else:
-                            old = store.get(namespace, patch.id).value
+                            old = existing_item.value
                             # 用户明确纠正即视为权威：旧值保留为 previous_text，不静默丢弃。
                             entry = {
                                 **old, 'text': patch.text, 'kind': patch.kind,

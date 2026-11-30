@@ -42,6 +42,7 @@ const adminStaging: MessageSchema['adminStaging'] = {
     parentTable: 'Whole table',
     parentSection: 'Whole section with the same heading',
     saveEdit: 'Save edit',
+    textLabel: 'Text content',
     editHint: 'The edit is saved as the block itself; this text is what gets ingested after approval',
     approve: 'Approve & ingest',
     reject: 'Reject',

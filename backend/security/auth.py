@@ -1,10 +1,11 @@
 """Cookie-based project authentication and request validation."""
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import hashlib
 import hmac
 import secrets
 
 from fastapi import Depends, Request
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from database.db import Session as SessionModel, User, get_db
@@ -13,20 +14,35 @@ from core.config import settings
 
 COOKIE_NAME = 'sai_session'
 SESSION_SECONDS = 24 * 60 * 60
+SCHOOL_SESSION_SECONDS = 3 * SESSION_SECONDS
 SAFE_METHODS = {'GET', 'HEAD', 'OPTIONS'}
 
 
-def create_token(db: Session, user_id: int) -> str:
+def utcnow():
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def session_expiry(session):
+    return session.expires_at or session.created_at + timedelta(seconds=SESSION_SECONDS)
+
+
+def active_sessions(now):
+    return or_(SessionModel.expires_at > now,
+               and_(SessionModel.expires_at.is_(None),
+                    SessionModel.created_at > now - timedelta(seconds=SESSION_SECONDS)))
+
+
+def create_token(db: Session, user_id: int, *, ttl: int = SESSION_SECONDS) -> str:
     # 登录时顺手清理过期会话，避免 sessions 表只增不减。
-    cutoff = datetime.utcnow() - timedelta(seconds=SESSION_SECONDS)
-    expired = db.query(SessionModel).filter(SessionModel.created_at < cutoff).all()
+    now = utcnow()
+    expired = db.query(SessionModel).filter(~active_sessions(now)).all()
     if expired:
         from security import school_auth
         for row in expired:
             school_auth.clear_session(row.token)
             db.delete(row)
     token = secrets.token_hex(32)
-    db.add(SessionModel(token=token, user_id=user_id))
+    db.add(SessionModel(token=token, user_id=user_id, created_at=now, expires_at=now + timedelta(seconds=ttl)))
     db.commit()
     return token
 
@@ -47,7 +63,7 @@ def _get_user(db: Session, token: str) -> User:
     if not token:
         raise ApiError(401, '未登录')
     session = db.query(SessionModel).filter(SessionModel.token == token).first()
-    if not session or not session.created_at or datetime.utcnow() - session.created_at >= timedelta(seconds=SESSION_SECONDS):
+    if not session or not session.created_at or session_expiry(session) <= utcnow():
         if session:
             from security import school_auth
             school_auth.clear_session(token)

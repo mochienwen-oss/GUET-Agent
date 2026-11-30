@@ -332,7 +332,6 @@ def _correct_row(db: Session, item: DecideItem, field: str, value, who: str,
     row = db.get(model, _row_int(item))
     if row is None:
         raise HTTPException(404, f"行不存在：{table}#{item.row_id}")
-    old_value = getattr(row, field, None)
     setattr(row, field, converters[field](value))
     row.review_status = "corrected"
     if hasattr(row, "review_reason"):
@@ -431,8 +430,9 @@ def decide(body: DecideBody, background: BackgroundTasks,
             _append(RS.CHUNK_RULINGS_PATH, decision, list_key="decisions",
                     version=RS.CHUNK_VERSION, require_fields=RS.CHUNK_FIELDS)
             applied.append(decision)
-            if body.action == "reject":
-                background.add_task(_reindex_document_later, it.document_id)
+        if body.action == "reject":
+            for doc_id in dict.fromkeys(it.document_id for it in corpus_items if it.document_id):
+                background.add_task(_reindex_document_later, doc_id)
 
     db.commit()
     return {"ok": True, "applied": len(applied)}
@@ -514,7 +514,7 @@ def plan_page_image(plan_id: int, page: int = Query(1, ge=1),
              .filter(DocumentAsset.document_id == document.id)
              .order_by(DocumentAsset.created_at.desc()).first())
     if asset is not None:
-        from documents.catalog.table_repository import _asset_dir
+        from documents.catalog.document_repository import _asset_dir
         candidate = _asset_dir() / asset.asset_id
         if candidate.is_file():
             pdf_path = candidate
@@ -552,8 +552,6 @@ def plan_page_image(plan_id: int, page: int = Query(1, ge=1),
 
 
 # ---------------------------------------------------------------- staging（入库前预备区，严格模式）
-from fastapi import UploadFile  # noqa: E402
-from pydantic import BaseModel as _BM
 from documents.review import staging_store as SS
 
 
@@ -569,22 +567,22 @@ def staging_docs(user: object = Depends(require_admin), db: Session = Depends(ge
     for d in SS.list_docs():
         counts = {"pending": 0, "verified": 0, "rejected": 0}
         by_type = {"table": 0, "text": 0, "image": 0}
-        for text, _heading, _flags, btype, _span in CS.document_units(
+        for chunk_text, _heading, _flags, btype, _span in CS.document_units(
                 d["markdown"], d.get("category") or ""):
-            action = decided.get(hashlib.sha256(text.encode("utf-8")).hexdigest(), {}).get("action")
+            action = decided.get(hashlib.sha256(chunk_text.encode("utf-8")).hexdigest(), {}).get("action")
             if action == "verify":
                 counts["verified"] += 1
             elif action == "reject":
                 counts["rejected"] += 1
             else:
                 counts["pending"] += 1
-                by_type[CS.content_type(text, btype)] += 1
+                by_type[CS.content_type(chunk_text, btype)] += 1
         out.append({**d, **counts, "by_type": by_type,
                     "failed": (not d["ingested"]) and d["title"] in failed_titles})
     return {"docs": out}
 
 
-class StagingRegisterBody(_BM):
+class StagingRegisterBody(BaseModel):
     title: str
     markdown: str
     category: str = ""
@@ -608,7 +606,7 @@ def staging_register(body: StagingRegisterBody, user: object = Depends(require_a
     return {**record, "purged_decisions": purged}
 
 
-class StagingBlockEditBody(_BM):
+class StagingBlockEditBody(BaseModel):
     chunk_sha256: str
     text: str
 
@@ -650,9 +648,10 @@ def staging_page_image(key: str, page: int = Query(1, ge=1),
     asset_id = doc.get("asset_id")
     if not asset_id:
         raise HTTPException(404, "该文件没有保存原件（非 PDF 或上传时未留存）")
-    from documents.catalog.table_repository import _asset_dir
-    pdf_path = _asset_dir() / asset_id
-    if not pdf_path.is_file():
+    from documents.catalog.document_repository import _asset_dir
+    asset_dir = _asset_dir().resolve()
+    pdf_path = (asset_dir / asset_id).resolve()
+    if not pdf_path.is_relative_to(asset_dir) or not pdf_path.is_file():
         raise HTTPException(404, "原件文件缺失")
     import fitz
     cache_key = f"{hashlib.sha256(str(pdf_path).encode()).hexdigest()[:16]}_p{page}.png"
@@ -681,7 +680,7 @@ def staging_remove(key: str, user: object = Depends(require_admin)):
     return {"ok": True}
 
 
-class StagingScanBody(_BM):
+class StagingScanBody(BaseModel):
     markdown: str
     category: str = ""
     staging_key: str = ""
@@ -704,19 +703,19 @@ def staging_scan(body: StagingScanBody, user: object = Depends(require_admin)):
     decided = RS.chunk_decisions()
     overrides = (SS.get(body.staging_key) or {}).get("overrides", {}) if body.staging_key else {}
     blocks = []
-    for index, (text, heading, flags, btype, span) in enumerate(units):
-        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    for index, (chunk_text, heading, flags, btype, span) in enumerate(units):
+        sha = hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
         override = overrides.get(sha)
         fu = full_units[index] if index < len(full_units) else {}
         blocks.append({
             "chunk_index": index, "chunk_sha256": sha,
-            "text": override if override else text,
-            "original_text": text if override else "",
+            "text": override if override else chunk_text,
+            "original_text": chunk_text if override else "",
             "edited": bool(override),
             "heading": " / ".join(heading) if heading else "",
-            "char_count": len(override if override else text),
+            "char_count": len(override if override else chunk_text),
             "block_type": btype,
-            "content_type": CS.content_type(text, btype),
+            "content_type": CS.content_type(chunk_text, btype),
             "source_span": list(span),
             "page": CS.page_at(body.markdown, span[0]),
             "review_flags": list(flags),
@@ -787,7 +786,7 @@ def _persist_overrides(markdown: str, category: str, applied: dict) -> tuple[str
     return markdown, refused
 
 
-class StagingIngestBody(_BM):
+class StagingIngestBody(BaseModel):
     title: str
     markdown: str
     category: str = ""
@@ -922,12 +921,9 @@ def facts_decide(body: FactDecideBody, user: object = Depends(require_admin),
 def parent_preview(document_id: int, block_type: str, parent_id: str = "",
                    section_span: str = "", user: object = Depends(require_admin),
                    db: Session = Depends(get_db)):
-    """父集预览（索引/答案分离）：返回模型实际回读的整节/整表，供人工核对。"""
+    """Preview the prose evidence assembled for a matching section."""
     from agent.runtime import evidence_assembly as EA
     if block_type == "table":
-        text, _row_ids, completeness = EA._render_table(db, parent_id, None)
-    else:
-        span = [int(x) for x in section_span.split(",")] if section_span else []
-        text = EA._read_section(db, document_id, span)
-        completeness = "complete"
-    return {"text": text, "completeness": completeness}
+        raise ApiError(410, "当前知识库仅检索文档正文")
+    span = [int(x) for x in section_span.split(",")] if section_span else []
+    return {"text": EA._read_section(db, document_id, span), "completeness": "complete"}

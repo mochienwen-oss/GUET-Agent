@@ -49,6 +49,7 @@ const adminDocs: MessageSchema['adminDocs'] = {
   },
   playground: {
     title: 'Retrieval playground',
+    queryLabel: 'Search question',
     hint: 'Enter a question to see what the knowledge base actually recalls. Retrieval parameters (top_k / rerank threshold / grader) are fixed by backend calibration; this page only inspects the results.',
     placeholder: 'e.g. What are the requirements for changing majors?',
     run: 'Run',

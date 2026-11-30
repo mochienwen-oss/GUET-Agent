@@ -88,3 +88,8 @@ def check_challenge(request):
     _, source_key = _keys(request, '')
     if _count(source_key + ':challenge', increment=True) > 60:
         raise ApiError(429, '登录请求过于频繁，请稍后重试')
+
+
+def check_test_email(user_id):
+    if _count(f'sai:email-test:{user_id}', increment=True) > 3:
+        raise ApiError(429, '测试邮件发送过于频繁，请稍后再试')

@@ -161,7 +161,7 @@ async function removeAll() {
         v-model="query"
         class="tools__search"
         icon="search"
-        :placeholder="$t('profile.memory.search')"
+        :label="$t('profile.memory.search')"
       />
       <AppSelect v-model="kind" :options="kindOptions" :aria-label="$t('profile.memory.kindLabel')" />
       <AppButton variant="ghost" size="sm" icon="refresh" icon-only :aria-label="$t('common.action.refresh')" @click="load(true)" />

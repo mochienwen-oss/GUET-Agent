@@ -49,7 +49,6 @@ class RetrievalTrace:
     correction: dict | None = None
     recovery: dict | None = None
     degradations: list[dict] = field(default_factory=list)
-    table_selection: dict | None = None
     evidence_units: dict | None = None
 
     @classmethod
@@ -132,6 +131,5 @@ class RetrievalTrace:
             "correction": dict(self.correction) if self.correction else None,
             "recovery": dict(self.recovery) if self.recovery else None,
             "degradations": list(self.degradations),
-            **({"table_selection": self.table_selection} if self.table_selection is not None else {}),
             **({"evidence_units": self.evidence_units} if self.evidence_units is not None else {}),
         }

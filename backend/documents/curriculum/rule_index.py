@@ -235,6 +235,7 @@ def search_rules(session, query: str, *, plan_id: int | None = None,
     rows_by_id = {row.rule_id: row for row in rows}
 
     items, pending_hits = [], 0
+    modules_by_plan: dict[int, dict] = {}
     for point_id, score, payload in fused:
         row = rows_by_id.get(payload.get("rule_id"))
         if row is None:
@@ -243,7 +244,11 @@ def search_rules(session, query: str, *, plan_id: int | None = None,
             pending_hits += 1
             if verified_only:
                 continue
-        module = _module_paths(session, row.plan_id).get(row.module_id)
+        module = None
+        if row.module_id is not None:
+            if row.plan_id not in modules_by_plan:
+                modules_by_plan[row.plan_id] = _module_paths(session, row.plan_id)
+            module = modules_by_plan[row.plan_id].get(row.module_id)
         items.append({
             "rule_id": row.rule_id,
             "rule_type": row.rule_type,

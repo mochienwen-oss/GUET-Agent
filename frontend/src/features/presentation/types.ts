@@ -98,12 +98,6 @@ export interface PptTask {
   error?: { stage: string; error: string; recoverable: boolean }
 }
 
-export interface PublicCandidate {
-  url: string
-  question: string
-  school_policy: boolean
-}
-
 export interface PptMaterial {
   material_id: string
   title: string
@@ -143,7 +137,6 @@ export interface PptBrief {
   must_keep?: string[]
   style?: string
   material_policy?: string
-  public_candidates?: PublicCandidate[]
 }
 
 export interface PptDownload {
@@ -157,17 +150,6 @@ export interface PptTaskStatus extends Omit<PptTask, 'taskId' | 'ready'> {
   revision: number
   materials: PptMaterial[]
   issues?: { detail?: string }[]
-}
-
-export interface PptTaskSummary {
-  task_id: string
-  title: string
-  stage: string
-  background_running?: boolean
-  pages: number
-  revision: number
-  updated_at: string
-  conversation_id: number | null
 }
 
 /** 页面里的单个可编辑文字块；id 由后端按 SVG 内顺序生成。 */

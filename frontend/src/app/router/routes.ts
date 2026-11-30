@@ -26,12 +26,6 @@ export const routes: RouteRecordRaw[] = [
         meta: { titleKey: 'common.nav.chat' },
       },
       {
-        path: 'presentations/:taskId?',
-        name: 'presentations',
-        component: () => import('@/pages/presentations/PresentationsPage.vue'),
-        meta: { titleKey: 'common.nav.presentations' },
-      },
-      {
         path: 'profile',
         name: 'profile',
         component: () => import('@/pages/profile/ProfilePage.vue'),

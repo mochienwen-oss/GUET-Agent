@@ -144,6 +144,8 @@ export default {
     correctTitle: '纠正 · {field}：原值',
     correctTail: '（只读）→ 新值人工键入',
     newValuePlaceholder: '新值…',
+    newValueLabel: '新值',
+    reasonLabel: '纠正理由',
     reasonPlaceholder: '理由（模板：学校文件输入错误，按 __ 处理）',
     verify: '确认无误',
     correct: '纠正',

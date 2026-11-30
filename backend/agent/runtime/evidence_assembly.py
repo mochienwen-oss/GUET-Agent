@@ -1,13 +1,5 @@
 # -*- coding: utf-8 -*-
-"""索引/答案分离 + 父子层级回读（P3）。
-
-向量库只存「子索引」（利于命中的文本 + 关联 ID），不作为答案依据；
-命中后凭 parent_id 从 SQL 回读「父集」——文本=同标题整节、表格=整表/模块组——
-作为唯一答案数据源返回给模型。token 预算是唯一截断（无分数阈值）。
-
-判别 schema：text 子块只带 section 锚点，table 子块才带 table_id/row_id，
-互不混用（见 document_chunks.build_chunks 的 payload）。
-"""
+"""Load source paragraphs from the stored document for grounded answers."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -17,24 +9,19 @@ from dataclasses import dataclass, field
 class EvidenceUnit:
     """一个父集证据单元（答案数据源），携带定位 ID 与引用号。"""
     citation_id: str
-    block_type: str                      # text / table
+    block_type: str
     parent_id: str
     document_id: int | None
     version_id: str
     title: str
     heading_path: list = field(default_factory=list)
     text: str = ""                       # 父集全文（SQL 回读），唯一答案依据
-    table_id: str = ""
-    row_ids: list = field(default_factory=list)
-    completeness: str = "complete"       # complete / group_fallback / truncated
     source_span: list = field(default_factory=list)
     score: float | None = None
 
 
 def _parent_key(child: dict) -> tuple:
-    if child.get("block_type") == "table":
-        return ("table", child.get("table_id") or child.get("parent_id"))
-    return ("text", child.get("section_parent_id") or child.get("parent_id"))
+    return child.get("section_parent_id") or child.get("parent_id")
 
 
 def select_by_budget(children: list[dict], budget_chars: int) -> list[dict]:
@@ -45,8 +32,10 @@ def select_by_budget(children: list[dict], budget_chars: int) -> list[dict]:
     """
     seen, out, used = set(), [], 0
     for child in children:
+        if child.get("block_type") == "table":
+            continue
         key = _parent_key(child)
-        if key in seen or key[1] is None:
+        if key in seen or key is None:
             continue
         seen.add(key)
         cost = len(child.get("text") or "")
@@ -57,35 +46,10 @@ def select_by_budget(children: list[dict], budget_chars: int) -> list[dict]:
     return out
 
 
-def _render_table(db, table_id: str, group_path: list | None) -> tuple[str, list, str]:
-    """从 SQL 回读整表（或模块组）渲染为文本。返回 (text, row_ids, completeness)。"""
-    from database.db import LogicalTableRecord, TableRowRecord
-    table = db.query(LogicalTableRecord).filter(
-        LogicalTableRecord.table_id == table_id).first()
-    if table is None:
-        return "", [], "truncated"
-    headers = table.headers or []
-    header_line = " | ".join(str(h.get("text") or "") for h in headers)
-    rows = (db.query(TableRowRecord)
-            .filter(TableRowRecord.table_id == table_id)
-            .order_by(TableRowRecord.row_order).all())
-    completeness = "complete"
-    if group_path:
-        scoped = [r for r in rows if (r.group_path or [])[:len(group_path)] == group_path]
-        if scoped:
-            rows = scoped
-            completeness = "group_fallback"
-    lines = [header_line] if header_line else []
-    row_ids = []
-    for r in rows:
-        lines.append(r.row_text or "")
-        row_ids.append(r.row_id)
-    return "\n".join(lines), row_ids, completeness
-
-
 def _read_section(db, document_id, section_span: list) -> str:
     """文本父集=同标题整节：从 SQL 的 documents.content 按节边界回读。"""
     from database.db import Document
+    from documents.catalog.document_chunks import prose_spans
     if document_id is None or not section_span or len(section_span) != 2:
         return ""
     doc = db.query(Document).filter(Document.id == int(document_id)).first()
@@ -93,48 +57,36 @@ def _read_section(db, document_id, section_span: list) -> str:
         return ""
     a, b = section_span
     if 0 <= a < b <= len(doc.content):
-        return doc.content[a:b]
+        return "\n\n".join(doc.content[x:y].strip() for x, y in prose_spans(doc.content, a, b))
     return ""
 
 
 def assemble_evidence(children: list[dict], budget_chars: int, db) -> list[EvidenceUnit]:
-    """子命中 → 凭 ID 回读 SQL 父集，产出证据包（唯一答案源）。
-
-    同一父集只回读一次；整表超预算时降级到子块所在模块组；文本回读整节。
-    """
+    """Resolve and budget the matched prose sections."""
     units: list[EvidenceUnit] = []
     seen: dict[tuple, EvidenceUnit] = {}
     used = 0
     for child in children:
+        if child.get("block_type") == "table":
+            continue
         key = _parent_key(child)
-        if key[1] is None:
+        if key is None:
             continue
         if key in seen:
             continue
-        block_type = "table" if key[0] == "table" else "text"
-        if block_type == "table":
-            # 父集默认=整表；仅当超预算才降级到子块所在模块组。
-            text, row_ids, completeness = _render_table(db, key[1], None)
-            if text and used + len(text) > budget_chars and units:
-                text, row_ids, completeness = _render_table(
-                    db, key[1], child.get("group_path") or None)
-        else:
-            text = _read_section(db, child.get("document_id"),
-                                 child.get("section_span") or [])
-            row_ids, completeness = [], "complete"
+        span = child.get("section_span") or child.get("source_span") or []
+        text = _read_section(db, child.get("document_id"), span)
         if not text:
             continue
         if units and used + len(text) > budget_chars:
             break
         unit = EvidenceUnit(
-            citation_id="S%d" % (len(units) + 1), block_type=block_type,
-            parent_id=str(key[1]), document_id=child.get("document_id"),
+            citation_id="S%d" % (len(units) + 1), block_type="paragraph",
+            parent_id=str(key), document_id=child.get("document_id"),
             version_id=child.get("version_id") or child.get("source_sha256") or "",
             title=child.get("source") or child.get("title") or "",
             heading_path=child.get("heading_path") or [], text=text,
-            table_id=key[1] if block_type == "table" else "",
-            row_ids=row_ids, completeness=completeness,
-            source_span=child.get("source_span") or [], score=child.get("score"))
+            source_span=span, score=child.get("score"))
         seen[key] = unit
         units.append(unit)
         used += len(text)

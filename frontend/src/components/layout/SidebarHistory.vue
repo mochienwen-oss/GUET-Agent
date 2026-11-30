@@ -48,7 +48,7 @@
     </div>
 
     <AppDialog v-model="renameOpen" :title="$t('chat.history.renameTitle')" width="380px">
-      <AppInput v-model="renameInput" :placeholder="$t('chat.history.untitled')" @enter="confirmRename" />
+      <AppInput v-model="renameInput" :label="$t('chat.history.nameLabel')" @enter="confirmRename" />
       <template #footer>
         <AppButton @click="renameOpen = false">{{ $t('common.action.cancel') }}</AppButton>
         <AppButton :disabled="!renameInput.trim()" :loading="saving" variant="primary" @click="confirmRename">

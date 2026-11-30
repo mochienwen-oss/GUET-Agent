@@ -222,8 +222,8 @@ def _dump_ddl(path: Path):
               PlanCourse.__table__, CourseTerm.__table__,
               ModuleRequirement.__table__, CurriculumStatistic.__table__,
               CurriculumRule.__table__]
-    blocks = [f"-- 培养方案业务层 DDL（Phase 1，PostgreSQL）\n"
-              f"-- 生成方式：SQLAlchemy CreateTable(postgresql.dialect())\n"]
+    blocks = ["-- 培养方案业务层 DDL（Phase 1，PostgreSQL）\n"
+              "-- 生成方式：SQLAlchemy CreateTable(postgresql.dialect())\n"]
     for table in tables:
         blocks.append(str(CreateTable(table).compile(dialect=dialect)).strip() + ";")
         for index in sorted(table.indexes, key=lambda item: item.name):

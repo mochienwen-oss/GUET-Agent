@@ -1,26 +1,31 @@
 <template>
   <div class="input" :class="{ 'input--invalid': invalid, 'input--disabled': disabled }">
     <Icon v-if="icon" class="input__icon" :name="icon" :size="16" />
-    <input
-      :id="id"
-      class="input__el"
-      :type="type"
-      :value="modelValue"
-      :placeholder="placeholder"
-      :autocomplete="autocomplete"
-      :disabled="disabled"
-      :maxlength="maxlength"
-      :aria-invalid="invalid || undefined"
-      @input="onInput"
-      @keydown.enter="$emit('enter')"
-      @blur="$emit('blur')"
-      @focus="$emit('focus')"
-    />
+    <div class="input__field floating-field">
+      <input
+        :id="id || generatedId"
+        class="input__el floating-field__control"
+        :type="type"
+        :value="modelValue"
+        placeholder=" "
+        :autocomplete="autocomplete"
+        :inputmode="inputmode"
+        :disabled="disabled"
+        :maxlength="maxlength"
+        :aria-invalid="invalid || undefined"
+        @input="onInput"
+        @keydown.enter="$emit('enter')"
+        @blur="$emit('blur')"
+        @focus="$emit('focus')"
+      />
+      <label :for="id || generatedId" class="floating-field__label">{{ label }}</label>
+    </div>
     <slot name="suffix" />
   </div>
 </template>
 
 <script setup lang="ts">
+import { useId } from 'vue'
 import Icon from '@/components/common/Icon.vue'
 
 // AppInput —— 受控单行输入。状态（禁用/非法）由外层传，不在这里做校验逻辑。
@@ -30,8 +35,9 @@ withDefaults(
     modelValue?: string | number
     type?: string
     id?: string
-    placeholder?: string
+    label: string
     autocomplete?: string
+    inputmode?: 'none' | 'text' | 'decimal' | 'numeric' | 'tel' | 'search' | 'email' | 'url'
     disabled?: boolean
     invalid?: boolean
     icon?: string
@@ -40,6 +46,7 @@ withDefaults(
   { type: 'text', disabled: false, invalid: false },
 )
 
+const generatedId = useId()
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   enter: []
@@ -70,11 +77,15 @@ function onInput(event: Event) {
 }
 .input--invalid { border-color: var(--seal); }
 .input--invalid:focus-within { box-shadow: 0 0 0 3px var(--seal-soft); }
-.input--disabled { background: var(--surface-2); }
+.input--disabled { background: var(--surface-2); --floating-bg: var(--surface-2); }
 .input__icon { color: var(--text-faint); flex-shrink: 0; }
-.input__el {
+.input__field {
   flex: 1;
-  min-width: 0;
+  height: 100%;
+  --floating-inset: 0px;
+}
+.input__el {
+  width: 100%;
   height: 100%;
   border: 0;
   background: transparent;
@@ -83,10 +94,10 @@ function onInput(event: Event) {
   font-size: var(--fs-body);
   outline: none;
 }
-.input__el::placeholder { color: var(--text-faint); }
 
 @media (max-width: 820px) {
   .input { height: var(--tap); }
   .input__el { font-size: var(--fs-subtitle); }
+  .input__field { --floating-font: var(--fs-subtitle); }
 }
 </style>

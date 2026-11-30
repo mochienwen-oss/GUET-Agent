@@ -65,16 +65,18 @@ async function saveName() {
         </button>
       </template>
       <template v-else>
-        <input
-          ref="nameEl"
-          v-model="nameInput"
-          class="edit-input"
-          maxlength="64"
-          :aria-label="$t('profile.field.name')"
-          :placeholder="$t('profile.name.placeholder')"
-          @keydown.enter.prevent="saveName"
-          @keydown.esc.prevent="cancelEdit"
-        />
+        <label class="edit-field floating-field">
+          <input
+            ref="nameEl"
+            v-model="nameInput"
+            class="edit-input floating-field__control"
+            maxlength="64"
+            placeholder=" "
+            @keydown.enter.prevent="saveName"
+            @keydown.esc.prevent="cancelEdit"
+          />
+          <span class="floating-field__label">{{ $t('profile.field.name') }}</span>
+        </label>
         <button class="mini" type="button" :disabled="busy" @click="saveName">{{ $t('profile.name.save') }}</button>
         <button class="mini ghost" type="button" @click="cancelEdit">{{ $t('profile.name.cancel') }}</button>
       </template>
@@ -116,8 +118,13 @@ async function saveName() {
   color: var(--accent);
 }
 
-.edit-input {
+.edit-field {
   width: min(280px, 100%);
+  --floating-inset: calc(var(--space-3) + 1px);
+}
+
+.edit-input {
+  width: 100%;
   height: 34px;
   padding: 0 var(--space-3);
   border: 1px solid var(--border-strong);

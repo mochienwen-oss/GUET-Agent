@@ -24,8 +24,7 @@ logger = logging.getLogger('uvicorn.error')
 
 PPT_PROMPT = (BACKEND_ROOT / 'prompts/ppt-agent.txt').read_text(encoding='utf-8').strip()
 
-TOOL_STEPS = {'search_web': '查找公开资料', 'read_webpage': '阅读参考资料',
-              'search_regulations': '检索校园资料', 'update_presentation_brief': '整理制作需求',
+TOOL_STEPS = {'search_regulations': '检索校园资料', 'update_presentation_brief': '整理制作需求',
               'set_revision_scope': '确定修改页面', 'delete_presentation_pages': '删除指定页面', 'read_file': '阅读制作资料',
               'write_file': '制作页面与大纲', 'edit_file': '修改页面内容',
               'execute_python': '处理页面与导出文件'}
@@ -102,9 +101,8 @@ def _catalog(state, project, *, previous=False):
     ) % (skill.slug or skill.name, SKILL_DIR, Path(project), skill.entry,
          '；修订时可用@previous/只读查看上版' if previous else '')
     if state['brief'].get('material_policy') == 'provided_only':
-        catalog += '\n此历史任务要求仅使用提供材料，除非用户明确改变要求，不补入外部事实。'
-    from agent.tools.create_ppt.scripts.content.web_search import availability
-    return catalog + '\n公开搜索当前能力：' + availability()['reason']
+        catalog += '\n此任务要求仅使用提供材料。'
+    return catalog
 
 
 def _svg_snapshot(project):
@@ -296,24 +294,6 @@ def _collect_sources(state, result):
         MasterWorkspace(state['master']['project']).import_materials(state)
 
 
-def _register_material(state, material, metadata):
-    """The active host owns this mutation; do not enter the upload workflow."""
-    for known in state.get('materials') or []:
-        if material.url and known.get('url') == material.url and known.get('text') == material.text:
-            return {'material_id': known['material_id'], 'evidence_id': known['material_id']}
-    if len(state.get('materials') or []) >= 20:
-        raise ValueError('当前任务已有20份资料，请先选定必要来源')
-    state.setdefault('materials', []).append(material.model_dump())
-    evidence = material.evidence()
-    evidence.update({key: metadata[key] for key in (
-        'final_url', 'accessed_at', 'published_at', 'content_scope', 'reading_status',
-        'full_paper_verified', 'untrusted_content') if key in metadata})
-    state.setdefault('evidence', {})[material.material_id] = evidence
-    MasterWorkspace(state['master']['project']).import_materials(state)
-    _save(state)
-    return {'material_id': material.material_id, 'evidence_id': material.material_id}
-
-
 def _set_revision_scope(state, action, slide_ids, reason):
     if not state.get('revision_pending'):
         raise ValueError('当前没有等待确定范围的成品修改请求')
@@ -417,12 +397,11 @@ def advance(state, *, confirmation=None):
                                                      previous=bool(session.get('previous_project')))
         state.update(stage='generating', next_node='master')
         files = _files(state)
-        from agent.tools.create_ppt.scripts.content.web_search import web_tools
         from agent.tools.create_ppt.scripts.master.workspace_actions import tools as action_tools
         product_tools = action_tools(state, lambda **args: _set_revision_scope(state, **args))
-        public_tools = web_tools(state, lambda material, metadata: _register_material(state, material, metadata))
-        available_tools = {tool.name: tool for tool in [*product_tools, *public_tools]}
-        tools = [tool.schema() for tool in [*files.tools(), *available_tools.values()]] + registry.schemas()
+        available_tools = {tool.name: tool for tool in product_tools}
+        tools = [tool.schema() for tool in [*files.tools(), *available_tools.values(),
+                                            registry.REGISTRY['search_regulations']]]
         next(tool for tool in tools if tool['function']['name'] == 'execute_python')['function']['description'] += (
             ' PPT脚本按原版参数逐条执行，stdout/stderr和退出码原样返回；'
             '文件可使用当前项目绝对路径或@project/。本接口没有stdin通道，批量输入使用原版JSON文件方式。'

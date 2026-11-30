@@ -4,16 +4,19 @@
 import os
 import re
 import hashlib
+from typing import TYPE_CHECKING
 from documents.catalog.document_availability import writer_lock, mutation
 
 from qdrant_client import QdrantClient, models
-from sentence_transformers import SentenceTransformer
 
 from core.config import settings
 from agent.core import citations
 
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
+
 _client: QdrantClient | None = None
-_encoder: SentenceTransformer | None = None
+_encoder: "SentenceTransformer | None" = None
 
 
 def _get_client() -> QdrantClient:
@@ -42,10 +45,12 @@ def _device_kwargs() -> dict:
     return {"device": settings.embed_device}
 
 
-def _get_encoder() -> SentenceTransformer:
+def _get_encoder() -> "SentenceTransformer":
     global _encoder
     if _encoder is None:
         import torch
+        from sentence_transformers import SentenceTransformer
+
         torch.set_num_threads(settings.inference_threads)
         _encoder = SentenceTransformer(settings.embed_model, **_device_kwargs())
     return _encoder
@@ -92,9 +97,7 @@ def build_bm25_vocab(roots: list[str]) -> int:
     在**全量入库之前**跑一次。词表是语料级统计量（df/idf/avgdl），必须覆盖所有
     将要入库的块，否则查询侧分词出来的词找不到 id。
 
-    ★ 统计单位是**块**（走 `_build_index_units`，与入库完全同一条切分路径），
-      不是「整篇 md」。理由见 bm25.build_vocab 的注释：用文件统计会让 BM25 退化成
-      按 TF 排序，实测把表格题 R@1 拉低 16.7~30.8pp。
+    统计单位是正文块，与入库使用同一条切分路径。
     """
     from agent.tools.search_regulations.scripts.index_ops import bm25
 
@@ -108,7 +111,8 @@ def build_bm25_vocab(roots: list[str]) -> int:
         elif os.path.isfile(r):
             paths.append(r)
         for p in paths:
-            text = open(p, encoding="utf-8", errors="ignore").read()
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                text = f.read()
             chunk_texts.extend(u["text"] for u in _build_index_units(text))
     vocab = bm25.build_vocab(chunk_texts)
     bm25.save_vocab(vocab)
@@ -135,10 +139,6 @@ def ensure_collection() -> None:
                                                      distance=models.Distance.COSINE)},
         sparse_vectors_config={"sparse": models.SparseVectorParams()},
     )
-
-
-def _is_table_sep(line: str) -> bool:
-    return bool(re.fullmatch(r"\s*\|?[ :|\-]+\|?\s*", line)) and "-" in line
 
 
 def _is_meaningless(text: str) -> bool:
@@ -184,6 +184,9 @@ def _refresh_sparse():
     rows, offset = [], None
     while True:
         records, offset = client.scroll(collection_name=settings.qdrant_collection,
+                                         scroll_filter=models.Filter(must=[models.FieldCondition(
+                                             key="block_type", match=models.MatchValue(value="paragraph")
+                                         )]),
                                          limit=512, offset=offset,
                                          with_payload=True, with_vectors=False)
         rows.extend(records)
@@ -227,7 +230,7 @@ def _index_document(document_id: int, title: str, text: str, category: str = "",
         # ★ 外部传入的块（人工审核后发布）：切块时还没有 document_id，块里是 None，
         #   而 payload 组装阶段会再用块里的键覆盖一次 —— 不在这里补齐，写进去的
         #   向量块 document_id 就是 null，随后的「块数核对」永远对不上。
-        units = [dict(u, document_id=document_id) for u in units]
+        units = [dict(u, document_id=document_id) for u in units if u.get('block_type') == 'paragraph']
     # 人审剔除的块在任何入库/重建路径都不进入检索（块身份 = sha256(text)，
     # 与审核台裁决同源）。staging 只传 verify 块，这里再滤一次保证重索引不复活被拒块。
     from documents.review.rulings_store import chunk_rejects
@@ -282,10 +285,8 @@ def _index_document(document_id: int, title: str, text: str, category: str = "",
                 "block_type": u["block_type"],
                 "category": u["category"],
                 **{key: u[key] for key in ("chunk_id", "chunking_version", "source_sha256",
-                    "raw_text", "display_html", "source_span", "parent_id", "section_parent_id", "section_span",
-                    "previous_id", "next_id", "row_number", "table_fields", "review_flags",
-                    "document_id", "version_id", "content_id", "table_id", "row_id",
-                    "group_id", "group_path", "entity_type", "note_type", "inherited_cells") if key in u},
+                    "raw_text", "source_span", "parent_id", "section_parent_id", "section_span",
+                    "previous_id", "next_id", "review_flags", "version_id", "content_id") if key in u},
             },
         )
         for u, emb, sv in zip(units, embeddings, sparse_vecs)
@@ -405,13 +406,8 @@ def _add_document(title: str, text: str, source_type: str, category: str, *,
                 doc.source_metadata = dict(maintained or {}, extracted=extract_metadata(
                     title, text, source_filename=source_filename, scope=entry.get('scope')))
                 _refresh_sparse()
-                # ★ 结构化发布在**同一 writer_lock + mutation 窗口、同一事务**内完成
-                #   （规格四.2）：Markdown（无资产）同样发布；失败 → 异常 → 下方
-                #   except 把文档标 failed，不开放"新索引 + 旧/缺结构"的混合状态。
-                #   向量与 SQL 不是跨存储原子：向量先行，SQL 回滚时该版本不开放，
-                #   引用回看按 source_sha256 校验自然降级；恢复方式 = 重新上传。
-                from documents.catalog import table_repository
-                table_repository.publish_in_session(
+                from documents.catalog import document_repository
+                document_repository.publish_in_session(
                     db, doc.id, text, title, doc.category or "", asset_id=asset_id,
                     parse_issues=parse_issues)
                 doc.status = "ready"
@@ -451,10 +447,6 @@ def _delete_document(document_id: int) -> None:
         if doc:
             from documents.catalog.document_metadata import forget_document
             forget_document(document_id)
-            # ★ 结构化层级数据一并清理（DocumentVersion 有 FK 级联；
-            #   逻辑表/分组/行/备注无外键，按文档显式删除）
-            from documents.catalog import table_repository
-            table_repository.purge_document(db, document_id)
             db.delete(doc)
             db.commit()
     finally:
@@ -483,14 +475,15 @@ def get_stats() -> dict:
 
 
 def _get_doc_records(document_id: int) -> list[dict]:
-    """从 Qdrant 读回某文档的所有 chunk（payload 含 text/source/heading_path）。"""
+    """从 Qdrant 读回某文档的正文块。"""
     client = _get_client()
     records, _ = client.scroll(
         collection_name=settings.qdrant_collection,
         scroll_filter=models.Filter(
-            must=[models.FieldCondition(
-                key="document_id", match=models.MatchValue(value=document_id)
-            )]
+            must=[
+                models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id)),
+                models.FieldCondition(key="block_type", match=models.MatchValue(value="paragraph")),
+            ]
         ),
         limit=100000,
         with_payload=True,
@@ -509,9 +502,9 @@ def get_document_chunks(document_id: int) -> list[dict]:
          "heading_path": r.get("heading_path") or [],
          "block_type": r.get("block_type") or "",
          **{k: r[k] for k in ("document_id", "chunk_id", "source_sha256", "section_parent_id",
-                             "previous_id", "next_id", "row_number",
+                             "previous_id", "next_id",
                              "chunking_version", "raw_text", "display_html", "source_span", "section_span", "parent_id",
-                             "table_fields", "review_flags") if k in r}}
+                             "review_flags") if k in r}}
         for i, r in enumerate(records)
     ]
 
@@ -544,10 +537,8 @@ def _reindex_document(document_id: int, *, refresh_sparse: bool = True) -> None:
                                           category=doc.category or "")
         if refresh_sparse:
             _refresh_sparse()
-        # ★ reindex 后原文可能被编辑过：结构化发布同步到当前内容版本
-        #   （同一 mutation 窗口；失败 → failed，不开放混合状态）。
-        from documents.catalog import table_repository
-        table_repository.publish_in_session(
+        from documents.catalog import document_repository
+        document_repository.publish_in_session(
             db, document_id, doc.content, doc.title, doc.category or "")
         doc.status = "ready"
         db.commit()

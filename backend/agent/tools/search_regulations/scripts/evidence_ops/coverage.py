@@ -70,15 +70,11 @@ def load_corpus_index(client=None) -> dict:
       重库一次就静默跟错文档（跟错文档比不跟更糟：模型会拿别的文件冒充依据）。
       按名字在运行时解析，重库后仍然对。
     """
+    from core.config import settings
     if client is None:
         from agent.tools.search_regulations.scripts.index_ops.indexing import _get_client
-        from core.config import settings
         client = _get_client()
-        coll = settings.qdrant_collection
-    else:
-        coll = None
-        from core.config import settings
-        coll = settings.qdrant_collection
+    coll = settings.qdrant_collection
 
     names, docnos, raw, ids = set(), set(), set(), {}
     offset = None

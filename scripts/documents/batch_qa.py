@@ -20,10 +20,8 @@ def main() -> int:
     args = ap.parse_args()
     out = Path(args.out)
 
-    from sqlalchemy import func
     import database.curriculum_models as cm
     from database.db import Document, SessionLocal, engine
-    from sqlalchemy import inspect
 
     report = {}
 
@@ -143,7 +141,6 @@ def main() -> int:
             n_chunks = conn.execute(
                 __import__("sqlalchemy").text("SELECT count(*) FROM knowledge_chunks")
             ).scalar()
-            n_rules_pts = 0
             collections = conn.execute(__import__("sqlalchemy").text(
                 "SELECT collection, count(*) FROM knowledge_chunks "
                 "GROUP BY collection")).fetchall()
@@ -165,46 +162,8 @@ def main() -> int:
             and soft[0]["rules"] == 1),
     }
 
-    # 查询冒烟（query_curriculum 四操作 + search_rules）
-    from agent.tools.curriculum import run_query_curriculum
-
-    def q(arguments):
-        return run_query_curriculum(arguments, session_factory=SessionLocal).data
-
-    smoke = {}
-    lookup = q({"operation": "course_lookup", "major": "软件工程",
-                "course_code": "000014"})
-    smoke["course_lookup_000014"] = (
-        {"status": lookup.get("status"),
-         "item": ({k: lookup["items"][0].get(k) for k in
-                   ("course_code", "course_name", "credits", "semester_raw")}
-                  if lookup.get("items") else None)})
-    filt = q({"operation": "course_filter", "major": "软件工程",
-              "filters": {"module_name": "四史教育"}})
-    smoke["course_filter_sishi"] = sorted(
-        r["course_code"] for r in filt.get("items") or [])
-    reqs = q({"operation": "module_requirements", "major": "软件工程",
-              "scope": "plan"})
-    smoke["plan_requirement_170"] = any(
-        r.get("amount") == "170.00" for r in reqs.get("items") or [])
-    summ = q({"operation": "plan_summary", "major": "软件工程"})
-    # plan_summary 无 required_credits 顶层键：从 requirements 条目里取
-    # scope=plan 的 required_credits 金额（有则证明总学分要求可查）
-    plan_req_amounts = [r.get("amount") for r in summ.get("requirements") or []
-                        if r.get("requirement_type") == "required_credits"
-                        and r.get("scope") == "plan"]
-    smoke["plan_summary"] = {k: summ.get(k) for k in ("status", "courses",
-                                                      "modules")}
-    smoke["plan_summary"]["plan_required_credits"] = plan_req_amounts or None
-    # 非软工冒烟
-    if len(plan_rows) > 1:
-        other = next((r for r in plan_rows if r["major"] != "软件工程"), None)
-        if other:
-            s2 = q({"operation": "plan_summary", "major": other["major"]})
-            smoke["other_major_summary"] = {"major": other["major"],
-                                            "status": s2.get("status"),
-                                            "courses": s2.get("courses")}
     # 规则检索冒烟（verified 闸门）
+    smoke = {}
     from documents.curriculum.rule_index import search_rules
     with SessionLocal() as db:
         outcome = search_rules(db, "学生在未通过大学英语四级考试CET-4之前应该怎么办",
@@ -264,11 +223,11 @@ def main() -> int:
                     f"要求 {a['required']:g}，子树已验证课程合计 {a['verified_sum']:g}"
                     f"（{a['n_verified']} 门已验证 / {a['n_pending']} 门 pending）—— {a['kind']}")
         lines.append("")
+    out.mkdir(parents=True, exist_ok=True)
     checklist = out / "review_checklist.md"
     checklist.write_text("\n".join(lines), encoding="utf-8")
     report["checklist"] = str(checklist)
 
-    out.mkdir(parents=True, exist_ok=True)
     (out / "qa_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8")

@@ -1,24 +1,11 @@
 import api from '@/api/client'
 import type {
   PptDownload,
-  PptPageTexts, PptTaskStatus, PptTaskSummary, PptTextEdit, PptMessageRequest,
+  PptPageTexts, PptTaskStatus, PptTextEdit, PptMessageRequest,
 } from '@/features/presentation/types'
 
 const taskPath = (taskId: string) => `/ppt/task/${encodeURIComponent(taskId)}`
 
-
-export async function renamePresentation(taskId: string, title: string) {
-  return (await api.patch<PptTaskStatus>(`${taskPath(taskId)}/title`, { title })).data
-}
-
-export async function deletePresentation(taskId: string) {
-  return (await api.delete<{ task_id: string; deleted: boolean }>(taskPath(taskId))).data
-}
-
-/** Creating an empty workspace does not start model execution. */
-export async function createPresentationChat(message = '') {
-  return (await api.post<PptTaskStatus>('/ppt/chat', { message })).data
-}
 
 export async function sendPresentationMessage(taskId: string, body: PptMessageRequest) {
   return (await api.post<PptTaskStatus>(`${taskPath(taskId)}/messages`, body, { timeout: 190000 })).data
@@ -26,10 +13,6 @@ export async function sendPresentationMessage(taskId: string, body: PptMessageRe
 
 export async function selectPresentationSlide(taskId: string, slideId: string | null) {
   return (await api.patch<PptTaskStatus>(`${taskPath(taskId)}/selection`, { slide_id: slideId })).data
-}
-
-export async function listPresentations() {
-  return (await api.get<PptTaskSummary[]>('/ppt/tasks')).data
 }
 
 export async function getPresentation(taskId: string) {

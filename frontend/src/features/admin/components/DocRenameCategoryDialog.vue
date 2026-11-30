@@ -3,12 +3,11 @@
     <div class="modal">
       <div class="modal-title">{{ $t('adminDocs.docManager.renameCategory') }}</div>
       <div class="modal-desc">{{ $t('adminDocs.docManager.renameDesc', { from }) }}</div>
-      <input
-        v-model="to"
-        class="modal-input"
-        :placeholder="$t('adminDocs.docManager.newCategoryPlaceholder')"
-        @keydown.enter.prevent="emit('confirm')"
-      />
+      <label class="modal-field floating-field">
+        <input v-model="to" class="modal-input floating-field__control" placeholder=" "
+          @keydown.enter.prevent="emit('confirm')" />
+        <span class="floating-field__label">{{ $t('adminDocs.docManager.newCategoryPlaceholder') }}</span>
+      </label>
       <div class="modal-actions">
         <button class="modal-btn cancel" @click="emit('cancel')">{{ $t('common.action.cancel') }}</button>
         <button class="modal-btn ok" :disabled="!to.trim()" @click="emit('confirm')">
@@ -60,6 +59,7 @@ const emit = defineEmits<{ (e: 'cancel'): void; (e: 'confirm'): void }>()
   margin-bottom: 14px;
   line-height: 1.7;
 }
+.modal-field { margin-bottom: 16px; --floating-inset: 14px; }
 .modal-input {
   width: 100%;
   height: 42px;
@@ -69,7 +69,6 @@ const emit = defineEmits<{ (e: 'cancel'): void; (e: 'confirm'): void }>()
   background: var(--surface);
   color: var(--text);
   font-size: var(--fs-body);
-  margin-bottom: 16px;
 }
 .modal-input:focus {
   border-color: var(--accent);

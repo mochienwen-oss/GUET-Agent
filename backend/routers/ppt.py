@@ -31,28 +31,6 @@ def style_reference(style_id: str):
     return FileResponse(path, media_type='image/svg+xml')
 
 
-@router.get("/ppt/tasks")
-def list_tasks(user: User = Depends(require_auth)):
-    """工作区的只读摘要；沿用已有任务文件和归属校验。"""
-    from pathlib import Path
-    from datetime import datetime, timezone
-
-    result = []
-    for path in Path(subgraph._workdir()).glob("*.json"):
-        try:
-            state = ppt_tool.owned_state(path.stem, user.id)
-            updated = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
-        except (ApiError, ppt_tool.TaskCorrupt, OSError):
-            continue
-        result.append({"task_id": state["task_id"],
-                       "title": state.get('title') or (state.get("brief") or {}).get("goal") or "未命名演示文稿",
-                       "stage": state.get("stage"), "revision": state.get("revision", 0),
-                       "background_running": background.running(state['task_id']),
-                       "pages": (state.get("artifacts") or {}).get("pages", 0),
-                       "conversation_id": state.get("conversation_id"), "updated_at": updated})
-    return sorted(result, key=lambda task: task["updated_at"], reverse=True)
-
-
 def _review(state: dict) -> dict:
     """把已生成的内容投影成**可审阅**的形状：逐页要点 + 被引用到的来源。
 
@@ -226,10 +204,6 @@ def delete_task(task_id: str, user: User = Depends(require_auth)):
     return task_management.remove(task_id, user.id)
 
 
-class CreateChatBody(BaseModel):
-    message: str = Field(default='', max_length=12000)
-
-
 class ChatAttachment(BaseModel):
     material_id: str = Field(min_length=1, max_length=64)
     title: str = Field(default='', max_length=300)
@@ -245,11 +219,6 @@ class ChatMessageBody(GenerateBody):
 
 class SlideSelectionBody(BaseModel):
     slide_id: str | None = Field(default=None, max_length=64)
-
-
-@router.post('/ppt/chat')
-def create_chat(body: CreateChatBody, user: User = Depends(require_auth)):
-    return _status(workflow.create_chat(body.message, user.id))
 
 
 @router.post('/ppt/task/{task_id}/messages', status_code=202)
@@ -294,25 +263,6 @@ class AnalysisBody(BaseModel):
     filters: dict = Field(default_factory=dict)
     unit: str = ""
     chart_type: Literal["bar", "line"] = "bar"
-
-
-class PublicSourceBody(BaseModel):
-    url: str = Field(max_length=2000)
-    question: str = Field(min_length=1, max_length=1000)
-    school_policy: bool = False
-
-
-@router.post("/ppt/task/{task_id}/public-candidates")
-def add_public_candidate(task_id: str, body: PublicSourceBody, user: User = Depends(require_auth)):
-    state = ppt_tool.owned_state(task_id, user.id)
-    brief = dict(state["brief"])
-    if brief.get("material_policy") == "provided_only":
-        raise ApiError(409, "本任务限定仅用提供材料")
-    brief["public_candidates"] = [*brief.get("public_candidates", []), body.model_dump()]
-    try:
-        return _status(workflow.update_brief(task_id, user.id, state.get("revision", 0), brief))
-    except ValueError as error:
-        raise ApiError(400, str(error)) from None
 
 
 @router.post("/ppt/tasks")
@@ -377,24 +327,6 @@ def add_analysis(task_id: str, body: AnalysisBody, user: User = Depends(require_
         return workflow.add_analysis(task_id, user.id, body.material_id, body.model_dump(exclude={"material_id"}))
     except ValueError as error:
         raise ApiError(400, str(error)) from None
-
-
-@router.post("/ppt/task/{task_id}/public-source")
-async def add_public_source(task_id: str, body: PublicSourceBody, request: Request,
-                            user: User = Depends(require_auth)):
-    from agent.tools.create_ppt.scripts.content.public_materials import read_public_material
-    state = ppt_tool.owned_state(task_id, user.id)
-    policy = (state.get("brief") or {}).get("material_policy", "provided_only")
-    if policy == "provided_only":
-        raise ApiError(409, "本任务限定仅用提供材料，不允许联网补充")
-    def execute():
-        try:
-            material = read_public_material(body.url, body.question,
-                                             school_policy=body.school_policy or policy == "campus")
-            return _status(workflow.add_materials(task_id, user.id, [material]))
-        except (ValueError, OSError) as error:
-            raise ApiError(400, str(error)) from None
-    return await run_request(execute, request)
 
 
 @router.post("/ppt/task/{task_id}/generate", status_code=202)

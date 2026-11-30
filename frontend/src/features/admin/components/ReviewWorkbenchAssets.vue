@@ -1,6 +1,10 @@
 <template>
   <aside class="plans">
-    <div class="search"><Icon name="search" :size="14" /><input v-model="keyword" :placeholder="$t('adminReview.side.searchPlaceholder')" /></div>
+    <label class="search floating-field">
+      <Icon name="search" :size="14" />
+      <input v-model="keyword" class="floating-field__control" placeholder=" " />
+      <span class="floating-field__label">{{ $t('adminReview.side.searchPlaceholder') }}</span>
+    </label>
 
     <div class="file-group">
       <div class="fg-head">{{ $t('adminReview.side.staging') }} <span class="chip">{{ stagingDocs.length }}</span></div>
@@ -75,7 +79,8 @@ const filteredAssets = computed(() => {
 <style scoped>
 /* 栏宽会随视口收缩（clamp）：内容一律换行/省略，不冒横向滚动条。 */
 .plans { border-right: 1px solid var(--border); overflow-y: auto; overflow-x: hidden; padding: 12px 10px; }
-.search { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; margin-bottom: 10px; color: var(--text-faint); }
+.search.floating-field { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; margin-bottom: 10px; color: var(--text-faint); --floating-inset: 34px; --floating-font: 13px; }
+.search:focus-within { border-color: var(--accent); }
 /* 输入框默认 min-width:auto，会按 size 属性撑到 ~180px，把整栏顶出横向溢出；必须归零。 */
 .search input { border: none; outline: none; background: transparent; font-size: 13px; flex: 1; min-width: 0; color: var(--text); font-family: var(--font); }
 .file-group { margin-bottom: 12px; }

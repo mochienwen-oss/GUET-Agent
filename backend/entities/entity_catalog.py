@@ -628,7 +628,6 @@ def _check_sidecar(sidecar, catalog: dict, metrics: dict) -> None:
 
 def _check_cross_file(catalog: dict, manifest: dict, audit_path) -> None:
     """catalog / manifest / collisions sidecar **三方自洽**。"""
-    catalog_text = _dump(catalog)
     actual_rows = sum(len(v) for v in catalog["entities"].values())
     if manifest["catalog"]["rows"] != actual_rows:
         raise CatalogError("manifest.catalog.rows=%s ≠ 实际实体行数 %s"

@@ -21,23 +21,23 @@
       />
 
       <form class="form" novalidate @submit.prevent="submit">
-        <AppField :label="usernameLabel" html-for="login-username">
+        <AppField>
           <AppInput
             id="login-username"
             v-model="username"
             icon="user"
-            :placeholder="$t('auth.placeholder.username')"
+            :label="usernameLabel"
             :autocomplete="mode === 'school' ? 'username' : 'off'"
             :disabled="loading"
           />
         </AppField>
 
-        <AppField :label="$t('auth.field.password')" html-for="login-password">
+        <AppField>
           <AppInput
             id="login-password"
             v-model="password"
             :type="showPassword ? 'text' : 'password'"
-            :placeholder="$t('auth.placeholder.password')"
+            :label="$t('auth.field.password')"
             autocomplete="current-password"
             :disabled="loading"
           >
@@ -57,15 +57,13 @@
 
         <AppField
           v-if="showCaptcha"
-          :label="$t('auth.field.captcha')"
           :hint="$t('auth.captcha.alt')"
-          html-for="login-captcha"
         >
           <div class="pair">
             <AppInput
               id="login-captcha"
               v-model="captcha"
-              :placeholder="$t('auth.placeholder.captcha')"
+              :label="$t('auth.field.captcha')"
               autocomplete="off"
               :maxlength="8"
               :disabled="loading"
@@ -85,9 +83,7 @@
 
         <AppField
           v-if="reauth"
-          :label="$t('auth.field.code')"
           :hint="reauthNotice || $t('auth.code.channel', { channel: reauth.channel })"
-          html-for="login-code"
         >
           <div class="pair">
             <AppInput
@@ -96,7 +92,7 @@
               inputmode="numeric"
               autocomplete="one-time-code"
               :maxlength="8"
-              :placeholder="$t('auth.placeholder.captcha')"
+              :label="$t('auth.field.code')"
               :disabled="loading"
             />
             <AppButton
@@ -271,7 +267,6 @@ async function submit() {
         password.value = ''
         captcha.value = ''
         challenge.value = null
-        void campus.syncTable()
         router.push('/')
         return
       }
@@ -310,7 +305,6 @@ async function submit() {
     password.value = ''
     // 登录成功 → 自动同步一次课表：学校会话刚建立，服务端可直接代发请求。
     // 放后台跑，不阻塞跳转；失败只在课表卡片上留提示。
-    void campus.syncTable()
     router.push('/')
   } catch (e: unknown) {
     error.value = e instanceof Error && e.message ? e.message : t('common.state.error')

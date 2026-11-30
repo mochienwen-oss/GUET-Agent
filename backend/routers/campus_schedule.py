@@ -19,8 +19,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-from datetime import date as CalendarDate, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -28,6 +29,7 @@ from fastapi import APIRouter, Depends, Request
 
 from core.errors import ApiError
 from database.db import User
+from notifications.mail import BEIJING, utcnow
 from security import school_auth
 from security.auth import require_auth
 
@@ -73,7 +75,7 @@ def _parse_semesters(html: str) -> list[dict]:
 
 def _current_semester(semesters: list[dict]) -> int | None:
     """今天落在 startDate~endDate 里的学期即当前学期；找不到就取列表第一个。"""
-    today = CalendarDate.today().isoformat()
+    today = datetime.now(BEIJING).date().isoformat()
     for item in semesters:
         start = str(item.get('startDate') or '')
         end = str(item.get('endDate') or '')
@@ -124,6 +126,9 @@ def _slim_activity(item: dict) -> dict | None:
         'courseCode': str(item.get('courseCode') or ''),
         'courseName': str(item.get('courseName') or '').strip(),
         'courseType': str(course_type),
+        'lessonRemark': str(item.get('lessonRemark') or '').strip(),
+        'isExam': item.get('isExam') is True,
+        'examTime': str(item.get('examTime') or '').strip(),
         'weekday': int(item.get('weekday') or 0),
         'startUnit': int(item.get('startUnit') or 0),
         'endUnit': int(item.get('endUnit') or item.get('startUnit') or 0),
@@ -177,13 +182,30 @@ def _fetch_school(cookies, url: str, *, json_expect: bool) -> httpx.Response:
 
 
 @router.post('/campus/course-table/sync')
-def sync_course_table(request: Request, semesterId: int | None = None, user: User = Depends(require_auth)):
+def sync_course_table(request: Request, semesterId: int | None = None, notificationBatch: bool = False,
+                      user: User = Depends(require_auth)):
     """重新从教务系统拉一遍课表（学期自动识别为当前学期）。"""
-    return synchronize_course_table(user.id, request.state.sai_session_token, semesterId)
+    from notifications.campus import school_error_status
+    from notifications.service import record_collection
+
+    token, observed = request.state.sai_session_token, utcnow()
+    try:
+        return synchronize_course_table(user.id, token, semesterId,
+                                        finish_notification_batch=not notificationBatch)
+    except ApiError as error:
+        if semesterId is None:
+            try:
+                record_collection(user.id, token, observed, {'exam': (school_error_status(error), [])},
+                                  finish=not notificationBatch)
+            except Exception as record_error:
+                logging.getLogger(__name__).warning('email_collection_failed kind=%s', type(record_error).__name__)
+        raise
 
 
-def synchronize_course_table(user_id: int, session_token: str, semester_id: int | None = None):
+def synchronize_course_table(user_id: int, session_token: str, semester_id: int | None = None,
+                             *, persist=True, finish_notification_batch=True):
     """学校同步逻辑供网页和本人课表工具共用。"""
+    observed = utcnow()
     cookies = school_auth.session_cookies(session_token)
     if not cookies:
         raise ApiError(428, '学校会话不可用，请重新使用学校账号登录 SAI 后同步')
@@ -228,17 +250,20 @@ def synchronize_course_table(user_id: int, session_token: str, semester_id: int 
     table['warnings'] = []
     # 仅展示教务系统实际返回的课程备注。
     course_remarks: list[dict] = []
-    seen_remarks: set[tuple[str, str]] = set()
-    def add_remark(name, remark):
+    seen_remarks = set()
+    def add_remark(name, remark, lesson_id=None):
         name, remark = str(name or '').strip(), str(remark or '').strip()
-        if name and remark and (name, remark) not in seen_remarks:
-            seen_remarks.add((name, remark))
-            course_remarks.append({'courseName': name, 'remark': remark})
+        key = (name, remark, lesson_id)
+        if name and remark and key not in seen_remarks:
+            seen_remarks.add(key)
+            course_remarks.append({'courseName': name, 'remark': remark, 'lessonId': lesson_id})
     for vm in vms:
         for item in vm.get('activities') or []:
-            add_remark(item.get('courseName'), item.get('lessonRemark'))
+            if isinstance(item, dict):
+                add_remark(item.get('courseName'), item.get('lessonRemark'), item.get('lessonId'))
         for item in (vm.get('arrangedLessonSearchVms') or []) + (vm.get('lessonSearchVms') or []):
-            add_remark((item.get('course') or {}).get('nameZh'), item.get('remark'))
+            if isinstance(item, dict):
+                add_remark((item.get('course') or {}).get('nameZh'), item.get('remark'), item.get('id'))
     table['courseRemarks'] = course_remarks
     vm0 = (vms[0] or {}) if vms else {}
     table['student'] = {
@@ -282,11 +307,11 @@ def synchronize_course_table(user_id: int, session_token: str, semester_id: int 
             if not isinstance(lesson, dict):
                 continue
             lid = lesson.get('id')
-            if lid is None or lid in seen_lids:
-                continue
             course = lesson.get('course') or {}
             name = str(course.get('nameZh') or '').strip()
-            add_remark(name, lesson.get('remark'))
+            add_remark(name, lesson.get('remark'), lid)
+            if lid is None or lid in seen_lids:
+                continue
             if not name:
                 continue
             unplaced.append({'lessonId': lid,
@@ -299,8 +324,19 @@ def synchronize_course_table(user_id: int, session_token: str, semester_id: int 
         table['warnings'].append('未排固定时段课程的完整性核对未完成，不能据此断言没有其他课程。')
     table['synced_at'] = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
 
-    path = _store_path(user_id)
-    path.write_text(json.dumps(table, ensure_ascii=False), encoding='utf-8')
+    if persist:
+        path = _store_path(user_id)
+        path.write_text(json.dumps(table, ensure_ascii=False), encoding='utf-8')
+        if sid == parsed['semesterId']:
+            from notifications.campus import extract_exam_events
+            from notifications.service import record_collection
+
+            try:
+                record_collection(user_id, session_token, observed,
+                                  {'exam': ('ok', extract_exam_events(table, observed))},
+                                  finish=finish_notification_batch)
+            except Exception as error:
+                logging.getLogger(__name__).warning('email_collection_failed kind=%s', type(error).__name__)
     return table
 
 

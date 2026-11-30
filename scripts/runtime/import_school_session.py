@@ -7,11 +7,11 @@
 
 用法（在仓库根目录）：
 
-    python scripts/runtime/import_school_session.py --username 2401630130 \
+    python scripts/runtime/import_school_session.py --username <学号> \
         --cookie "CASTGC=xxxxx"
 
     # 或者从浏览器扩展导出的 JSON（Cookie-Editor 等）：
-    python scripts/runtime/import_school_session.py --username 2401630130 \
+    python scripts/runtime/import_school_session.py --username <学号> \
         --cookies cookies.json
 
 怎么拿到 CASTGC：浏览器登录 https://cas.guet.edu.cn 后，开发者工具 →

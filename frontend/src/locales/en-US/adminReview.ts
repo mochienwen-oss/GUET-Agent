@@ -146,6 +146,8 @@ const adminReview: MessageSchema['adminReview'] = {
     correctTitle: 'Correct · {field}: original value',
     correctTail: ' (read-only) → type the new value manually',
     newValuePlaceholder: 'New value…',
+    newValueLabel: 'New value',
+    reasonLabel: 'Reason for correction',
     reasonPlaceholder: 'Reason (template: school document error, treat as __)',
     verify: 'Approve',
     correct: 'Correct',

@@ -20,6 +20,9 @@ class Settings(BaseSettings):
         env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
+    qq_smtp_sender: str = ""
+    qq_smtp_auth_code: SecretStr = SecretStr("")
+
     # Public deployments must explicitly set the actual frontend origin(s).
     allowed_origins: list[str] = Field(default_factory=lambda: [
         'http://127.0.0.1:8080', 'http://localhost:8080',
@@ -139,16 +142,6 @@ class Settings(BaseSettings):
     agent_ppt_workdir: str = "data/ppt_tasks"
     agent_ppt_token_ttl_sec: int = 600
     agent_ppt_task_ttl_sec: int = 86400
-
-    # 独立豆包搜索 Custom API；不使用方舟生成服务或 AK/SK。
-    volc_search_api_key: SecretStr = Field(default_factory=lambda: SecretStr(''), repr=False)
-    # 只有核实平台会在免费额度用尽后停止、不会转付费，才可设置为真。
-    # 下面是账号实际剩余额度的已核实窗口，不按宣传额度或自然月自动重置。
-    volc_search_free_only_verified: bool = False
-    volc_search_free_window_start: str = ''
-    volc_search_free_window_end: str = ''
-    volc_search_free_budget: int = Field(default=0, ge=0)
-    volc_search_usage_path: str = os.path.join(os.path.dirname(_HERE), 'run', 'volc_search_usage.json')
 
     # ==== RAG 向量存储 ====
     # 语料入库以审核台实时链为准（上传→解析→块级审核→入库）；

@@ -12,8 +12,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from threading import RLock
+from uuid import uuid4
 
 BACKEND_DATA = Path(__file__).resolve().parents[2] / "data"
+_lock = RLock()
 
 FIELD_RULINGS_PATH = BACKEND_DATA / "plan_field_rulings.json"
 CHUNK_RULINGS_PATH = BACKEND_DATA / "document_chunk_rulings.json"
@@ -32,25 +35,26 @@ def append_decision(path: Path, decision: dict, *, list_key: str, version: str,
     原文件保证不被破坏。
     """
     path = Path(path)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if data.get("version") != version:
-        raise ValueError(f"裁决文件 version 不符：期望 {version}，实际 {data.get('version')!r}")
+    with _lock:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("version") != version:
+            raise ValueError(f"裁决文件 version 不符：期望 {version}，实际 {data.get('version')!r}")
 
-    missing = [key for key in require_fields if key not in decision]
-    if missing:
-        raise ValueError("裁决记录缺必填字段：" + "、".join(missing))
+        missing = [key for key in require_fields if key not in decision]
+        if missing:
+            raise ValueError("裁决记录缺必填字段：" + "、".join(missing))
 
-    rows = data.setdefault(list_key, [])
-    rows.append(decision)
+        rows = data.setdefault(list_key, [])
+        rows.append(decision)
 
-    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-    try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
-    return data
+        tmp = path.with_name(f"{path.name}.{uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        return data
 
 
 def purge_chunk_decisions(*, title: str = "", asset_id: str | None = None) -> int:
@@ -62,26 +66,27 @@ def purge_chunk_decisions(*, title: str = "", asset_id: str | None = None) -> in
     if not title and not asset_id:
         return 0
     path = CHUNK_RULINGS_PATH
-    if not path.exists():
-        return 0
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if data.get("version") != CHUNK_VERSION:
-        raise ValueError(f"chunk-rulings version 不符：{data.get('version')!r}")
-    rows = data.get("decisions", [])
-    kept = [r for r in rows
-            if not ((title and r.get("title") == title)
-                    or (asset_id and r.get("asset_id") == asset_id))]
-    removed = len(rows) - len(kept)
-    if removed:
-        data["decisions"] = kept
-        tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-        try:
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-            os.replace(tmp, path)
-        finally:
-            if tmp.exists():
-                tmp.unlink()
-    return removed
+    with _lock:
+        if not path.exists():
+            return 0
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("version") != CHUNK_VERSION:
+            raise ValueError(f"chunk-rulings version 不符：{data.get('version')!r}")
+        rows = data.get("decisions", [])
+        kept = [r for r in rows
+                if not ((title and r.get("title") == title)
+                        or (asset_id and r.get("asset_id") == asset_id))]
+        removed = len(rows) - len(kept)
+        if removed:
+            data["decisions"] = kept
+            tmp = path.with_name(f"{path.name}.{uuid4().hex[:8]}.tmp")
+            try:
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+                os.replace(tmp, path)
+            finally:
+                if tmp.exists():
+                    tmp.unlink()
+        return removed
 
 
 def chunk_rejects() -> dict[str, dict]:

@@ -17,5 +17,6 @@
 @import './theme.css';
 @import './base.css';
 @import './utilities.css';
+@import './floating-field.css';
 @import './motion.css';
 @import './element-bridge.css';

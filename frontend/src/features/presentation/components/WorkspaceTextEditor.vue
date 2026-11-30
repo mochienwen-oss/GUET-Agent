@@ -3,9 +3,11 @@
               <header><div><h3>{{ $t('presentation.workspace.text.title') }}</h3><p>{{ $t('presentation.workspace.text.hint') }}</p></div><button class="quiet-button" @click="emit('close')">{{ $t('common.action.close') }}</button></header>
               <p v-if="textLoading" class="panel-empty">{{ $t('presentation.workspace.text.loading') }}</p>
               <template v-else>
-                <label v-for="unit in textUnits" :key="unit.id" class="text-unit">
-                  <span>{{ unit.size || '—' }}{{ unit.weight ? ' · ' + unit.weight : '' }}</span>
-                  <textarea v-model="textDraft[unit.id]" rows="2" maxlength="400" />
+                <label v-for="(unit, index) in textUnits" :key="unit.id" class="text-unit floating-field floating-field--multiline">
+                  <textarea v-model="textDraft[unit.id]" class="floating-field__control" rows="2" maxlength="400" placeholder=" " />
+                  <span class="floating-field__label">
+                    {{ $t('presentation.workspace.text.fieldLabel', { n: index + 1 }) }}<template v-if="unit.size"> · {{ unit.size }}</template><template v-if="unit.weight"> · {{ unit.weight }}</template>
+                  </span>
                 </label>
                 <p v-if="!textUnits.length" class="panel-empty">{{ $t('presentation.workspace.text.empty') }}</p>
                 <div class="text-editor-actions"><button class="quiet-button" :disabled="savingTexts" @click="emit('close')">{{ $t('common.action.cancel') }}</button><button class="primary-action" :disabled="savingTexts || !textChanged" @click="emit('save')">{{ savingTexts ? $t('presentation.workspace.text.saving') : $t('presentation.workspace.text.save') }}</button></div>
@@ -45,8 +47,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; } 
 .text-editor header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .text-editor h3 { font-size: 15px; font-weight: 500; }
 .text-editor header p { color: var(--text-muted); font-size: 11px; line-height: 1.7; margin-top: 5px; }
-.text-unit { display: grid; gap: 4px; margin-bottom: 10px; } .text-unit > span { color: var(--text-faint); font-size: 10px; }
-.text-unit textarea { width: 100%; resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; line-height: 1.6; }
+.text-unit { margin-bottom: 14px; --floating-bg: var(--bg); --floating-inset: 11px; --floating-font: 13px; }
+.text-unit textarea { display: block; width: 100%; resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; line-height: 1.6; }
 .text-unit textarea:focus { outline: 0; border-color: var(--accent); }
 .text-editor-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 </style>

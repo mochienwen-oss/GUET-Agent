@@ -9,7 +9,7 @@ import re
 import secrets
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import httpx
@@ -453,7 +453,7 @@ def finish(challenge_id, username, password, captcha, reauth_code=''):
 
 
 def resume(username):
-    """用落盘的学校 cookie 直接换票；有效返回 (username, cookies)，否则 None。
+    """用落盘的学校 cookie 换票，返回账号、票据和首次登录时间。
 
     这条路径不接触密码：CAS 认的是 CASTGC 与设备信任票据。票据过期或学校要求
     重新验证时返回 None，由调用方回退到正常的账号登录流程。
@@ -464,9 +464,10 @@ def resume(username):
     saved = school_store.load(username)
     if not saved:
         return None
+    saved_cookies, saved_at = saved
     client = httpx.Client(timeout=20.0, headers={'User-Agent': USER_AGENT})
     try:
-        for cookie in saved:
+        for cookie in saved_cookies:
             client.cookies.set(cookie['name'], cookie['value'],
                                domain=cookie.get('domain') or 'guet.edu.cn',
                                path=cookie.get('path') or '/')
@@ -484,11 +485,11 @@ def resume(username):
         if not cookies:
             return None
         try:
-            school_store.save(username, cookies)
+            school_store.save(username, cookies, saved_at=saved_at)
         except OSError:
             logger.warning('school_session_store_failed user=%s', username)
         logger.info('school_session_resumed user=%s', username)
-        return username, cookies
+        return username, cookies, saved_at
     except (SchoolAuthError, httpx.HTTPError):
         return None
     finally:
@@ -498,54 +499,83 @@ def resume(username):
 
 # ── 服务端会话：给网页端查询用 ────────────────────────────────────────────────
 #
-# 学校 Cookie 仅保存在后端，不提供传递给网页端的接口。
-#
-# ★ 内存一份 + 加密落盘一份（school_store）：内存供当前请求快速取用；落盘的
-#   副本只用于“下次免二次验证登录”，Fernet 加密、密钥分离、退出登录即删。
-#   会话凭据等价于该学生的教务系统访问权，因此不进数据库、不进日志、不外传。
-# ★ 最长保存 24 小时：教务 Cookie 的实际寿命由学校控制，可能更早失效；
-#   过期后查询会返回 401 并提示重新认证，前端只需再登录一次学校账号。
+# 每个项目会话的学校票据同时在内存和加密文件中保存，用于后台检查与重启恢复。
+# 固定到期时间取项目会话到期时间，学校 cookie 仍由学校控制。
 _sessions = {}
-SESSION_TTL = 24 * 3600
 
 
 def _purge_sessions():
-    now = time.monotonic()
+    now = time.time()
     for key in [k for k, value in _sessions.items() if value['expires'] <= now]:
         _sessions.pop(key, None)
+        try:
+            school_store.clear_session(key)
+        except OSError:
+            logger.warning('school_session_cleanup_failed')
 
 
-def remember_session(session_token, cookies, username=None):
-    """将学校会话绑定到独立的项目登录会话，仅保留在后台内存。"""
+def remember_session(session_token, cookies, username=None, *, expires_at=None):
+    cookies = school_store.usable_cookies(cookies)
     if not cookies:
+        return
+    if expires_at is None:
+        from database.db import Session, SessionLocal
+        from security.auth import session_expiry
+
+        with SessionLocal() as db:
+            row = db.get(Session, session_token)
+            if not row:
+                return
+            expires_at = session_expiry(row)
+    expires = expires_at.replace(tzinfo=timezone.utc).timestamp()
+    if expires <= time.time():
         return
     with _lock:
         _purge_sessions()
-        _sessions[session_token] = {'cookies': cookies, 'expires': time.monotonic() + SESSION_TTL,
-                                    'username': (username or '').strip()}
+        value = {'cookies': cookies, 'expires': expires, 'username': (username or '').strip()}
+        _sessions[session_token] = value
+        try:
+            school_store.save_session(session_token, value['username'], cookies, expires)
+        except OSError:
+            logger.warning('school_session_store_failed')
+
+
+def _session(session_token):
+    if not session_token:
+        return None
+    with _lock:
+        _purge_sessions()
+        value = _sessions.get(session_token)
+        if value is None:
+            try:
+                value = school_store.load_session(session_token)
+            except OSError:
+                return None
+            if value:
+                _sessions[session_token] = value
+        return value
 
 
 def session_cookies(session_token):
-    """取该用户的服务端会话；没有或已过期返回 None。"""
-    with _lock:
-        _purge_sessions()
-        value = _sessions.get(session_token)
-    return list(value['cookies']) if value else None
+    """按项目会话取尚有效的学校票据。"""
+    value = _session(session_token)
+    return (school_store.usable_cookies(value['cookies']) or None) if value else None
 
 
 def clear_session(session_token):
-    """清掉内存会话，返回该会话对应的学校账号（供调用方清落盘副本）。"""
+    """撤销当前项目会话对应的学校票据并返回关联账号。"""
     with _lock:
         value = _sessions.pop(session_token, None)
-    return (value or {}).get('username') or ''
+        try:
+            stored_username = school_store.clear_session(session_token)
+        except OSError:
+            logger.warning('school_session_cleanup_failed')
+            stored_username = ''
+    return (value or {}).get('username') or stored_username
 
 
 def session_username(session_token):
-    """该会话绑定的学校账号；没有会话返回空串。"""
-    with _lock:
-        _purge_sessions()
-        value = _sessions.get(session_token)
-    return (value or {}).get('username') or ''
+    return (_session(session_token) or {}).get('username') or ''
 
 
 def has_session(session_token):
@@ -553,10 +583,7 @@ def has_session(session_token):
 
 
 def session_remaining(session_token):
-    """该用户学校会话的剩余秒数；没有会话返回 None。仅供界面倒计时展示。"""
-    with _lock:
-        _purge_sessions()
-        value = _sessions.get(session_token)
-    if not value:
+    value = _session(session_token)
+    if not value or not school_store.usable_cookies(value['cookies']):
         return None
-    return max(0, int(value['expires'] - time.monotonic()))
+    return max(0, int(value['expires'] - time.time()))

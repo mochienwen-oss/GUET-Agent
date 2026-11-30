@@ -11,7 +11,6 @@ from core.paths import PROJECT_ROOT
 
 from core.config import settings
 
-from agent.tools.search_regulations.scripts.evidence_ops import gate_signals
 from agent.tools.search_regulations.scripts.index_ops import indexing
 from agent.tools.search_regulations.scripts.recall import retrieval
 from agent.tools.search_regulations.scripts.evidence_ops.gold import load_gold

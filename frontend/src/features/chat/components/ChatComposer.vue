@@ -22,16 +22,28 @@
     </div>
 
     <div class="box">
-      <div class="row">
+      <div v-if="activeSkill" class="skill-row">
+        <span class="skill-badge">
+          <Icon :name="skillIcons[activeSkill]" :size="15" />
+          <span aria-live="polite">{{ $t(`chat.tool.${activeSkill}`) }}</span>
+          <button type="button" :disabled="busy" :aria-label="$t('chat.tool.clear')" @click="$emit('select-skill', null)">
+            <Icon name="close" :size="13" />
+          </button>
+        </span>
+      </div>
+      <div class="row floating-field floating-field--multiline">
         <textarea
+          :id="inputId"
           ref="textareaEl"
+          class="floating-field__control"
           :value="modelValue"
           rows="1"
-          :placeholder="placeholder"
+          placeholder=" "
           :disabled="disabled"
           @input="onInput"
           @keydown.enter.exact.prevent="$emit('send')"
         />
+        <label :for="inputId" class="floating-field__label">{{ placeholder }}</label>
       </div>
 
       <div class="composer-bar">
@@ -46,10 +58,12 @@
             <Icon :name="uploading ? 'refresh' : 'table'" :size="14" />
             <span>{{ $t('chat.tool.table') }}</span>
           </button>
-          <RouterLink class="bar-tool" to="/presentations">
-            <Icon name="presentation" :size="14" />
-            <span>{{ $t('chat.tool.ppt') }}</span>
-          </RouterLink>
+          <button v-for="skill in skills" :key="skill" class="bar-tool"
+            type="button" :disabled="busy || uploading" :aria-pressed="activeSkill === skill"
+            @click="$emit('select-skill', skill)">
+            <Icon :name="skillIcons[skill]" :size="14" />
+            <span>{{ $t(`chat.tool.${skill}`) }}</span>
+          </button>
         </div>
 
         <button
@@ -73,8 +87,12 @@
 
 <script setup lang="ts">
 // ChatComposer —— 移动优先圆润胶囊书写框：支持 field-sizing 与低版本 WebView 自动增高回落。
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, ref, useId, watch } from 'vue'
 import Icon from '@/components/common/Icon.vue'
+import type { ChatSkill } from '@/features/chat/types'
+
+const skills: ChatSkill[] = ['ppt', 'classroom']
+const skillIcons: Record<ChatSkill, string> = { ppt: 'presentation', classroom: 'calendar' }
 
 const props = withDefaults(
   defineProps<{
@@ -86,6 +104,7 @@ const props = withDefaults(
     files?: File[]
     uploadError?: string
     capHint?: string
+    activeSkill?: ChatSkill | null
   }>(),
   { busy: false, disabled: false, uploading: false, files: () => [], uploadError: '', capHint: '' },
 )
@@ -97,9 +116,11 @@ const emit = defineEmits<{
   pick: []
   'pick-table': []
   'remove-file': [index: number]
+  'select-skill': [skill: ChatSkill | null]
 }>()
 
 const textareaEl = ref<HTMLTextAreaElement>()
+const inputId = useId()
 defineExpose({ focus: () => textareaEl.value?.focus() })
 
 function syncHeight() {
@@ -126,6 +147,11 @@ function fileSize(bytes: number) {
 
 <style scoped>
 .composer-wrap { width: 100%; }
+.skill-row { padding: 10px var(--space-3) 0; }
+.skill-badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 3px 2px 9px; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent-ink); font-size: var(--fs-caption); font-weight: 600; }
+.skill-badge button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
+.skill-badge button:hover { background: var(--surface); }
+.bar-tool[aria-pressed=true] { color: var(--accent-ink); background: var(--accent-soft); }
 
 .box {
   background: var(--surface-2);
@@ -142,7 +168,16 @@ function fileSize(bytes: number) {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.row { padding: 10px 14px 4px; }
+.row {
+  --floating-bg: var(--surface-2);
+  --floating-inset: 14px;
+  --floating-textarea-top: 22px;
+  --floating-font: var(--fs-lead);
+  --floating-active-top: 0px;
+  padding: 10px 14px 4px;
+}
+.box:focus-within .row { --floating-bg: var(--surface); }
+.skill-row + .row { --floating-active-top: 12px; --floating-textarea-top: 42px; padding-top: 30px; }
 .row textarea {
   display: block;
   width: 100%;
@@ -231,7 +266,7 @@ function fileSize(bytes: number) {
 .cap-hint { margin: 6px 4px 0; font-size: var(--fs-footnote); line-height: 1.5; color: var(--text-muted); }
 
 @media (max-width: 820px) {
-  .row { padding: 10px 14px 2px; }
+  .row { --floating-font: var(--fs-subtitle); padding: 10px 14px 2px; }
   .row textarea { font-size: var(--fs-subtitle); }
   .bar-tool { height: 36px; }
   .send { width: 38px; height: 38px; }

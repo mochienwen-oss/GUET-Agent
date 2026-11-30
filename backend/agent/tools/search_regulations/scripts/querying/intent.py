@@ -13,9 +13,7 @@
   读不到/为空 → **不路由**（失败开放，退回主路）。
 """
 import json
-import os
 import re
-from pathlib import Path
 from core.paths import BACKEND_ROOT
 
 _BACKEND = BACKEND_ROOT
@@ -113,8 +111,8 @@ def scene_flags(query: str) -> dict:
     """第一层：场景判据。返回 {pron, entity, hits}。**不涉及任何族**。"""
     q = query or ""
     hits = [k for k in SCENE_KW if k in q]
-    if _YEAR.search(q):
-        hits.append(_YEAR.search(q).group(0))
+    if m := _YEAR.search(q):
+        hits.append(m.group(0))
     return {"pron": bool(_PRON.search(q)), "entity": bool(hits), "hits": hits}
 
 

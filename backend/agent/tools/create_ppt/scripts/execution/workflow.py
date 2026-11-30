@@ -12,12 +12,6 @@ from agent.tools.create_ppt.scripts.content.analysis import analyse
 from agent.tools.create_ppt.scripts.content.materials import Material
 
 
-class PublicCandidate(BaseModel):
-    url: str = Field(max_length=2000)
-    question: str = Field(min_length=1, max_length=1000)
-    school_policy: bool = False
-
-
 class Brief(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal: str = Field(min_length=1, max_length=2000)
@@ -28,7 +22,6 @@ class Brief(BaseModel):
     must_keep: list[str] = Field(default_factory=list)
     style: str = "清晰、简洁的中文演示"
     material_policy: str = "general"
-    public_candidates: list[PublicCandidate] = Field(default_factory=list, max_length=5)
 
 
 _ACTIVE_TASKS = set()
@@ -72,10 +65,11 @@ def can_continue(state):
         state.get('stage') == 'failed' and bool(state.get('master')))
 
 
-def create_chat(message, owner_id):
+def create_chat(message, owner_id, conversation_id=None):
     from agent.tools.create_ppt.scripts.execution.chat_history import record
     content = message.strip()
-    state = create({'goal': content[:2000] or '未命名演示文稿', 'audience': '一般听众'}, [], owner_id)
+    state = create({'goal': content[:2000] or '未命名演示文稿', 'audience': '一般听众'},
+                   [], owner_id, conversation_id=conversation_id)
     state.update(chat_workspace=True, chat_messages=[], selected_slide_id=None)
     if content:
         record(state, 'user', content)
@@ -165,7 +159,7 @@ def create(brief: dict, materials: list[dict], owner_id: int, conversation_id=No
     normalized = Brief.model_validate(brief)
     if not normalized.goal.strip() or not normalized.audience.strip():
         raise ValueError("请补充制作目标和受众")
-    if normalized.material_policy not in {"general", "provided_only", "campus", "public"}:
+    if normalized.material_policy not in {"general", "provided_only", "campus"}:
         raise ValueError("材料范围无效")
     parsed = [Material.model_validate(item) for item in materials]
     if len({m.material_id for m in parsed}) != len(parsed):
@@ -241,7 +235,7 @@ def add_analysis(task_id, owner_id, material_id, spec):
 def update_brief(task_id, owner_id, expected_revision, brief):
     from agent.tools.create_ppt.scripts.rendering import delivery
     normalized = Brief.model_validate(brief)
-    if not normalized.goal.strip() or not normalized.audience.strip() or normalized.material_policy not in {"general", "provided_only", "campus", "public"}:
+    if not normalized.goal.strip() or not normalized.audience.strip() or normalized.material_policy not in {"general", "provided_only", "campus"}:
         raise ValueError("制作目标、受众或材料范围无效")
     with delivery._LOCK:
         state = _owned(task_id, owner_id)

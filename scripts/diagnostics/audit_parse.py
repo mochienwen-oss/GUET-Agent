@@ -90,7 +90,6 @@ RESIDUE_TERMS = 3        # 一行 ≥3 个「第N学年 / 第N学期」
 # ---- 双栏检测指标 ----
 # 实测教训：初版检测报「70% 双栏」，实际是把**宽表格行**当成了栏（见 CLAUDE.md）。
 # 所以这里**必须分开报两个数**，把误判来源暴露出来。
-GUTTER_MIN_PCT = 0.08    # 栏间空带 ≥ 页宽的 8%
 COL_MIN_BOXES = 5        # 每侧 ≥5 个 box 才算「有内容」
 
 # ---- 碎片块 ----
@@ -433,6 +432,7 @@ def audit_one(path: str, ocr: bool, md_override: str | None = None) -> dict:
         "header_residue": g["header_residue"], "residue_samples": g["residue_samples"],
         "col_naive": col.get("naive_pages"), "col_strict": col.get("strict_pages"),
         "col_wide_row": col.get("wide_row_pages"),
+        "col_strict_samples": col.get("strict_samples"),
         "col_pages_text": col.get("pages_with_text"),
         "scan_pages": len(src["scan_pages"]),
         "images_dropped": stats.get("images_dropped"),
@@ -575,7 +575,7 @@ def main() -> int:
                       f"{'--':>6} {'--':>18} {'--':>16}  {r['file']}")
                 continue
             mark = {"OK": "  ", "WARN": "~ ", "FAIL": "⚠️"}.get(r["verdict"], "  ")
-            lv = ",".join(f"h{k}:{v}" for k, v in sorted(r["levels"].items())) or "无"
+            lv = ",".join(f"{k}:{v}" for k, v in sorted(r["levels"].items())) or "无"
             garb = (r.get("flat_tables") or 0) + (r.get("char_garbled") or 0)
             if r.get("header_residue"):
                 garb = f"{garb}+{r['header_residue']}轻" if garb else f"{r['header_residue']}轻"
@@ -593,7 +593,7 @@ def main() -> int:
     for r in rows:
         for k, v in (r.get("levels") or {}).items():
             agg[k] += v
-    print(f"\n全库标题层级合计：" + ("  ".join(f"{k}={v}" for k, v in sorted(agg.items())) or "无"))
+    print("\n全库标题层级合计：" + ("  ".join(f"{k}={v}" for k, v in sorted(agg.items())) or "无"))
     no_h3 = sum(1 for r in rows if r.get("levels") and "h3" not in r["levels"] and "h4" not in r["levels"])
     has_h3 = sum(1 for r in rows if r.get("levels") and ("h3" in r["levels"] or "h4" in r["levels"]))
     print(f"  有 h3/h4（条级小块可用）：{has_h3} 份　│　"
@@ -632,7 +632,7 @@ def main() -> int:
         print(f"naive 判据命中（中线左右各有 ≥{COL_MIN_BOXES} 个 box）：{pn} 页 = {pn / tp:.0%}")
         print(f"★ strict 判据命中（再加「无 box 跨过中线」）：{ps} 页 = {ps / tp:.0%}  ← 真双栏")
         print(f"其中 **纯由宽表格行造成**的误判：{pw} 页"
-              f"（占 naive 的 {pw / pn:.0%}）")
+              + (f"（占 naive 的 {pw / pn:.0%}）" if pn else ""))
         print("   → 这就是「初版报 70% 双栏」的来源：宽表格行的 box 横跨整页，"
               "左半截落在中线左侧、右半截落在右侧，朴素判据必然成立。")
         if ps:

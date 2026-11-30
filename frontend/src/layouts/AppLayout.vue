@@ -71,13 +71,11 @@ import { useUiStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/features/chat/store'
 import { useCampusStore } from '@/features/campus/store'
-import { usePresentationStore } from '@/features/presentation/store'
 import { usePortalStore } from '@/features/portal/store'
 import api from '@/api/client'
 
 const router = useRouter(), ui = useUiStore(), auth = useAuthStore()
-const chat = useChatStore(), campus = useCampusStore(), ppt = usePresentationStore(), portal = usePortalStore()
-ppt.clearTask()
+const chat = useChatStore(), campus = useCampusStore(), portal = usePortalStore()
 
 const mobile = ref(false), online = ref<boolean | null>(null)
 const schoolLoginOpen = ref(false), logoutOpen = ref(false), signingOut = ref(false)
@@ -116,10 +114,10 @@ async function checkHealth() {
   try { await api.get('/health', { timeout: 8000 }); online.value = true }
   catch { online.value = false }
   finally { healthBusy = false; scheduleHealth(online.value ? 60000 : 15000) }
-  if (wasOffline && online.value) { void chat.loadConversations(); void ppt.loadList(); void portal.sync() }
+  if (wasOffline && online.value) { void chat.loadConversations(); void portal.sync() }
 }
 const recheckHealth = () => { if (document.visibilityState === 'visible') void checkHealth() }
-function onSchoolLoginSuccess() { schoolLoginOpen.value = false; void campus.syncTable(); portal.restart(); void checkHealth() }
+function onSchoolLoginSuccess() { schoolLoginOpen.value = false; void checkHealth() }
 async function confirmLogout() {
   signingOut.value = true
   try { await auth.logout(); logoutOpen.value = false; await router.push('/login') }
@@ -129,9 +127,9 @@ async function confirmLogout() {
 onMounted(() => {
   syncBreakpoints()
   mobileQuery.addEventListener('change', syncBreakpoints)
-  void chat.loadConversations(); void ppt.loadList(); void checkHealth()
+  void chat.loadConversations(); void checkHealth()
   document.addEventListener('visibilitychange', recheckHealth); window.addEventListener('focus', recheckHealth)
-  portal.start()
+  portal.start(() => campus.syncTable(undefined, true))
 })
 onBeforeUnmount(() => {
   unmounted = true

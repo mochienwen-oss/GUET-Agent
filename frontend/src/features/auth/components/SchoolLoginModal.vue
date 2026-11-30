@@ -14,37 +14,41 @@
       </div>
 
       <form autocomplete="off" @submit.prevent="submit">
-        <label class="slm-label" for="slm-username">{{ $t('auth.field.username') }}</label>
-        <input
-          id="slm-username"
-          ref="usernameEl"
-          v-model="username"
-          class="slm-field"
-          :disabled="!!reauth"
-          :placeholder="$t('auth.placeholder.username')"
-          autocomplete="off"
-        />
+        <label class="slm-control floating-field">
+          <input
+            id="slm-username"
+            ref="usernameEl"
+            v-model="username"
+            class="slm-field floating-field__control"
+            :disabled="!!reauth"
+            placeholder=" "
+            autocomplete="off"
+          />
+          <span class="floating-field__label">{{ $t('auth.field.username') }}</span>
+        </label>
 
-        <label class="slm-label" for="slm-password">{{ $t('auth.field.password') }}</label>
-        <div class="slm-password">
+        <div class="slm-password slm-control floating-field">
           <input
             id="slm-password"
             v-model="password"
-            class="slm-field"
+            class="slm-field floating-field__control"
             :disabled="!!reauth"
             :type="showPassword ? 'text' : 'password'"
-            :placeholder="$t('auth.placeholder.password')"
+            placeholder=" "
             autocomplete="off"
           />
+          <label class="floating-field__label" for="slm-password">{{ $t('auth.field.password') }}</label>
           <button type="button" class="slm-eye" :aria-label="showPassword ? $t('auth.password.hide') : $t('auth.password.show')" :title="showPassword ? $t('auth.password.hide') : $t('auth.password.show')" @click="showPassword = !showPassword">
             <Icon :name="showPassword ? 'eyeOff' : 'eye'" :size="17" />
           </button>
         </div>
 
         <template v-if="!reauth && challenge?.captcha_required">
-          <label class="slm-label" for="slm-captcha">{{ $t('auth.field.captcha') }}</label>
           <div class="slm-captcha">
-            <input id="slm-captcha" v-model="captcha" class="slm-field" autocomplete="off" :placeholder="$t('auth.modal.captchaPlaceholder')" />
+            <label class="slm-control floating-field">
+              <input id="slm-captcha" v-model="captcha" class="slm-field floating-field__control" autocomplete="off" placeholder=" " />
+              <span class="floating-field__label">{{ $t('auth.field.captcha') }}</span>
+            </label>
             <button type="button" class="slm-captcha-img" :title="$t('auth.captcha.refresh')" @click="refreshChallenge">
               <img v-if="challenge.captcha_image" :src="challenge.captcha_image" :alt="$t('auth.captcha.alt')" />
             </button>
@@ -52,9 +56,13 @@
         </template>
 
         <template v-if="reauth">
-          <label class="slm-label" for="slm-reauth-code">{{ $t('auth.code.channel', { channel: reauth.channel }) }}</label>
+          <p id="slm-code-channel" class="slm-channel">{{ $t('auth.code.channel', { channel: reauth.channel }) }}</p>
           <div class="slm-captcha">
-            <input id="slm-reauth-code" v-model="reauthCode" class="slm-field" autocomplete="one-time-code" :placeholder="$t('auth.modal.codePlaceholder')" />
+            <label class="slm-control floating-field">
+              <input id="slm-reauth-code" v-model="reauthCode" class="slm-field floating-field__control" inputmode="numeric"
+                autocomplete="one-time-code" aria-describedby="slm-code-channel" placeholder=" " />
+              <span class="floating-field__label">{{ $t('auth.field.code') }}</span>
+            </label>
             <button v-if="reauth.can_send_code" type="button" class="slm-send" :disabled="loading || sendCountdown > 0" @click="sendReauthCode">
               {{ sendCountdown > 0 ? $t('auth.code.resendIn', { s: sendCountdown }) : $t('auth.code.send') }}
             </button>
@@ -274,13 +282,10 @@ function trapFocus(event: KeyboardEvent) {
 .slm-brand-text { display: flex; flex-direction: column; line-height: 1.3; }
 .slm-brand-text strong { font-size: 14px; }
 .slm-brand-text span { font-size: 11px; color: var(--text-faint); }
-.slm-label {
-  display: block;
-  margin: 10px 0 4px;
-  font-size: 11px;
-  color: var(--text-faint);
-  letter-spacing: 0.02em;
-}
+.slm-control { --floating-font: 14px; --floating-inset: 13px; }
+.slm-control + .slm-control, .slm-captcha { margin-top: 12px; }
+.slm-captcha .slm-control { flex: 1; }
+.slm-channel { margin-top: 12px; font-size: 11px; color: var(--text-muted); }
 .slm-field {
   width: 100%;
   height: 40px;
@@ -294,7 +299,7 @@ function trapFocus(event: KeyboardEvent) {
 .slm-field:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .slm-field:disabled { opacity: 0.6; }
 .slm-password, .slm-captcha { display: flex; align-items: center; gap: 10px; }
-.slm-password { position: relative; }
+.slm-password { --floating-end: 40px; }
 .slm-password .slm-field { padding-right: 40px; }
 .slm-eye {
   position: absolute;

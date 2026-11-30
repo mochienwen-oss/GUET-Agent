@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    JSON, Boolean, Column, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine,
+    JSON, Boolean, Column, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
@@ -41,6 +41,66 @@ class Session(Base):
     token = Column(String(64), primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=True)
+
+
+class EmailNotificationPreference(Base):
+    __tablename__ = "email_notification_preferences"
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    enabled = Column(Boolean, default=False, nullable=False)
+    mode = Column(String(16), default="scheduled", nullable=False)
+    send_time = Column(String(5), default="20:00", nullable=False)
+    scheduled_sources = Column(JSON, default=lambda: {"notification": True, "todo": True, "exam": True}, nullable=False)
+    template = Column(String(16), default="compact", nullable=False)
+    verified_email = Column(String(254))
+    pending_email = Column(String(254))
+    verification_hash = Column(String(200))
+    verification_at = Column(DateTime)
+    verification_attempts = Column(Integer, default=0, nullable=False)
+    revision = Column(Integer, default=0, nullable=False)
+    enabled_at = Column(DateTime)
+    next_digest_at = Column(DateTime)
+    school_status = Column(JSON)
+    source_observed_at = Column(JSON)
+    collected_at = Column(DateTime)
+    collection_version = Column(Integer, default=0, nullable=False)
+    handled_collection = Column(Integer, default=0, nullable=False)
+    digest_date = Column(Date)
+
+
+class EmailNotificationDelivery(Base):
+    __tablename__ = "email_notification_deliveries"
+    id = Column(String(32), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    preference_revision = Column(Integer, nullable=False)
+    scheduled_date = Column(Date)
+    status = Column(String(16), index=True, nullable=False)
+    attempts = Column(Integer, default=0, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+    next_attempt_at = Column(DateTime, nullable=False)
+
+
+class EmailNotificationEvent(Base):
+    __tablename__ = "email_notification_events"
+    __table_args__ = (UniqueConstraint("user_id", "source", "source_id", "version"),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    source = Column(String(16), nullable=False)
+    source_id = Column(String(160), nullable=False)
+    version = Column(String(64), nullable=False)
+    payload = Column(JSON, nullable=False)
+    observed_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime)
+    active = Column(Boolean, default=True, nullable=False)
+    delivery_id = Column(String(32), ForeignKey("email_notification_deliveries.id"), index=True)
+
+
+class EmailNotificationDailyCheck(Base):
+    __tablename__ = "email_notification_daily_checks"
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    local_date = Column(Date, primary_key=True)
+    status = Column(String(16), nullable=False)
+    updated_at = Column(DateTime, nullable=False)
 
 
 class Conversation(Base):
@@ -236,69 +296,6 @@ class DocumentAsset(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
-class ContentNode(Base):
-    """文档版本下的内容节点：text / table / figure（规格 2.1 Content）。"""
-    __tablename__ = "content_nodes"
-
-    # content_id 是内容 sha256（64 hex）——此前误设 32：SQLite 不校验，
-    # 正式 PostgreSQL 上任何带表的发布都会 varchar(32) 超长失败（已实测）。
-    content_id = Column(String(64), primary_key=True)
-    document_id = Column(Integer, nullable=False, index=True)
-    version_id = Column(String(64), nullable=False, index=True)
-    type = Column(String(16), nullable=False)              # text / table / figure
-    section_path = Column(JSON, nullable=False, default=list)
-    source_location = Column(JSON, nullable=True)          # 有证据才填，不造值
-    text = Column(Text, nullable=True)
-
-
-class LogicalTableRecord(Base):
-    """逻辑表：共享表头只存一份，跨页片段在 fragments（规格 2.2）。"""
-    __tablename__ = "logical_tables"
-
-    table_id = Column(String(32), primary_key=True)
-    document_id = Column(Integer, nullable=False, index=True)
-    version_id = Column(String(64), nullable=False, index=True)
-    content_id = Column(String(64), nullable=False)
-    title = Column(String(300), nullable=True)
-    table_kind = Column(String(32), nullable=True)
-    headers = Column(JSON, nullable=False, default=list)
-    fragments = Column(JSON, nullable=False, default=list)
-    continuity_status = Column(String(16), nullable=False, default="complete")
-    # ★ 内容可信状态（阶段一 A）：unverified/verified/unknown —— 与上面的
-    #   continuity_status（范围完整性）正交；complete 不隐含「内容已核验」。
-    verification_status = Column(String(16), nullable=False, default="unknown")
-    review_flags = Column(JSON, nullable=False, default=list)
-    section_path = Column(JSON, nullable=False, default=list)
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-
-class TableGroupRecord(Base):
-    """行分组：来自真实合并单元格，支持父子层级（规格 2.3 TableGroup）。"""
-    __tablename__ = "table_groups"
-
-    group_id = Column(String(32), primary_key=True)
-    table_id = Column(String(32), nullable=False, index=True)
-    parent_group_id = Column(String(32), nullable=True, index=True)
-    label = Column(String(300), nullable=False)
-    source_location = Column(JSON, nullable=True)
-
-
-class TableRowRecord(Base):
-    """数据行：只存自身字段（cells），表头/分组用 ID 引用（规格 2.3 TableRow）。"""
-    __tablename__ = "table_rows"
-
-    row_id = Column(String(32), primary_key=True)
-    table_id = Column(String(32), nullable=False, index=True)
-    group_id = Column(String(32), nullable=True, index=True)
-    group_path = Column(JSON, nullable=False, default=list)
-    row_order = Column(Integer, nullable=False, default=0)
-    row_number = Column(Integer, nullable=True)
-    cells = Column(JSON, nullable=False, default=dict)     # {header_id: {value, state}}
-    row_text = Column(Text, nullable=False, default="")
-    inherited_cells = Column(JSON, nullable=False, default=list)
-    source_location = Column(JSON, nullable=True)
-
-
 class FactCell(Base):
     """类型化事实单元（P4）：数值/条件不经模型记忆，答案与校验只信 SQL。
 
@@ -395,12 +392,20 @@ def init_db():
     """建表（已存在则跳过），并做轻量补列迁移。"""
     Base.metadata.create_all(bind=engine)
     _migrate_users()
+    _migrate_sessions()
     _migrate_documents()
     _migrate_messages()
     _migrate_memory_jobs()
     _migrate_chat_files()
     _migrate_budget()
-    _migrate_logical_tables()
+    _migrate_document_versions()
+
+
+def _migrate_sessions() -> None:
+    from sqlalchemy import inspect
+    with engine.begin() as conn:
+        if "expires_at" not in {row["name"] for row in inspect(conn).get_columns("sessions")}:
+            conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN expires_at TIMESTAMP NULL")
 
 
 def _migrate_budget() -> None:
@@ -414,22 +419,9 @@ def _migrate_budget() -> None:
             conn.exec_driver_sql('ALTER TABLE agent_budget_reservations ADD COLUMN expires_at TIMESTAMP NULL')
 
 
-def _migrate_logical_tables() -> None:
-    """logical_tables 补内容可信状态两列（阶段一 A）。
-
-    旧库建表时没有 verification_status / review_flags：结构化查询需要把
-    「OCR 待核验」一路带到模型，不能只活在检索块 payload 里。
-    只在服务启动时执行；本次任务不触碰正式库。
-    """
+def _migrate_document_versions() -> None:
     from sqlalchemy import inspect
     with engine.begin() as conn:
-        columns = {row['name'] for row in inspect(conn).get_columns('logical_tables')}
-        if 'verification_status' not in columns:
-            conn.exec_driver_sql(
-                "ALTER TABLE logical_tables ADD COLUMN verification_status VARCHAR(16) "
-                "NOT NULL DEFAULT 'unknown'")
-        if 'review_flags' not in columns:
-            conn.exec_driver_sql('ALTER TABLE logical_tables ADD COLUMN review_flags JSON NULL')
         document_columns = {row['name'] for row in inspect(conn).get_columns('document_versions')}
         if 'parse_issues' not in document_columns:
             conn.exec_driver_sql('ALTER TABLE document_versions ADD COLUMN parse_issues JSON NULL')

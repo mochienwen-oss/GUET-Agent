@@ -151,7 +151,7 @@ def main():
             continue
 
         print(f"✅ {len(md):7,} 字　{stem or name}")
-        if args.dst and stem and len(md.strip()) >= 200:
+        if not args.check and args.dst and stem and len(md.strip()) >= 200:
             out = os.path.join(args.dst, rel, _clean_stem(stem) + ".md")
             # 护栏：别用差数据覆盖好数据
             if os.path.exists(out):

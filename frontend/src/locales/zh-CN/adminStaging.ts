@@ -41,6 +41,7 @@ export default {
     parentTable: '整表',
     parentSection: '同标题整节',
     saveEdit: '保存编辑',
+    textLabel: '文本内容',
     editHint: '编辑以原块身份保存，确认后入库的就是这段文字',
     approve: '确认入库',
     reject: '剔除',

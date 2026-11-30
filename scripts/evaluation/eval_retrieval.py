@@ -67,11 +67,13 @@ def setup_backend(args):
     #    环境变量优先级高于 config.py，换模型后它会把新模型**静默顶掉**——而入库与查询
     #    必须同一个模型，否则指标全废。模型统一由 backend/config.py 决定（现在默认 bge-m3）。
     #    （使用本地模型目录时天然规避了「裸名被补成 sentence-transformers/xxx → 404」。）
+    if args.collection:
+        os.environ["QDRANT_COLLECTION"] = args.collection
     from core import config
     # ★ 库标识**一律读 settings**（禁止脚本内硬编码默认库名）。
     #   显式写回环境变量是**故意的**：让"这次跑的是哪个库"在同一处可读、可回显，
     #   而不是散落在"settings 默认值 + .env 有没有被读到"两处推理里。
-    os.environ["QDRANT_COLLECTION"] = args.collection or config.settings.qdrant_collection
+    os.environ["QDRANT_COLLECTION"] = config.settings.qdrant_collection
 
     from agent.tools.search_regulations import tool as rag
     from agent.tools.search_regulations import tool as vector

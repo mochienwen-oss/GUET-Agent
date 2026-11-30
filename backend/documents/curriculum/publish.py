@@ -4,7 +4,7 @@
 # 不会产生重复课程行，也不会改动其他文档/其他版本的 plan。
 #
 # 事务边界：本模块只 flush，不 commit —— 由调用方决定（与既有
-# table_repository.publish_in_session 的"同一事务"约定一致）。
+# document_repository.publish_in_session 的"同一事务"约定一致）。
 from database.curriculum_models import (
     CourseTerm, CurriculumModule, CurriculumPlan, CurriculumRule,
     CurriculumStatistic, PlanCourse,
@@ -52,7 +52,7 @@ def publish_curriculum(db, payload):
             identity_evidence=plan_data.get("identity_evidence") or {},
             source_page=plan_data.get("source_page"),
             review_status=plan_data.get("review_status") or "pending",
-            created_at=plan_data.get("generated_at"),
+            created_at=plan_data.get("generated_at") or payload.get("generated_at"),
         )
         db.add(plan)
         db.flush()

@@ -73,8 +73,14 @@
         </select>
       </div>
       <div class="row">
-        <input v-model="newValue" class="val-input" :placeholder="$t('adminReview.card.newValuePlaceholder')" />
-        <input v-model="reason" class="reason-input" :placeholder="$t('adminReview.card.reasonPlaceholder')" />
+        <label class="value-field floating-field">
+          <input v-model="newValue" class="floating-field__control" placeholder=" " />
+          <span class="floating-field__label">{{ $t('adminReview.card.newValueLabel') }}</span>
+        </label>
+        <label class="reason-field floating-field" :title="$t('adminReview.card.reasonPlaceholder')">
+          <input v-model="reason" class="floating-field__control" placeholder=" " />
+          <span class="floating-field__label">{{ $t('adminReview.card.reasonLabel') }}</span>
+        </label>
       </div>
     </div>
 
@@ -223,10 +229,12 @@ const schemaJson = computed(() => {
 
 .correct-form { margin: 0 16px 10px; border: 1px solid var(--accent-border); background: var(--accent-soft); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: var(--accent-ink); }
 .correct-form .row { display: flex; gap: 8px; margin-top: 8px; }
-.correct-form .fld, .correct-form .val-input, .correct-form .reason-input { height: 30px; border: 1px solid var(--accent-border); border-radius: 6px; background: var(--surface); padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.correct-form .fld, .correct-form .floating-field__control { height: 30px; border: 1px solid var(--accent-border); border-radius: 6px; background: var(--surface); padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .correct-form .fld { flex: 0 0 220px; }
-.correct-form .val-input { flex: 0 0 130px; }
-.correct-form .reason-input { flex: 1; }
+.correct-form .floating-field { --floating-inset: 9px; --floating-font: 13px; }
+.correct-form .floating-field__control { display: block; width: 100%; }
+.value-field { flex: 0 0 min(130px, 40%); }
+.reason-field { flex: 1; }
 
 .actions { display: flex; align-items: center; gap: 8px; padding: 10px 16px 14px; border-top: 1px solid var(--border); }
 .btn { height: 34px; padding: 0 14px; border-radius: 8px; font-size: 13px; display: inline-flex; align-items: center; gap: 7px; }

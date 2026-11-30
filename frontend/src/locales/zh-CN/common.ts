@@ -67,7 +67,6 @@ export default {
   },
   nav: {
     chat: '问答',
-    presentations: '演示文稿',
     profile: '个人中心',
     admin: '管理后台',
     login: '登录',

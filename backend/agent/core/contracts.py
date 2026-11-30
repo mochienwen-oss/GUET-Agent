@@ -33,7 +33,6 @@ class Source:
     source_span: list = field(default_factory=list)
     source_sha256: str = ""
     block_type: str = ""
-    row_number: int | None = None
 
 
 @dataclass(frozen=True)
