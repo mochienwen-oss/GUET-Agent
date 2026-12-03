@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from agent.tools.campus.schemas import CampusContinueArgs, EmptyClassroomQuery
+from campus.schemas import CampusContinueArgs, EmptyClassroomQuery
 
 _SKILLS = Path(__file__).resolve().parents[1] / "skills" / "chat"
 VISIBLE_SKILLS = frozenset({"ppt", "classroom"})

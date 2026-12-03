@@ -38,7 +38,7 @@ def _reset_availability_ready(reason: str) -> None:
     批量脚本需要对**其他**独立文档继续工作，故在批首与每份失败后复位全局标记。
     per-doc 的 failed 记录不动——require_source 仍会拒绝查询未完成文档。
     """
-    from documents.catalog.document_availability import _save, snapshot
+    from knowledge.catalog.document_availability import _save, snapshot
 
     data = snapshot()
     if data["status"] != "ready":
@@ -57,15 +57,15 @@ def main() -> int:
     ap.add_argument("--only", default=None, help="只处理文件名含此关键词的 PDF")
     args = ap.parse_args()
 
-    from documents.ingest import mdify, scan_ocr
-    from documents.catalog import document_repository
-    from documents.catalog.document_chunks import build_chunks
-    from agent.tools.search_regulations.scripts.index_ops import bm25
-    from agent.tools.search_regulations.scripts.index_ops.indexing import (
+    from knowledge.ingest import mdify, scan_ocr
+    from knowledge.catalog import document_repository
+    from knowledge.catalog.document_chunks import build_chunks
+    from knowledge.retrieval.index_ops import bm25
+    from knowledge.retrieval.index_ops.indexing import (
         prepare_add_document,
     )
-    from documents.catalog.document_availability import recover_interrupted
-    from database import curriculum_models  # 注册现有后台业务表的外键
+    from knowledge.catalog.document_availability import recover_interrupted
+    from knowledge.curriculum import models as curriculum_models  # 注册现有后台业务表的外键
     from database.db import Base, Document, SessionLocal, engine
 
     Base.metadata.create_all(bind=engine)  # 幂等：只建缺失表

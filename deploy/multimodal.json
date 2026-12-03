@@ -10,5 +10,5 @@
   "structured_output": "json_object",
   "parameters": {},
   "concurrency": 4,
-  "prompt_path": "backend/prompts/multimodal-page.txt"
+  "prompt_path": "backend/knowledge/ingest/multimodal-page.txt"
 }

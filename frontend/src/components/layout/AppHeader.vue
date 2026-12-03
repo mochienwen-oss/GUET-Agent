@@ -45,7 +45,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/common/Icon.vue'
-import CampusCapsule from '@/components/layout/CampusCapsule.vue'
+import CampusCapsule from '@/features/campus/components/CampusCapsule.vue'
 import { useChatStore } from '@/features/chat/store'
 
 withDefaults(

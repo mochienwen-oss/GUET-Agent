@@ -8,8 +8,9 @@ from time import monotonic
 
 from langgraph.graph import END, START, StateGraph
 
-from agent.runtime import chat_skills, evidence_assembly as EA
-from agent.runtime import verify as VF
+from agent.runtime import chat_skills
+from knowledge.answer import evidence as EA
+from knowledge.answer import verify as VF
 from agent.runtime import run_store
 from core.config import settings
 from llm.llm_api_client import complete_sync
@@ -84,9 +85,9 @@ def _last_question(messages) -> str:
 
 def _retrieve_node(state):
     import hashlib
-    from agent.tools.search_regulations.scripts.recall.retrieval import retrieve_ranked
+    from knowledge.retrieval.recall.retrieval import retrieve_ranked
     from core import redis_cache
-    from documents.catalog.document_availability import require_ready, SourceUnavailable
+    from knowledge.catalog.document_availability import require_ready, SourceUnavailable
     # 缓存键含 source_revision：入库/重建后 revision 变化自动失效，不会读到旧证据。
     try:
         rev = require_ready()
@@ -122,7 +123,7 @@ def _assemble_node(state):
 
 def _answer_node(state):
     if not state.get("evidence"):
-        from agent.runtime.retrieval_reply import RETRIEVAL_REPLIES
+        from knowledge.answer.replies import RETRIEVAL_REPLIES
 
         state["answer"] = RETRIEVAL_REPLIES["no_evidence"]
         return state

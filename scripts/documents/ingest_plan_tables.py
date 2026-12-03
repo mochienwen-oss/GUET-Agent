@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 
 def main() -> int:
-    from documents.ingest.plan_source import convert_plan_pdf
+    from knowledge.ingest.plan_source import convert_plan_pdf
 
     args = sys.argv[1:]
     if not args:

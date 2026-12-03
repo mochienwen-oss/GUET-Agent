@@ -40,7 +40,7 @@ class PreparedContext:
 
 
 def _estimate(text: str) -> int:
-    from agent.runtime.history_memory import _tokens
+    from memory.history import _tokens
     return _tokens(text)
 
 

@@ -103,7 +103,7 @@ FRAG_MAX = 100           # 「碎片块」= 索引里 <100 字的块（跨页表
 #
 # ⚠️ 阈值不在这里定义：收口在 backend/mdify.py，与 pdf2md / admin
 #    等入库入口共用同一套（见 mdify.quality_reasons）。改阈值改那一处。
-from documents.ingest.mdify import MIN_CHARS_PER_PAGE as MIN_MD_PER_PAGE, MIN_DOC_CHARS as MIN_MD_CHARS  # noqa: E402
+from knowledge.ingest.mdify import MIN_CHARS_PER_PAGE as MIN_MD_PER_PAGE, MIN_DOC_CHARS as MIN_MD_CHARS  # noqa: E402
 
 
 def _lines(md: str) -> list[str]:
@@ -289,7 +289,7 @@ def fragment_stats(md: str, category: str = "") -> dict:
     ⚠️ 需要 `import vector`，而 vector 顶层 `import sentence_transformers`
     （实测约 27 秒）—— 所以**默认不跑**，由 `--fragments` 打开。
     """
-    from agent.tools.search_regulations import tool as vector
+    from knowledge.retrieval import tool as vector
     units = vector.build_index_units(md, category)
     frags = []
     for u in units:
@@ -345,7 +345,7 @@ def audit_one(path: str, ocr: bool, md_override: str | None = None) -> dict:
     ★ 这是判断「处置有没有生效」的正确来源：ocr2md 是**独立于 pdf2md 的一遍**，
       重新从源文件转换只会得到 ocr 之前的结果，永远看不到处置的效果。
     """
-    from documents.ingest import mdify
+    from knowledge.ingest import mdify
 
     src = source_stats(path)
     stats: dict = {}

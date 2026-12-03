@@ -8,16 +8,16 @@ from core.paths import BACKEND_ROOT
 
 from agent.core.request_control import check_cancelled
 from agent.runtime import tool_policy, tool_results
-from agent.tools.campus.schemas import CampusArgs, CampusContinueArgs, CourseTableArgs
-from agent.tools.campus.tool import (DESCRIPTION as CAMPUS_DESCRIPTION, start_campus_service,
+from campus.schemas import CampusArgs, CampusContinueArgs, CourseTableArgs
+from campus.tool import (DESCRIPTION as CAMPUS_DESCRIPTION, start_campus_service,
                                      continue_campus_service, get_course_table)
-from agent.tools.document.tool import DocumentArgs, create_document
-from agent.tools.search_regulations.schemas import SearchRegulationsArgs
-from agent.tools.search_regulations.tool import DESCRIPTION, search_regulations_result
-from agent.tools.sheets.schemas import ComputeArgs, DescribeArgs
-from agent.tools.sheets.tool import COMPUTE as SHEET_COMPUTE, DESCRIBE as SHEET_DESCRIBE
-from agent.tools.sheets.tool import compute_table, describe_table
-from agent.runtime.user_memory import list_memories, forget_memories
+from artifacts.document import DocumentArgs, create_document
+from knowledge.retrieval.schemas import SearchRegulationsArgs
+from knowledge.retrieval.tool import DESCRIPTION, search_regulations_result
+from artifacts.sheets.schemas import ComputeArgs, DescribeArgs
+from artifacts.sheets.tool import COMPUTE as SHEET_COMPUTE, DESCRIBE as SHEET_DESCRIBE
+from artifacts.sheets.tool import compute_table, describe_table
+from memory.user_memory import list_memories, forget_memories
 from notifications.campus import CampusAlertArgs, read_campus_alerts
 
 
@@ -44,7 +44,7 @@ _EXAMPLE_FILES = {
 
 def _read_scenario_examples(categories):
     """Read only installed, named example files; never accept a user path."""
-    directory = BACKEND_ROOT / 'prompts' / 'examples'
+    directory = BACKEND_ROOT / 'agent/prompts/examples'
     examples = []
     for category in dict.fromkeys(categories):
         filename = _EXAMPLE_FILES[category]
@@ -87,7 +87,7 @@ class ToolSpec:
 
 
 def _search(*, source_question=None, **arguments):
-    from documents.catalog.document_availability import require_ready
+    from knowledge.catalog.document_availability import require_ready
     revision = require_ready()
     result = (search_regulations_result(**arguments, source_question=source_question)
               if source_question is not None else search_regulations_result(**arguments))
@@ -166,7 +166,7 @@ def execute(spec: ToolSpec, arguments: dict, *, runtime_context=None, source_que
         # Expected input and workspace errors tell the model how to recover.
         return {"status": "error", "error": {"code": "invalid_args", "detail": str(error)[:300]}}
     except Exception as error:
-        from documents.catalog.document_availability import SourceUnavailable
+        from knowledge.catalog.document_availability import SourceUnavailable
         code = "source_unavailable" if isinstance(error, SourceUnavailable) else "tool_failed"
         detail = '资料暂时不可用，请稍后重试' if code == 'source_unavailable' else '工具未能完成，请检查输入或稍后重试'
         return {"status": "error", "error": {"code": code, "detail": detail}}

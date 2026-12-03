@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from database.db import init_db, seed_admin
 from core.config import settings
-from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import POLICY_V1
+from knowledge.retrieval.evidence_ops.evidence_gate import POLICY_V1
 
 
 @asynccontextmanager
@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI):
         _b(settings.sparse_fuse_gate), _b(settings.aux_route))
     init_db()
     seed_admin()
-    from core.fact_backup import backup_fact_sources
+    from knowledge.review.fact_backup import backup_fact_sources
     try:
         backup_fact_sources()
     except OSError as exc:
@@ -44,20 +44,20 @@ async def lifespan(app: FastAPI):
     if settings.database_url:
         from sqlalchemy.engine import make_url
         if make_url(settings.database_url).get_backend_name() == 'postgresql':
-            from agent.runtime.user_memory import setup
+            from memory.user_memory import setup
             setup()
             from database.db import MemoryControl, SessionLocal
             with SessionLocal() as db:
                 if db.get(MemoryControl, 1) is None:
                     raise RuntimeError('新记忆系统尚未完成初始化；请在停机状态执行旧记忆清理')
-    from documents.catalog.document_availability import recover_interrupted
+    from knowledge.catalog.document_availability import recover_interrupted
     recover_interrupted()
-    from agent.tools.create_ppt.scripts.execution.subgraph import recover_interrupted as recover_presentations
+    from presentations.execution.subgraph import recover_interrupted as recover_presentations
     recover_presentations()
     from application.runtime_identity import verify_runtime
     verify_runtime()
     async def memory_worker():
-        from agent.runtime.user_memory import work_once, maintain_once
+        from memory.user_memory import work_once, maintain_once
         while True:
             try:
                 worked = await asyncio.to_thread(work_once)
@@ -84,7 +84,7 @@ async def lifespan(app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
-        from agent.tools.create_ppt.scripts.execution.background import shutdown
+        from presentations.execution.background import shutdown
         await shutdown()
 
 

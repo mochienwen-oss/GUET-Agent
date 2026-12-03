@@ -13,7 +13,7 @@ def local_sanity():
     """
     log = logging.getLogger("uvicorn.error")
     try:
-        from agent.tools.search_regulations.scripts.index_ops import bm25
+        from knowledge.retrieval.index_ops import bm25
         vocab_path = Path(bm25.vocab_path())
         if not vocab_path.is_file():
             log.warning("身份提示：BM25 词表不存在（%s）——检索稀疏通道不可用", vocab_path)

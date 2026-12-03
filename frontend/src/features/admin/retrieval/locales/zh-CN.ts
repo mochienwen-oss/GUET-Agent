@@ -1,0 +1,33 @@
+export default {
+  playground: {
+    title: '检索调试台',
+    queryLabel: '检索问题',
+    hint: '输入问题查看知识库实际召回情况。检索参数（top_k / 精排阈值 / 评估器）由后端标定固定，此处只做效果查看。',
+    placeholder: '例如：转专业需要哪些条件？',
+    run: '检索',
+    recallLabel: '召回',
+    recallUnit: '个上下文',
+    emptyTitle: '未命中',
+    emptyHint: '向量库可能为空，或相似度低于阈值（低相关时不生成答案）',
+    rerankScore: 'rerank 精排分',
+    rerank: '精排',
+    cosineScore: 'dense 余弦分',
+    cosine: '余弦',
+    error: '检索失败',
+  },
+  tier: {
+    high: '高相关',
+    medium: '中相关',
+    low: '低相关',
+  },
+  reason: {
+    empty: '无召回结果',
+    scoreHigh: 'embedding 最佳分达到高阈值',
+    scoreLow: 'embedding 最佳分低于低阈值',
+    rerankHigh: 'rerank 最佳分达到高阈值',
+    rerankLow: 'rerank 最佳分低于低阈值',
+    medium: '中档上下文返回，模型自行判断是否足够',
+    noDenseSignal: '无 dense 信号，保守返回中档',
+    absent: '覆盖面判空：语料中没有该文档',
+  },
+}

@@ -75,8 +75,8 @@ def setup_backend(args):
     #   而不是散落在"settings 默认值 + .env 有没有被读到"两处推理里。
     os.environ["QDRANT_COLLECTION"] = config.settings.qdrant_collection
 
-    from agent.tools.search_regulations import tool as rag
-    from agent.tools.search_regulations import tool as vector
+    from knowledge.retrieval import tool as rag
+    from knowledge.retrieval import tool as vector
 
     if args.qdrant in ("local", "memory", ":memory:"):
         from qdrant_client import QdrantClient
@@ -177,7 +177,7 @@ def evaluate(rag, args):
     #   什么阈值、哪些开关 —— 全部打在最前面，任何一处静默漂移都能一眼看见。
     #   事故教训：库标识错了的时候，指标只是"对不上"，**不会有任何报错**。
     _bool = lambda b: "on" if b else "off"
-    from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import POLICY_V1
+    from knowledge.retrieval.evidence_ops.evidence_gate import POLICY_V1
     print("配置回显 | 后端=%s | collection=%s | embed=%s | rerank=%s/fp16=%s | "
           "top_k=%s rerank_pool=%s near_dup=%s | 证据门 low=%.2f high=%.2f | "
           "开关 2a=%s 2b=%s 2d=%s 方案1=%s 方案4=%s"

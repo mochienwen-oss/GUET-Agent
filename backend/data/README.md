@@ -2,7 +2,7 @@
 
 ## ref_allowlist.json —— 跨文档引用跟随白名单（阶段 2b）
 
-`backend/agent/tools/search_regulations/scripts/recall/reference_follow.py` 运行时**只读这个文件**，
+`backend/knowledge/retrieval/recall/reference_follow.py` 运行时**只读这个文件**，
 一行正则都不跑。正则（`reference_follow.extract_refs`）只是**离线生成候选队列**的生成器
 —— 队列必须**人核**（铁律 6：关键字定位实测 9/14 找错款）之后才写进这里。
 

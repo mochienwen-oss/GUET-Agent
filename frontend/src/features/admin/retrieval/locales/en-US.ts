@@ -1,0 +1,33 @@
+export default {
+  playground: {
+    title: 'Retrieval playground',
+    queryLabel: 'Search question',
+    hint: 'Enter a question to see what the knowledge base actually recalls. Retrieval parameters (top_k / rerank threshold / grader) are fixed by backend calibration; this page only inspects the results.',
+    placeholder: 'e.g. What are the requirements for changing majors?',
+    run: 'Run',
+    recallLabel: 'recalled',
+    recallUnit: 'contexts',
+    emptyTitle: 'No matches',
+    emptyHint: 'The vector store may be empty, or similarity is below the threshold (no answer is generated for low relevance)',
+    rerankScore: 'Rerank score',
+    rerank: 'Rerank',
+    cosineScore: 'Dense cosine score',
+    cosine: 'Cosine',
+    error: 'Retrieval failed',
+  },
+  tier: {
+    high: 'High relevance',
+    medium: 'Medium relevance',
+    low: 'Low relevance',
+  },
+  reason: {
+    empty: 'No results recalled',
+    scoreHigh: 'Best embedding score reached the high threshold',
+    scoreLow: 'Best embedding score fell below the low threshold',
+    rerankHigh: 'Best rerank score reached the high threshold',
+    rerankLow: 'Best rerank score fell below the low threshold',
+    medium: 'Medium-tier context returned; the model decides whether it is enough',
+    noDenseSignal: 'No dense signal; medium tier returned conservatively',
+    absent: 'Coverage check found no such document in the corpus',
+  },
+}

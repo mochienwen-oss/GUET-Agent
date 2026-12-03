@@ -60,7 +60,7 @@ python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-cd frontend && npm install && cd ..
+cd frontend && npm ci && cd ..
 ```
 
 ### 2. 配置
@@ -95,7 +95,7 @@ npm run dev                      # 监听 :3000，/api 代理到 :8080
 首次启动自动建表并创建管理员。批量入库复用当前数据库和向量库配置，支持目录中的 PDF、DOCX、Markdown 和 TXT。
 
 ```powershell
-python scripts/knowledge/ingest_regulations.py "D:/guet-agent/guet数据文件/规章制度" --publish
+python scripts/knowledge/ingest_regulations.py "./guet数据文件/规章制度" --publish
 ```
 
 去掉 `--publish` 可只做清洗。清洗稿和 `ingest-report.json` 默认写入
@@ -104,25 +104,26 @@ python scripts/knowledge/ingest_regulations.py "D:/guet-agent/guet数据文件/�
 
 ## 🏗 架构
 
-```
-frontend/  Vue 3 + Pinia + Vite
-    │  /api 代理
-    ▼
-backend/
-  application/     FastAPI 装配与路由挂载
-  routers/         对话、文件、管理端、PPT 和邮件设置接口
-  agent/
-    runtime/       意图规则、会话追问、模型兜底、业务路由、上下文预算
-    tools/         校内检索、校园服务、表格处理等业务实现
-    skills/        按需加载的业务说明和 PPT Master
-  documents/
-    ingest/        文档解析
-    catalog/       文档目录和正文切分
-    review/        预备区、块信号、人工裁决事实源
-  notifications/  通知、待办和考试采集、邮件模板与派发
-  llm/             模型客户端、用量预算
-  security/        认证、口令、学校票据加密存储
-```
+`frontend/` 是 Vue 3、Pinia 和 Vite 前端，使用 `/api` 与 `backend/` 的 FastAPI 服务通信。后端入口是 `backend/main.py`，`backend/application/app.py` 统一挂载各模块的路由。前端路由由 `frontend/src/app/router/` 装配，各功能页、组件、接口和对应语言文件放在 `frontend/src/features/`。
+
+### 模块目录与分支协作
+
+从 fork 同步后的 `main` 按功能开分支。跨前后端的同一功能可以在一个分支修改对应的两侧目录。
+
+| 功能 | 后端目录 | 前端目录 |
+| --- | --- | --- |
+| 对话与 Agent | `backend/conversations/`（会话、消息、引用展示），`backend/agent/`（意图、工具注册和编排） | `frontend/src/features/chat/` |
+| 知识库与数据审核 | `backend/knowledge/` 的 `ingest/`、`catalog/`、`review/`、`curriculum/` 和 `routes/` | `frontend/src/features/admin/catalog/`、`frontend/src/features/admin/review/` |
+| 检索、证据与问答校验 | `backend/knowledge/retrieval/`、`backend/knowledge/answer/`，由 Agent 运行时调度 | `frontend/src/features/admin/retrieval/`、聊天引用组件 |
+| 课表、空教室与教学平台 | `backend/campus/`（含 `portal/`） | `frontend/src/features/campus/`（含 `portal/`） |
+| 邮件采集、设置与投递 | `backend/notifications/` | `frontend/src/features/notifications/` |
+| PPT 制作、编辑与交付 | `backend/presentations/` | `frontend/src/features/presentation/` |
+| 会话附件、Word／Markdown 与表格计算 | `backend/artifacts/`（表格计算在 `sheets/`） | `frontend/src/features/artifacts/`，由聊天页面接入 |
+| 历史摘要与长期记忆 | `backend/memory/` | `frontend/src/features/memory/` |
+| 站点认证与学校票据 | `backend/security/` | `frontend/src/features/auth/`、共享会话状态 `frontend/src/stores/auth.ts` |
+| 个人中心 | 认证、记忆与邮件模块各自提供接口 | `frontend/src/features/profile/` 组装个人资料与各设置入口 |
+
+应用装配、数据库会话、兼容迁移和模型客户端分别位于 `backend/application/`、`backend/database/` 与 `backend/llm/`，业务 ORM 模型在各模块的 `models.py`。前端共享组件、样式和语言包入口位于 `frontend/src/components/`、`frontend/src/styles/` 和 `frontend/src/locales/`。如果一个分支要调整共享类型、外部 API 或数据库字段，在对应 PR 写清影响的模块，方便并行分支同步。
 
 ### 检索链路
 
@@ -143,7 +144,7 @@ backend/
 ### 几条不显然的设计约束
 
 - `core/platform_boot` **必须在导入任何 SQLAlchemy 之前执行**，否则 Windows 上 WMI 探测会卡死。入口 `main.py` 已固化该顺序。
-- 块身份是 `sha256(块文本)`。审核台与入库侧必须用**同一 category** 切块——category 决定分段方式，两侧不一致会导致人确认过的块在入库侧对不上号。
+- 审核和建索引共用切分实现，并传入相同的文档分类。已审核表格行的标识还关联原文版本与行身份，修改后需要重新核对。
 - 人工编辑会**写回文档正文**，否则任何一次重索引都会把编辑静默还原。
 - 工具调用受策略层约束：按 effect 分类授权，拒绝身份参数越权，外部提交需审批令牌。
 
@@ -183,14 +184,19 @@ backend/
 
 | 路径 | 内容 |
 |---|---|
-| `backend/` | FastAPI 后端、Agent、检索、文档处理、权限 |
-| `frontend/` | Vue 3 前端 |
-| `scripts/` | 运维与数据处理脚本 |
-| `deploy/` | 模型 profile、nginx 配置、环境变量示例 |
+| `backend/` | 按业务归属组织的 FastAPI 后端 |
+| `frontend/` | 按功能组织的 Vue 3 前端 |
+| `scripts/knowledge/`、`scripts/documents/` | 知识库导入、文档解析与培养方案维护 |
+| `scripts/evaluation/`、`scripts/diagnostics/` | 问答评测与数据管线诊断 |
+| `scripts/runtime/`、`deploy/` | 本地数据服务、模型配置与 Nginx 部署 |
 | `requirements.txt` | 后端依赖 |
 | `.env.example` | 环境变量示例 |
 
 ## 🛠 开发
+
+```bash
+cd frontend && npm run typecheck # Vue 与 TypeScript 类型检查
+```
 
 ```bash
 cd frontend && npm run build     # vue-tsc 类型检查 + 构建

@@ -17,7 +17,7 @@ def main() -> int:
     from sqlalchemy.orm import sessionmaker
 
     from core.config import settings
-    import database.curriculum_models  # noqa: F401
+    import knowledge.curriculum.models  # noqa: F401
     from database.db import Base, Document
 
     args = sys.argv[1:]
@@ -44,17 +44,17 @@ def main() -> int:
         session.add(Document(id=1, title=title, source_type="pdf",
                              category="培养方案", status="ready"))
         session.commit()
-        from documents.catalog.document_repository import publish_in_session
+        from knowledge.catalog.document_repository import publish_in_session
         published = publish_in_session(session, 1, markdown, title, "培养方案")
-        from documents.curriculum.extract import extract
-        from documents.catalog.document_chunks import build_chunks
+        from knowledge.curriculum.extract import extract
+        from knowledge.catalog.document_chunks import build_chunks
         import hashlib
 
         version = hashlib.sha256(markdown.encode()).hexdigest()
         units = build_chunks(markdown, "培养方案", document_id=1, version_id=version)
         payload = extract(markdown, units, document_id=1, version_id=version,
                           title=title, category="培养方案")
-        from documents.curriculum.publish import publish_curriculum
+        from knowledge.curriculum.publish import publish_curriculum
         published_plan = publish_curriculum(session, payload)
         session.commit()
     finally:

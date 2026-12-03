@@ -2,8 +2,8 @@
 import hashlib
 import re
 
-from agent.core.citations import clean_path, display_heading_path, short_title
-from documents.catalog.source_metadata import display_metadata, document_catalog
+from knowledge.citations import clean_path, display_heading_path, short_title
+from knowledge.catalog.source_metadata import display_metadata, document_catalog
 
 
 MARKER = re.compile(r'(?<!\[)\[(S[1-9]\d*)\](?![\](])')
@@ -68,7 +68,7 @@ def prepare_references(contexts, text, db):
 
 def read_reference(reference, document, *, full=False):
     """Read by document identity; never accept a browser-supplied filesystem path."""
-    from documents.catalog.document_availability import SourceUnavailable, require_ready, require_source
+    from knowledge.catalog.document_availability import SourceUnavailable, require_ready, require_source
     packet = {
         'citation_id': reference['citation_id'], 'title': reference.get('title') or reference.get('source'),
         'excerpt': reference.get('text') or '', 'metadata': reference.get('metadata') or {},
@@ -102,7 +102,7 @@ def read_reference(reference, document, *, full=False):
             fragment = content[a:b]
             excerpt = packet['excerpt'].strip()
             if not is_table and version_matches and fragment.strip() != excerpt:
-                from documents.catalog.document_chunks import clean_source_prose
+                from knowledge.catalog.document_chunks import clean_source_prose
                 fragment = clean_source_prose(fragment)
             if (is_table and version_matches) or (not is_table and fragment.strip() == excerpt):
                 start, end = a, b

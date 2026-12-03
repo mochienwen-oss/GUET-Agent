@@ -13,8 +13,8 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 
 def main() -> int:
-    from documents.ingest import multimodal_client
-    from documents.ingest.structured_tables import document_to_markdown
+    from knowledge.ingest import multimodal_client
+    from knowledge.ingest.structured_tables import document_to_markdown
 
     args = sys.argv[1:]
     if not args or args[0] in {"--status", "-s"}:

@@ -1,0 +1,23 @@
+export default {
+    title: '学校会话',
+    methodValue: '桂林电子科技大学统一身份认证（CAS）',
+    session: {
+      valid: '有效，可直接使用校园查询',
+      expired: '未登录或已过期',
+      unknown: '—（暂时无法确认）',
+    },
+    servicesValue: '支持空教室查询、课表同步',
+    reauth: '重新认证',
+    reauthHint: '弹出登录卡，不离开当前页面',
+    note: 'SAI 不保存学校密码。学校登录票据加密保存在服务端，最多保留三天。',
+    checking: '正在检查学校登录',
+    notLoggedIn: '未登录学校账号',
+    valid: '学校会话有效',
+    expiringSoon: '即将过期',
+    remainLessThanOne: '剩不足 1 分钟',
+    remainMinutes: '剩 {n} 分钟',
+    remainHours: '剩 {h} 小时',
+    remainHoursMinutes: '剩 {h} 小时 {m} 分',
+    login: '去登录',
+    manage: '管理',
+  }

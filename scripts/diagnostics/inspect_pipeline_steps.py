@@ -42,7 +42,7 @@ def out_dir(pdf: Path) -> Path:
 
 
 def step_parse(pdf: Path, d: Path):
-    from documents.ingest import mdify, scan_ocr
+    from knowledge.ingest import mdify, scan_ocr
     if pdf.suffix.lower() == ".pdf":
         # 纯扫描件走同一入口（保留 OCR 状态）；文字层 PDF 自动逐页判定
         markdown, stats = scan_ocr.convert_document(
@@ -80,7 +80,7 @@ def step_parse(pdf: Path, d: Path):
 
 
 def step_chunk(markdown: str, d: Path, category: str, document_id: int):
-    from documents.catalog.document_chunks import build_chunks
+    from knowledge.catalog.document_chunks import build_chunks
     units = build_chunks(markdown, category, document_id=document_id)
     with (d / "chunks.jsonl").open("w", encoding="utf-8") as handle:
         for unit in units:
@@ -98,8 +98,8 @@ def _isolate(d: Path):
     from sqlalchemy.pool import StaticPool
     from database.db import Base
     import database.db as database_db
-    from documents.catalog import document_repository as repo
-    from documents.catalog import document_availability as availability
+    from knowledge.catalog import document_repository as repo
+    from knowledge.catalog import document_availability as availability
     from core.config import settings
 
     engine = create_engine(f"sqlite:///{d / 'documents.sqlite'}", poolclass=StaticPool,
@@ -118,7 +118,7 @@ def _isolate(d: Path):
 
 def step_publish(markdown: str, d: Path, pdf: Path, category: str, document_id: int):
     from database.db import Document
-    from documents.catalog import document_repository as repo
+    from knowledge.catalog import document_repository as repo
     engine, factory = _isolate(d)
     try:
         with factory() as db:

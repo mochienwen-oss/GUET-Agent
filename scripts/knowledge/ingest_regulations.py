@@ -26,10 +26,10 @@ def source_title(path: Path) -> str:
 
 
 def clean_file(path: Path, relative: Path, output: Path, *, publish: bool) -> dict:
-    from agent.tools.search_regulations.scripts.index_ops import indexing
-    from documents.catalog.document_chunks import build_chunks
-    from documents.ingest import mdify, scan_ocr
-    from documents.review.rulings_store import chunk_decisions, chunk_review_sha
+    from knowledge.retrieval.index_ops import indexing
+    from knowledge.catalog.document_chunks import build_chunks
+    from knowledge.ingest import mdify, scan_ocr
+    from knowledge.review.rulings_store import chunk_decisions, chunk_review_sha
 
     title = source_title(path)
     source_type = mdify.source_type_of(path.name)
@@ -85,7 +85,7 @@ def clean_file(path: Path, relative: Path, output: Path, *, publish: bool) -> di
         return {**entry, "status": "cleaned"}
 
     from database.db import Document, SessionLocal
-    from documents.catalog.document_repository import save_asset
+    from knowledge.catalog.document_repository import save_asset
 
     asset_id = save_asset(path.name, content, parsed_markdown=markdown)
     task = indexing.prepare_add_document(

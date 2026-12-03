@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from core.errors import ApiError
 from notifications.mail import BEIJING, local_time, utcnow
-from portal import tronclass
+from campus.portal import tronclass
 
 EXAM_PORTAL = "https://bkjwtest.guet.edu.cn/student/for-std/course-table"
 _EXAM = re.compile(r"考试|补考")
@@ -164,7 +164,7 @@ def extract_exam_events(table, now):
 
 
 def read_exams(user_id, token, now):
-    from routers.campus_schedule import synchronize_course_table
+    from campus.schedule import synchronize_course_table
 
     try:
         table = synchronize_course_table(user_id, token, persist=False)

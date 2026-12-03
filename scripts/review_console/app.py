@@ -2026,8 +2026,8 @@ def _chunk_brief(units):
 
 def _parse_source(rel_path: str, doc_type: str):
     """解析为 markdown + 切块，**不写任何正式表**（只返回结果）。"""
-    from documents.catalog.document_chunks import build_chunks
-    from documents.ingest import mdify
+    from knowledge.catalog.document_chunks import build_chunks
+    from knowledge.ingest import mdify
 
     path = (ROOT / rel_path).resolve()
     if ROOT.resolve() not in path.parents:
@@ -2036,7 +2036,7 @@ def _parse_source(rel_path: str, doc_type: str):
         raise HTTPException(404, "源文件不存在：" + rel_path)
 
     if path.suffix.lower() == ".pdf":
-        from documents.ingest import plan_source
+        from knowledge.ingest import plan_source
         markdown, stats = plan_source.convert_plan_pdf(path.read_bytes())
     else:
         markdown = path.read_text(encoding="utf-8")
@@ -2083,13 +2083,13 @@ def rebuild_bm25(request: Request):
     词表从当前向量集合的全量块统计（与生产入库的 _refresh_sparse 同路径）；
     这里由管理员显式触发，不在发布流程里静默重建。
     """
-    from agent.tools.search_regulations.scripts.index_ops import indexing
+    from knowledge.retrieval.index_ops import indexing
     t0 = time.time()
     try:
         indexing._refresh_sparse()
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    from agent.tools.search_regulations.scripts.index_ops import bm25
+    from knowledge.retrieval.index_ops import bm25
     terms = len(bm25.load_vocab().get("terms") or {})
     return {"terms": terms, "seconds": round(time.time() - t0, 1),
             "by": request.state.user["username"]}
@@ -2218,7 +2218,7 @@ def rechunk_draft(did: int, body: _Rechunk):
     row = _draft(did)
     if row["status"] == "published":
         raise HTTPException(400, "已发布的草稿不能再改切块")
-    from documents.catalog.document_chunks import build_chunks
+    from knowledge.catalog.document_chunks import build_chunks
     limit = max(0, int(body.max_paragraph_chars or 0))
     import hashlib
     version_id = hashlib.sha256((row["markdown"] or "").encode("utf-8")).hexdigest()
@@ -2265,7 +2265,7 @@ def _reset_availability(reason: str = "") -> str:
     发布前后各复位一次，失败后也复位，避免把整个入库通道挂住。
     """
     from uuid import uuid4
-    from documents.catalog.document_availability import _save, snapshot
+    from knowledge.catalog.document_availability import _save, snapshot
     data = snapshot()
     if data.get("status") != "ready" or data.get("updating_document"):
         old = data.get("status")
@@ -2292,8 +2292,8 @@ def publish_draft(did: int, request: Request):
         raise HTTPException(400, "没有可入库的块，请先切块")
 
     import hashlib
-    from agent.tools.search_regulations.scripts.index_ops import indexing
-    from documents.catalog import document_repository
+    from knowledge.retrieval.index_ops import indexing
+    from knowledge.catalog import document_repository
     from database.db import Document, SessionLocal
 
     source_path = ROOT / (row["source_path"] or "")
@@ -2322,8 +2322,8 @@ def publish_draft(did: int, request: Request):
 
     plan_id = None
     if row["doc_type"] == "培养方案":
-        from documents.catalog.document_chunks import build_chunks
-        from documents.curriculum import extract, publish_curriculum
+        from knowledge.catalog.document_chunks import build_chunks
+        from knowledge.curriculum import extract, publish_curriculum
         version_id = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
         with SessionLocal() as db:
             units2 = build_chunks(markdown, row["doc_type"], document_id=document_id,
@@ -2332,7 +2332,7 @@ def publish_draft(did: int, request: Request):
                               title=title, category=row["doc_type"])
             publish_curriculum(db, payload)
             db.commit()
-            from database.curriculum_models import CurriculumPlan
+            from knowledge.curriculum.models import CurriculumPlan
             plan = db.query(CurriculumPlan).filter_by(document_id=document_id,
                                                      version_id=version_id).first()
             plan_id = plan.id if plan else None

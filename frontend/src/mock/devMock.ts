@@ -4,7 +4,7 @@ import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios'
 import api from '@/api/client'
 import { t } from '@/locales'
 import type { CourseTableData } from '@/features/campus/api'
-import type { PortalOverview } from '@/features/portal/api'
+import type { PortalOverview } from '@/features/campus/portal/api'
 
 const MOCK_FLAG = 'guet_mock_preview'
 

@@ -13,7 +13,7 @@
 
 <script setup lang="ts">
 import type { RetrievedDoc } from '@/features/chat/types'
-import { sourceMetadataSummary } from '@/utils/sourceMetadata'
+import { sourceMetadataSummary } from '@/features/chat/sourceMetadata'
 import Icon from '@/components/common/Icon.vue'
 
 interface SourceGroup {

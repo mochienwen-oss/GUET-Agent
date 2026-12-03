@@ -2,8 +2,8 @@
 from dataclasses import dataclass, replace
 import re
 
-from .scope import RequestScope, request_scope, REFERENCE_DESCRIPTION
-from .score_evidence import conversion_inputs, conversion_request
+from knowledge.scope import RequestScope, request_scope, REFERENCE_DESCRIPTION
+from knowledge.retrieval.score_evidence import conversion_inputs, conversion_request
 
 
 @dataclass(frozen=True)
@@ -107,7 +107,7 @@ def interpret_task(question, *, history=(), resolution=None, scope=None, pending
         elif mention.support_tier in {"T1", "T2", "T3"} and question[mention.end:].startswith("专业"):
             # Reuse the existing certified argument-type ruling; never choose
             # a same-type ambiguous entity or alter the frozen resolver data.
-            from entities import entity_calls
+            from knowledge.entities import entity_calls
             checked = entity_calls.validate_calls([{"name": "query_major_requirements",
                 "arguments": {"major": mention.raw_text}}], resolution)
             if checked and checked[0].decision == "allow":

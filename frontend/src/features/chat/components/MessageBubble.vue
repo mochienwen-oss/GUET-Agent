@@ -79,13 +79,13 @@
 // MessageBubble —— 研究案卷式左对齐问答流：用户提问呈纸面题头块，助手回答直接排印于纸面，去掉机器人头像与双边气泡对比。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Message, RetrievedDoc } from '@/features/chat/types'
-import { renderCitedAnswer } from '@/utils/chatReferences'
+import { renderCitedAnswer } from '@/features/chat/chatReferences'
 import { renderMarkdownLite } from '@/utils/markdown'
-import { sourceMetadataItems } from '@/utils/sourceMetadata'
+import { sourceMetadataItems } from '@/features/chat/sourceMetadata'
 import Icon from '@/components/common/Icon.vue'
 import MessageAnswer from './MessageAnswer.vue'
 import MessageCampusResult from './MessageCampusResult.vue'
-import MessageFiles from './MessageFiles.vue'
+import MessageFiles from '@/features/artifacts/components/MessageFiles.vue'
 import MessageSources from './MessageSources.vue'
 import MessageThinking from './MessageThinking.vue'
 

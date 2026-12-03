@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, "backend"))
 # 不设 EMBED_MODEL：本工具只读配置、不加载 embedding，模型由 backend/config.py 决定。
 # （原先这里 setdefault 成 bge-large-zh-v1.5，换模型后会**覆盖** config 的新默认值——
 
-from agent.tools.search_regulations import tool as vector  # noqa: E402
+from knowledge.retrieval import tool as vector  # noqa: E402
 
 
 def report(path: str, args):

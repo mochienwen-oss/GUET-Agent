@@ -74,8 +74,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { RetrievedDoc, SourceMetadataEvidence, SourcePreview } from '@/features/chat/types'
 import { getMessageSource } from '@/features/chat/api'
-import { renderSourceText } from '@/utils/chatReferences'
-import { sourceMetadataItems } from '@/utils/sourceMetadata'
+import { renderSourceText } from '@/features/chat/chatReferences'
+import { sourceMetadataItems } from '@/features/chat/sourceMetadata'
 import Icon from '@/components/common/Icon.vue'
 import { useI18n } from 'vue-i18n'
 

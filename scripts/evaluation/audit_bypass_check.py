@@ -43,7 +43,7 @@ def main() -> int:
     # ---------- A. 索引前提 ----------
     print("\n== A. 规则索引前提 ==")
     from database.db import SessionLocal
-    from agent.tools.search_regulations.scripts.index_ops.postgres_index import PostgresIndex
+    from knowledge.retrieval.index_ops.postgres_index import PostgresIndex
 
     session = SessionLocal()
     try:
@@ -64,7 +64,7 @@ def main() -> int:
 
     # ---------- B. 完整检索链（pending 规则强匹配问题） ----------
     print("\n== B. search_regulations_result 全链（问题点名计科 + CET-4 规则意图） ==")
-    from agent.tools.search_regulations.tool import search_regulations_result
+    from knowledge.retrieval.tool import search_regulations_result
 
     questions = [
         "计算机科学与技术专业，四级没过的话英语要怎么修？",
@@ -101,7 +101,7 @@ def main() -> int:
     # ---------- C. registry 信封 + 循环终止行为 ----------
     print("\n== C. registry 信封与 terminal_retrieval_reply ==")
     from agent.runtime.registry import call
-    from agent.runtime.retrieval_reply import terminal_retrieval_reply
+    from knowledge.answer.replies import terminal_retrieval_reply
 
     question = questions[0]
     envelope = call("search_regulations", {"query": question}, source_question=question)
@@ -114,7 +114,7 @@ def main() -> int:
 
     # ---------- D. search_rules 闸门直查 ----------
     print("\n== D. search_rules verified_only 闸门（计科 plan_id=2） ==")
-    from documents.curriculum.rule_index import search_rules
+    from knowledge.curriculum.rule_index import search_rules
 
     session = SessionLocal()
     try:

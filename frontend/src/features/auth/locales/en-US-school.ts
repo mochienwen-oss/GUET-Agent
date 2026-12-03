@@ -1,0 +1,23 @@
+export default {
+    title: 'Campus session',
+    methodValue: 'GUET unified identity (CAS)',
+    session: {
+      valid: 'Active — campus queries are available',
+      expired: 'Not signed in or expired',
+      unknown: '— (cannot confirm right now)',
+    },
+    servicesValue: 'Free-classroom search and timetable sync',
+    reauth: 'Re-authenticate',
+    reauthHint: 'Opens the sign-in card without leaving this page',
+    note: 'SAI does not store your campus password. Campus session credentials are encrypted on the server for up to three days.',
+    checking: 'Checking campus sign-in',
+    notLoggedIn: 'Not signed in to campus',
+    valid: 'Campus session active',
+    expiringSoon: 'Expiring now',
+    remainLessThanOne: 'Less than a minute left',
+    remainMinutes: '{n} min left',
+    remainHours: '{h} h left',
+    remainHoursMinutes: '{h} h {m} min left',
+    login: 'Sign in',
+    manage: 'Manage',
+  }

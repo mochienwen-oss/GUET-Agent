@@ -20,7 +20,7 @@ def main() -> int:
     args = ap.parse_args()
     out = Path(args.out)
 
-    import database.curriculum_models as cm
+    import knowledge.curriculum.models as cm
     from database.db import Document, SessionLocal, engine
 
     report = {}
@@ -164,7 +164,7 @@ def main() -> int:
 
     # 规则检索冒烟（verified 闸门）
     smoke = {}
-    from documents.curriculum.rule_index import search_rules
+    from knowledge.curriculum.rule_index import search_rules
     with SessionLocal() as db:
         outcome = search_rules(db, "学生在未通过大学英语四级考试CET-4之前应该怎么办",
                                top_k=3)

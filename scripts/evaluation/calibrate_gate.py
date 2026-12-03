@@ -58,8 +58,8 @@ def parse_args():
 
 def setup(args):
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
-    from agent.tools.search_regulations import tool as vector
-    from agent.tools.search_regulations import tool as rag
+    from knowledge.retrieval import tool as vector
+    from knowledge.retrieval import tool as rag
     if args.qdrant in ("local", "memory", ":memory:"):
         from qdrant_client import QdrantClient
         vector.set_client(QdrantClient(":memory:") if args.qdrant != "local"
@@ -80,7 +80,7 @@ def measure(rag, q: str, use_rerank: bool, top_k: int, expect: str | None):
       放开门控量到的是**上界**（假设门控不误伤）；真实 R@k 只会更低，
       差额正是「门控误判空」造成的，两张表一起看才完整。
     """
-    from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import GatePolicy
+    from knowledge.retrieval.evidence_ops.evidence_gate import GatePolicy
     open_policy = GatePolicy(version="evidence-gate/open", high_support=1e-4,
                              low_maybe=1e-4, require_support_signal=False)
     r = rag.retrieve(q, top_k=top_k, use_reranker=use_rerank,

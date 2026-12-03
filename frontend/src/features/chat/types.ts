@@ -1,3 +1,5 @@
+import type { ChatFileRef } from '@/features/artifacts/types'
+
 import type { PptTask } from '@/features/presentation/types'
 
 export type ChatSkill = 'ppt' | 'classroom'
@@ -97,13 +99,6 @@ export interface CampusResult {
 }
 
 /** 会话内文件（不透明 id，下载必须带令牌走后端校验）。 */
-export interface ChatFileRef {
-  file_id: string
-  filename: string
-  size?: number
-  role?: 'upload' | 'result'
-}
-
 /** 校园服务任务：只表示"该打开学校页面了"，不代表已查到结果。 */
 export interface CampusAction {
   task_id: string

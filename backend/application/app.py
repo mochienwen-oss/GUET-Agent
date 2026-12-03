@@ -14,11 +14,15 @@ from core.errors import ApiError
 from core.paths import PROJECT_ROOT
 from core.config import settings
 from application.lifespan import lifespan
-from routers import admin as admin_router, auth as auth_router, chat as chat_router
-from routers import campus_query as campus_query_router
-from routers import campus_schedule as campus_schedule_router
-from routers import files as files_router, memories as memories_router, ppt as ppt_router
-from routers import admin_review, email_notifications, portal as portal_router
+from artifacts import routes as files_router
+from campus import classrooms as campus_query_router, schedule as campus_schedule_router, task_routes
+from campus.portal import routes as portal_router
+from conversations import routes as chat_router
+from knowledge.routes import catalog as admin_router, review as admin_review
+from memory import routes as memories_router
+from notifications import routes as email_notifications
+from presentations import routes as ppt_router
+from security import routes as auth_router
 
 
 app = FastAPI(title="校园知识库助手 API", version="3.0.0", lifespan=lifespan)
@@ -52,6 +56,7 @@ app.include_router(auth_router.router, prefix="/api/auth", tags=["auth"])
 app.include_router(chat_router.router, prefix="/api", tags=["chat"])
 app.include_router(ppt_router.router, prefix="/api", tags=["ppt"])
 app.include_router(files_router.router, prefix="/api", tags=["files"])
+app.include_router(task_routes.router, prefix="/api", tags=["files"])
 app.include_router(campus_query_router.router, prefix="/api", tags=["campus"])
 app.include_router(campus_schedule_router.router, prefix="/api", tags=["campus"])
 app.include_router(memories_router.router, prefix="/api", tags=["memories"])

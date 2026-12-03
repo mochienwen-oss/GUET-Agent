@@ -12,7 +12,7 @@ export const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'login',
-    component: () => import('@/pages/auth/LoginPage.vue'),
+    component: () => import('@/features/auth/LoginPage.vue'),
     meta: { public: true, titleKey: 'common.nav.login' },
   },
   {
@@ -22,19 +22,19 @@ export const routes: RouteRecordRaw[] = [
       {
         path: '',
         name: 'chat',
-        component: () => import('@/pages/chat/ChatPage.vue'),
+        component: () => import('@/features/chat/ChatPage.vue'),
         meta: { titleKey: 'common.nav.chat' },
       },
       {
         path: 'profile',
         name: 'profile',
-        component: () => import('@/pages/profile/ProfilePage.vue'),
+        component: () => import('@/features/profile/ProfilePage.vue'),
         meta: { titleKey: 'common.nav.profile' },
       },
       {
         path: 'admin',
         name: 'admin',
-        component: () => import('@/pages/admin/AdminPage.vue'),
+        component: () => import('@/features/admin/AdminPage.vue'),
         meta: { titleKey: 'common.nav.admin', admin: true },
       },
     ],

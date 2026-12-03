@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     llm_api_config_path: str = os.path.join(os.path.dirname(_HERE), 'deploy', 'llm-api.json')
     #: 多模态页面解析（替 OCR）：只配模型名与参数；API/URL 复用 llm_api_config 的 profile。
     multimodal_config_path: str = os.path.join(os.path.dirname(_HERE), 'deploy', 'multimodal.json')
-    system_prompt_path: str = os.path.join(_HERE, "prompts", "api-agent.txt")
+    system_prompt_path: str = os.path.join(_HERE, "agent", "prompts", "api-agent.txt")
     inference_threads: int = 4
     agent_request_timeout_seconds: float = 180.0
     conversation_history_token_threshold: int = 800000

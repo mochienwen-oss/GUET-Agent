@@ -82,7 +82,7 @@ def main():
     # ★ 必须在导入 core.config / database.db 之前设置：引擎在导入期创建
     os.environ["DATABASE_URL"] = test_url
 
-    import database.curriculum_models  # noqa: F401  (注册模型)
+    import knowledge.curriculum.models  # noqa: F401  (注册模型)
     from database.db import Base, SessionLocal, engine
     Base.metadata.create_all(bind=engine)
 
@@ -90,11 +90,11 @@ def main():
     out_root.mkdir(parents=True, exist_ok=True)
     _dump_ddl(out_root / "curriculum_schema.sql")
 
-    from documents.ingest import scan_ocr
-    from documents.catalog.document_chunks import build_chunks
-    from documents.curriculum.extract import extract
-    from documents.curriculum.publish import publish_curriculum
-    from documents.curriculum.validate import validate
+    from knowledge.ingest import scan_ocr
+    from knowledge.catalog.document_chunks import build_chunks
+    from knowledge.curriculum.extract import extract
+    from knowledge.curriculum.publish import publish_curriculum
+    from knowledge.curriculum.validate import validate
 
     targets = []
     if args.pdf:
@@ -134,7 +134,7 @@ def main():
             session.close()
 
         # 回查：验证写进库的事实（不是验证内存里的 payload）
-        from database.curriculum_models import (
+        from knowledge.curriculum.models import (
             CurriculumPlan, CurriculumStatistic, ModuleRequirement, PlanCourse,
         )
         db_check = {}
@@ -213,7 +213,7 @@ def _dump_ddl(path: Path):
     """导出 7 张业务表在 PostgreSQL 方言下的 DDL（隔离库建表同源）。"""
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.schema import CreateIndex, CreateTable
-    from database.curriculum_models import (
+    from knowledge.curriculum.models import (
         CourseTerm, CurriculumModule, CurriculumPlan, CurriculumRule,
         CurriculumStatistic, ModuleRequirement, PlanCourse,
     )

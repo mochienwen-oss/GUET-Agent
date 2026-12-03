@@ -51,7 +51,7 @@ def main():
 
     BACKEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "backend")
     sys.path.insert(0, BACKEND_DIR)
-    from agent.tools.search_regulations import tool as vector  # noqa: E402
+    from knowledge.retrieval import tool as vector  # noqa: E402
 
     # 内嵌 Qdrant（无需 Docker）：仅显式 --qdrant 时启用；默认跟随 VECTOR_BACKEND
     if args.qdrant in ("local", "memory", ":memory:"):

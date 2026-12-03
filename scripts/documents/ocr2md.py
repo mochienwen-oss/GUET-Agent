@@ -38,8 +38,8 @@ except Exception:
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
-from documents.ingest import mdify  # noqa: E402
-from documents.ingest import pdfextract  # noqa: E402
+from knowledge.ingest import mdify  # noqa: E402
+from knowledge.ingest import pdfextract  # noqa: E402
 
 _EXTS = (".pdf",)
 
@@ -59,8 +59,8 @@ def load_manual() -> dict:
         return {}
 
 
-from documents.ingest import ocr_engine  # noqa: E402  （BACKEND_DIR 已加进 sys.path）
-from documents.ingest.ocr_engine import TEXT_LAYER_MIN  # noqa: E402
+from knowledge.ingest import ocr_engine  # noqa: E402  （BACKEND_DIR 已加进 sys.path）
+from knowledge.ingest.ocr_engine import TEXT_LAYER_MIN  # noqa: E402
 
 
 def _load_engine():
@@ -80,7 +80,7 @@ def _load_engine():
 # ★ page_to_lines / render_page / render_clip 已整理到后端共享模块
 #   documents/ingest/scan_ocr.py（管理上传入口与本脚本共用同一实现，
 #   规格三.A.1：不维护两份不一致的 OCR 逻辑）。
-from documents.ingest.scan_ocr import (  # noqa: E402
+from knowledge.ingest.scan_ocr import (  # noqa: E402
     page_text_layer, page_to_lines, render_page,
 )
 
