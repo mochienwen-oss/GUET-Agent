@@ -40,6 +40,37 @@ _TEST_EMAIL = re.compile(
 )
 
 
+_EMAIL_TO_SELF = r"(?:到|至|给|往|向)\s*我(?:(?:的)?(?:已验证|已绑定|验证过|绑定过|绑定)(?:的)?|的)?邮箱"
+_EMAIL_ACTION = r"(?:发送|发)(?:一封)?(?:邮件)?"
+_CAMPUS_EMAIL = re.compile(
+    r"(?:(?:请|麻烦)\s*)?(?:你\s*)?(?:(?:能不能|能否|可以)\s*)?(?:(?:帮我|替我)\s*)?"
+    rf"(?:[把将]\s*(?P<before>[^。！？!?\r\n]+?)\s*{_EMAIL_ACTION}\s*{_EMAIL_TO_SELF}"
+    rf"|{_EMAIL_ACTION}\s*(?P<after>[^。！？!?\r\n]*?)\s*{_EMAIL_TO_SELF}"
+    rf"|{_EMAIL_TO_SELF}\s*{_EMAIL_ACTION}\s*(?P<last>[^。！？!?\r\n]*))"
+)
+_EMAIL_SOURCES = (
+    ("notification", re.compile(r"(?:我的?|教学平台(?:的)?|课程(?:的)?|最新(?:的)?|最近(?:的)?){0,3}通知")),
+    ("todo", re.compile(r"(?:我的?|教学平台(?:的)?|课程(?:的)?|未完成(?:的)?|未截止(?:的)?){0,3}(?:待办(?:事项)?|代办|未交作业)")),
+    ("exam", re.compile(r"(?:我的?|本学期(?:的)?|这学期(?:的)?|近期(?:的)?|接下来(?:的)?|即将(?:进行)?(?:的)?|课表(?:上|里|中的?)?(?:的)?){0,3}考试(?:安排|时间|信息)?")),
+)
+
+
+def campus_email_sources(question):
+    """Return recognized source names, or an empty tuple when the scope needs clarifying."""
+    match = _CAMPUS_EMAIL.fullmatch(question.strip().rstrip("。！？!?"))
+    if match is None:
+        return None
+    scope = next(value for value in match.groups() if value is not None).strip()
+    sources = []
+    for part in re.split(r"\s*(?:、|，|,|以及|和|及|与)\s*", scope):
+        source = next((name for name, category in _EMAIL_SOURCES if category.fullmatch(part)), None)
+        if source is None:
+            return ()
+        if source not in sources:
+            sources.append(source)
+    return tuple(sources)
+
+
 def _request_text(question):
     def quoted(match):
         content = next(value for value in match.groups() if value is not None).strip()
@@ -53,6 +84,8 @@ def _request_text(question):
 def match_intent(question, *, has_table=False):
     if _TEST_EMAIL.fullmatch(question.strip().rstrip("。！？!?")):
         return "test_email"
+    if campus_email_sources(question) is not None:
+        return "campus_email"
     text = _request_text(question)
     if not text.strip(" ，。！；？,!?;"):
         return "conversation"

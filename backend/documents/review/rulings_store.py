@@ -9,6 +9,7 @@ decide 的硬顺序，所以这里的写必须原子——写同目录临时文�
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,7 +37,13 @@ def append_decision(path: Path, decision: dict, *, list_key: str, version: str,
     """
     path = Path(path)
     with _lock:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if path != CHUNK_RULINGS_PATH or version != CHUNK_VERSION:
+                raise
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = {"version": CHUNK_VERSION, list_key: []}
         if data.get("version") != version:
             raise ValueError(f"裁决文件 version 不符：期望 {version}，实际 {data.get('version')!r}")
 
@@ -87,6 +94,14 @@ def purge_chunk_decisions(*, title: str = "", asset_id: str | None = None) -> in
                 if tmp.exists():
                     tmp.unlink()
         return removed
+
+
+def chunk_review_sha(unit: dict) -> str:
+    """Keep existing prose decisions, and bind each table row to its source revision."""
+    text = unit["text"]
+    if unit.get("block_type") == "table":
+        text = "\0".join(("table", unit["source_sha256"], unit["chunk_id"], text))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def chunk_rejects() -> dict[str, dict]:

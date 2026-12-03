@@ -4,11 +4,27 @@ export const mailSources = ['notification', 'todo', 'exam'] as const
 export const mailModes = ['scheduled', 'model'] as const
 export const mailTemplates = ['compact', 'grouped', 'deadline'] as const
 
+export type MailSource = (typeof mailSources)[number]
+export type MailDeliveryStatus = 'pending' | 'sending' | 'retry' | 'sent' | 'failed' | 'unknown' | 'cancelled'
+
+export interface MailDelivery {
+  id: string
+  trigger: (typeof mailModes)[number] | 'manual'
+  status: MailDeliveryStatus
+  sources: MailSource[]
+  updated_at: string
+}
+
+export interface ManualMailResult {
+  id: string | null
+  sources: Partial<Record<MailSource, 'ok' | 'failed' | 'needs_login'>>
+}
+
 export interface EmailPreferences {
   enabled: boolean
   mode: (typeof mailModes)[number]
   send_time: string
-  scheduled_sources: Record<(typeof mailSources)[number], boolean>
+  scheduled_sources: Record<MailSource, boolean>
   template: (typeof mailTemplates)[number]
 }
 
@@ -40,4 +56,12 @@ export async function requestEmailCode(email: string) {
 
 export async function verifyEmailCode(code: string) {
   return (await api.post<EmailNotificationSettings>('/profile/email-notifications/verify', { code })).data
+}
+
+export async function loadEmailDeliveries() {
+  return (await api.get<MailDelivery[]>('/profile/email-notifications/deliveries')).data
+}
+
+export async function sendEmailNow(sources: MailSource[]) {
+  return (await api.post<ManualMailResult>('/profile/email-notifications/send', { sources }, { timeout: 120000 })).data
 }

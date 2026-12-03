@@ -102,9 +102,6 @@ const REASON_MAP: Record<string, string> = {
   rerank_high: 'rerankHigh',
   rerank_low: 'rerankLow',
   medium: 'medium',
-  grader_yes: 'graderYes',
-  grader_no: 'graderNo',
-  grader_error: 'graderError',
   no_dense_signal: 'noDenseSignal',
 }
 const reasonLabel = computed(() => {

@@ -6,7 +6,7 @@ from agent.core.request_control import run_request
 from sqlalchemy.orm import Session
 
 from documents.ingest import mdify
-from documents.catalog.document_chunks import VERSION as CHUNKING_VERSION, build_chunks
+from documents.catalog.document_chunks import VERSION as CHUNKING_VERSION, build_chunks, table_spans
 from agent.tools.search_regulations import tool as rag
 from security.auth import require_admin
 from security.uploads import read_limited, validate_office_archive
@@ -36,6 +36,15 @@ async def parse_document(request: Request, file: UploadFile = File(...), user: U
     filename = (file.filename or "未命名").strip()
     validate_office_archive(filename, content)
     source_type = mdify.source_type_of(filename)
+
+    def with_units(markdown, stats):
+        table_issues = []
+        units = build_chunks(markdown, table_issues=table_issues)
+        stats["tables"] = len(table_spans(markdown))
+        stats["table_rows"] = sum(unit["block_type"] == "table" for unit in units)
+        stats["table_issues"] = table_issues
+        return markdown, stats, units
+
     try:
         if source_type == "pdf":
             from documents.ingest import scan_ocr
@@ -43,11 +52,11 @@ async def parse_document(request: Request, file: UploadFile = File(...), user: U
             def parse():
                 markdown, stats = scan_ocr.convert_document(
                     content, rebuild_tables=True, log=logger.info)
-                return markdown, stats, build_chunks(markdown)
+                return with_units(markdown, stats)
         else:
             def parse():
                 markdown, stats = mdify.to_markdown_report(filename, content)
-                return markdown, stats, build_chunks(markdown)
+                return with_units(markdown, stats)
         markdown, stats, units = await run_request(parse, request, timeout_seconds=600)
     except ValueError as e:
         raise ApiError(400, str(e))
@@ -55,6 +64,11 @@ async def parse_document(request: Request, file: UploadFile = File(...), user: U
         raise ApiError(500, f"文件解析失败：{e}")
     warnings = mdify.quality_reasons(markdown, pages=stats.get("pages"), stats=stats)
     warnings.extend(sorted({f for u in units for f in u["review_flags"]}))
+    for issue in stats["table_issues"][:12]:
+        row = f"第 {issue['row_number']} 行" if issue.get("row_number") else ""
+        warnings.append(f"表格 {issue['index']}{row}未生成检索块：{issue['reason']}")
+    if len(stats["table_issues"]) > 12:
+        warnings.append(f"另有 {len(stats['table_issues']) - 12} 处表格结构待核对。")
     if source_type == "pdf" and stats.get("scan_pages"):
         warnings.append(
             f"扫描页 {len(stats['scan_pages'])} 页已 OCR（第 {'、'.join(map(str, stats['scan_pages']))} 页）；"
@@ -148,7 +162,13 @@ def create_document(body: DocumentCreate, background: BackgroundTasks,
     if reasons:
         raise ApiError(400, "文档质量不合格，未入库：" + "；".join(reasons))
     try:
-        if not build_chunks(content, body.category or ""):
+        from documents.review.rulings_store import chunk_decisions, chunk_review_sha
+        units = build_chunks(content, body.category or "")
+        if units and all(unit["block_type"] == "table" for unit in units):
+            decisions = chunk_decisions()
+            if not any(decisions.get(chunk_review_sha(unit), {}).get("action") == "verify" for unit in units):
+                raise ValueError("请先在数据审核中确认表格行，再发布纯表格文档")
+        elif not units:
             raise ValueError("没有可入库的完整结构块")
     except ValueError as exc:
         raise ApiError(400, str(exc))

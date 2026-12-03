@@ -83,7 +83,7 @@ def measure(rag, q: str, use_rerank: bool, top_k: int, expect: str | None):
     from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import GatePolicy
     open_policy = GatePolicy(version="evidence-gate/open", high_support=1e-4,
                              low_maybe=1e-4, require_support_signal=False)
-    r = rag.retrieve(q, top_k=top_k, use_reranker=use_rerank, use_llm_grader=False,
+    r = rag.retrieve(q, top_k=top_k, use_reranker=use_rerank,
                      policy=open_policy)
     cs = r.get("contexts") or []
     key = "rerank_score" if use_rerank else "score"
@@ -251,8 +251,7 @@ def main() -> int:
               f"单一绝对阈值无法完全分离。")
         print("   这意味着无论 T 取多少，都必然在「拒答」和「幻觉」之间做取舍——")
         print("   门控拦得住「话题不相干」，拦不住「话题沾边但库里没有这个事实」。")
-        print("   剩下那部分要靠：SYSTEM_PROMPT 的无信息兜底话术、use_llm_grader 对中档二次裁决、")
-        print("   以及代码级 [n] 越界校验。")
+        print("   回答阶段还需依靠无信息兜底提示和代码级引用校验。")
     else:
         print("✅ 两类分数区间分离，绝对阈值可用。")
 

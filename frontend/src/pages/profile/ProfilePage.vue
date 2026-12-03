@@ -14,6 +14,8 @@ import IdentityCard from '@/features/profile/components/IdentityCard.vue'
 import IdentitySection from '@/features/profile/components/IdentitySection.vue'
 import SchoolSection from '@/features/profile/components/SchoolSection.vue'
 import EmailNotificationSection from '@/features/profile/components/EmailNotificationSection.vue'
+import EmailDeliverySection from '@/features/profile/components/EmailDeliverySection.vue'
+import type { EmailNotificationSettings } from '@/features/profile/emailNotifications'
 import MemorySection from '@/features/profile/components/MemorySection.vue'
 import LookSection from '@/features/profile/components/LookSection.vue'
 import DataSection from '@/features/profile/components/DataSection.vue'
@@ -26,6 +28,7 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const chat = useChatStore()
 const router = useRouter()
+const emailSettings = ref<EmailNotificationSettings>()
 
 const roleLabel = computed(() => t(auth.isAdmin ? 'profile.role.admin' : 'profile.role.user'))
 
@@ -35,6 +38,7 @@ const sections = computed(() => {
   if (!auth.isAdmin) {
     list.push({ id: 'sec-school', label: t('profile.section.school') })
     list.push({ id: 'sec-notifications', label: t('profile.section.email') })
+    list.push({ id: 'sec-email-delivery', label: t('profile.section.emailDelivery') })
   }
   list.push({ id: 'sec-memory', label: t('profile.section.memory') })
   list.push({ id: 'sec-look', label: t('profile.section.look') })
@@ -124,7 +128,9 @@ onMounted(() => {
             @reauth="emit('school-login')"
           />
           <EmailNotificationSection v-if="!auth.isAdmin" :no="sectionNo('sec-notifications')"
-            @reauth="emit('school-login')" />
+            @reauth="emit('school-login')" @settings-change="emailSettings = $event" />
+          <EmailDeliverySection v-if="!auth.isAdmin" :no="sectionNo('sec-email-delivery')" :settings="emailSettings"
+            @verify-address="jump('sec-notifications')" @reauth="emit('school-login')" />
           <MemorySection :no="sectionNo('sec-memory')" :active="active === 'sec-memory'" />
           <LookSection :no="sectionNo('sec-look')" />
           <DataSection :no="sectionNo('sec-data')" @logout="onLogout" />

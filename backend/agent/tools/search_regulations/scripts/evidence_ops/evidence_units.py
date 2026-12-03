@@ -30,7 +30,8 @@ def _kind(row):
 
 
 def _eligible(row):
-    return (row.get("document_id") is not None and row.get("chunk_idx") is not None
+    return (row.get("block_type") != "table"
+            and row.get("document_id") is not None and row.get("chunk_idx") is not None
             and isinstance(row.get("text"), str) and bool(row["text"].strip())
             and all(row.get(k) for k in ("chunk_id", "source_sha256", "chunking_version",
                                          "parent_id", "section_parent_id")))

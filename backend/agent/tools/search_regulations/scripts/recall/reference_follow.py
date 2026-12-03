@@ -257,6 +257,8 @@ def follow_refs(chunks: list[dict], *, max_docs: int = _MAX_DOCS,
     for c in chunks:
         if docs_used >= max_docs or added >= max_added or chars >= max_chars:
             break
+        if c.get("block_type") == "table":
+            continue
         for t in _refs_in(c.get("text") or c.get("snippet") or ""):
             if docs_used >= max_docs or added >= max_added or chars >= max_chars:
                 break
@@ -278,6 +280,8 @@ def follow_refs(chunks: list[dict], *, max_docs: int = _MAX_DOCS,
             for s in sibs:
                 if added >= max_added or chars >= max_chars:
                     break
+                if s.get("block_type") == "table":
+                    continue
                 txt = s.get("text") or ""
                 out.append(dict(s, **{
                     "document_id": did,

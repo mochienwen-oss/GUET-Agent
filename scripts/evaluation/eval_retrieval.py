@@ -211,8 +211,7 @@ def evaluate(rag, args):
     by_diff = collections.defaultdict(lambda: {"n": 0, "hit": 0})
     for x in answerable:
         exp = expected_doc(x["source"])
-        r = rag.retrieve(x["question"], top_k=args.top_k, use_reranker=args.rerank,
-                         use_llm_grader=False)
+        r = rag.retrieve(x["question"], top_k=args.top_k, use_reranker=args.rerank)
         ctx = r.get("contexts") or []
         # 与 in_kb 用同一套判据，否则会出现「算它可答、又说它没命中」的自相矛盾
         rank = next((i for i, c in enumerate(ctx, 1)

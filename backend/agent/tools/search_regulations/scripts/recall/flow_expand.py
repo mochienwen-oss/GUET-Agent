@@ -270,7 +270,7 @@ def expand_flow_sections(chunks: list[dict], *, max_docs: int = _MAX_DOCS,
     for c in chunks:
         if len(picked) >= max_added or docs_used >= max_docs:
             break
-        if not _is_flow_chunk(c):
+        if c.get("block_type") == "table" or not _is_flow_chunk(c):
             continue
         did = c.get("document_id")
         if did is None:
@@ -289,7 +289,7 @@ def expand_flow_sections(chunks: list[dict], *, max_docs: int = _MAX_DOCS,
             if len(picked) >= max_added:
                 break
             key = (did, s.get("chunk_idx"))
-            if key in have:
+            if s.get("block_type") == "table" or key in have:
                 continue
             same_sec = base and tuple(s.get("heading_path") or []) == base
             adjacent = idx is not None and abs((s.get("chunk_idx") or 0) - idx) <= 1

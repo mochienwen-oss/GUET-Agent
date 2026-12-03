@@ -9,16 +9,6 @@ from agent.runtime import run_store
 SYSTEM_PROMPT = Path(settings.system_prompt_path).read_text(encoding="utf-8").strip()
 
 
-def grade_relevance(question, context):
-    from llm.llm_api_client import complete_sync
-    result = run_store.call_in_run(
-        task='grading', purpose='grading',
-        fn=lambda: complete_sync([{"role": "user", "content":
-            "判断参考资料是否能回答问题，只回答是或否。\n问题：%s\n资料：%s" % (question, context)}],
-            task="grading", purpose='grading'))
-    return result["text"].strip() == "是"
-
-
 async def generate_title(question, *, user_id=None, conversation_id=None):
     from llm.llm_api_client import complete
     try:

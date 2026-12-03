@@ -32,6 +32,7 @@ export default {
     scanning: '扫描中…',
     emptyNoBlocks: '该文档没有可审的块。',
     emptyNoTypeBlocks: '当前内容类型下没有块。',
+    sourceRow: '原表第 {n} 行',
     chipEdited: '已编辑',
     meta: '{chars} 字 · 第 {page} 页',
     stateVerified: '已确认',

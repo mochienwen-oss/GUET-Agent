@@ -31,6 +31,7 @@
         <span class="bidx num">#{{ b.chunk_index + 1 }}</span>
         <span class="btype" :class="b.content_type">{{ typeLabel(b.content_type) }}</span>
         <span v-if="b.heading" class="bhead-path">{{ b.heading }}</span>
+        <span v-if="b.row_number" class="bhead-path">{{ $t('adminStaging.review.sourceRow', { n: b.row_number }) }}</span>
         <span v-if="b.edited" class="chip edited">{{ $t('adminStaging.review.chipEdited') }}</span>
         <span class="bchars num">{{ $t('adminStaging.review.meta', { chars: b.char_count, page: b.page }) }}</span>
         <span v-if="b.decided === 'verify'" class="chip ok">{{ $t('adminStaging.review.stateVerified') }}</span>
@@ -69,7 +70,7 @@
       <div class="bacts" v-if="editingSha !== b.chunk_sha256">
         <template v-if="!b.decided">
           <button class="btn-primary" @click.stop="decide(b, 'verify')">✓ {{ $t('adminStaging.review.approve') }}</button>
-          <button class="btn-line" @click.stop="startEdit(b)">✎ {{ $t('common.action.edit') }}</button>
+          <button v-if="b.block_type !== 'table'" class="btn-line" @click.stop="startEdit(b)">✎ {{ $t('common.action.edit') }}</button>
           <button class="btn-danger" @click.stop="decide(b, 'reject')">✕ {{ $t('adminStaging.review.reject') }}</button>
         </template>
         <button v-if="b.edited" class="btn-line" @click.stop="revertEdit(b)">{{ $t('adminStaging.review.revert') }}</button>
@@ -104,6 +105,7 @@ export interface Block {
   section_parent_id?: string
   table_id?: string
   row_id?: string
+  row_number?: number | null
   group_path?: string[]
   entity_type?: string
   source_span: [number, number]

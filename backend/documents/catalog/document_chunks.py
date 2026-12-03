@@ -1,12 +1,21 @@
-"""Split documents into retrievable prose while preserving source offsets."""
+"""Split prose and usable table rows while preserving source offsets."""
 from __future__ import annotations
 
 import hashlib
 import re
 
-VERSION = "prose-evidence/1"
+VERSION = "structure-evidence/3"
+DEFAULT_PARAGRAPH_CHARS = 720
 HEADING = re.compile(r"^(#{1,6})[ \t]+([^\r\n]+)", re.M)
+_ORDINAL = r"[〇零一二三四五六七八九十百千两0-9]+"
+ARTICLE = re.compile(
+    r"^[ \t]*(?:(#{1,6})[ \t]+)?"
+    rf"(第{_ORDINAL}条(?:之{_ORDINAL})?)", re.M)
+_CHAPTER = re.compile(rf"^第{_ORDINAL}([章篇编卷节])")
+_PLAIN_SECTION = re.compile(rf"^[ \t　]*(第{_ORDINAL}节(?:[ \t　]+[^\r\n]*)?)\r?$", re.M)
+_CHAPTER_RANK = {"编": 1, "卷": 2, "篇": 3, "章": 4, "节": 5}
 HTML_TABLE = re.compile(r"<table\b[^>]*>.*?</table\s*>", re.I | re.S)
+_TABLE_TAG = re.compile(r"(?P<close></)table\s*>|<table\b[^>]*>", re.I)
 MD_TABLE = re.compile(
     r"^[^\r\n]*\|[^\r\n]*\r?\n"
     r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|[ \t]*(?=\r?$)"
@@ -20,8 +29,22 @@ MD_TABLE = re.compile(
 
 def table_spans(text):
     """Find table markup ranges to exclude from prose and its parent evidence."""
-    matches = [match.span() for pattern in (HTML_TABLE, MD_TABLE) for match in pattern.finditer(text)]
-    return sorted(matches)
+    html_spans = []
+    depth = 0
+    for tag in _TABLE_TAG.finditer(text):
+        if not tag['close']:
+            if not depth:
+                start = tag.start()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if not depth:
+                html_spans.append((start, tag.end()))
+    if depth:
+        html_spans.append((start, len(text)))
+    md_spans = [m.span() for m in MD_TABLE.finditer(text) if not any(
+        m.start() < end and start < m.end() for start, end in html_spans)]
+    return sorted([*html_spans, *md_spans])
 
 
 def prose_spans(text, start=0, end=None, tables=None):
@@ -41,14 +64,21 @@ def prose_spans(text, start=0, end=None, tables=None):
 
 #: scan_ocr 对 OCR 失败 / 未识别 / 疑似空白页写入的占位段（保留页序、不静默丢页，
 #: 但不得当正文事实）。re.M：占位行可能与正文同段（规章制度类整节成块）。
-_PAGE_PLACEHOLDER = re.compile(r"^【第 \d+ 页[^】]*】", re.M)
+_PAGE_PLACEHOLDER = re.compile(r"^[ \t]*【第 \d+ 页[^】\r\n]*】[ \t]*\r?$", re.M)
 #: scan_ocr 每页写入的来源标记（阶段一问题 3）：绑定段落与页的处理方式。
 #: kind=text → 文字层；kind=scan unverified → 扫描页 OCR 正文待核验；
 #: 管理员确认后 unverified → verified（显式动作）。
 _PAGE_MARK = re.compile(
-    r"<!-- page (\d+) kind=(text|scan)( unverified| verified(?:=[0-9a-f]{8})?)? -->")
-#: 段落内部的页标记（含行尾换行）：合并跨页段时删除，避免机读注释进入正文
-_PAGE_MARK_INNER = re.compile(r"[ \t]*<!-- page \d+ kind=[^>]*-->\n?")
+    r"<!-- page (\d+) kind=(text|scan)( unverified| verified(?:=[0-9a-f]{8})?| layout_unverified)? -->")
+_PAGE_BREAK = re.compile(r"\s*(?:" + _PAGE_MARK.pattern + r"\s*)+")
+_PDF_PARSE_NOTE = re.compile(r"^[ \t]*<!-- PDF 表格解析失败[^>\r\n]*-->[ \t]*\r?$", re.M)
+_LIST_HEAD = re.compile(
+    r"^(?:[一二三四五六七八九十百]+[ \t]*[、.．]|"
+    r"[（(][一二三四五六七八九十百\d]+[)）]|"
+    r"\d+(?:\.\d+)*[ \t]*(?:[、．]|\.(?!\d)))")
+_NEW_PARAGRAPH = re.compile(r"^(?:#{1,6}[ \t]|第[一二三四五六七八九十百〇零0-9]+[章节条]|"
+                            r"备注|注[:：]|说明|温馨提示|表[ \t]*\d|图[ \t]*\d|详见|其中|如下|附件)")
+_CONTINUES_CLAUSE = re.compile(r"^(?:或|亦可|也可|同时|但是|但(?=[不应可对如有须]))")
 
 
 def _fingerprint(payload: str) -> str:
@@ -88,26 +118,92 @@ def _is_stuck_heading(label: str) -> bool:
     return len(rest) >= 6
 
 
+def _is_heading(label: str) -> bool:
+    label = label.strip()
+    return (len(label) <= _MAX_HEADING_CHARS and not _looks_like_sentence(label)
+            and (bool(_CHAPTER.match(label)) or not _is_stuck_heading(label)))
+
+
+def clean_source_prose(fragment: str) -> str:
+    """Remove pipeline metadata and join body text that continues on the next PDF page."""
+    fragment = _PDF_PARSE_NOTE.sub("", _PAGE_PLACEHOLDER.sub("", fragment))
+
+    def replace_page_break(match: re.Match) -> str:
+        if match.start() == 0 or match.end() == len(fragment):
+            return ""
+        left, right = fragment[match.start() - 1], fragment[match.end():]
+        if (match[0].count("<!-- page ") > 1 or left in "。！？!?；;：:" or _LIST_HEAD.match(right)
+                or _NEW_PARAGRAPH.match(right)):
+            return "\n\n"
+        if left.isascii() and left.isalnum() and right[0].isascii() and right[0].isalnum():
+            return " "
+        return ""
+
+    return _PAGE_BREAK.sub(replace_page_break, fragment).strip()
+
+
 def _id(*parts):
     return hashlib.sha256("\0".join(map(str, parts)).encode()).hexdigest()[:24]
 
 
 def _sections(text, tables):
-    matches = [m for m in HEADING.finditer(text)
-               if not any(a <= m.start() < b for a, b in tables)]
+    def outside_tables(match):
+        return not any(a <= match.start() < b for a, b in tables)
+
+    articles = {m.start(): m for m in ARTICLE.finditer(text) if outside_tables(m)}
     # ★ 标题与正文粘连（「## 九、学分修读要求 毕业总学分不低于170学分」）：
     #   粘连行或超长行不当标题、不切节，其文本留在正文里由 _strip_headings 完整保留。
-    matches = [m for m in matches
-               if len(m[2].strip()) <= _MAX_HEADING_CHARS and not _is_stuck_heading(m[2])
-               and not _looks_like_sentence(m[2])]
-    starts = sorted({0, *(m.start() for m in matches)})
-    lookup, stack = {m.start(): m for m in matches}, []
+    headings = {m.start(): (len(m[1]), m[2].strip()) for m in HEADING.finditer(text)
+                if outside_tables(m) and _is_heading(m[2])}
+    # PDF 提取后的节标题可能没有 Markdown 前缀，仍是独立的来源边界。
+    headings.update({m.start(): (3, m[1].strip()) for m in _PLAIN_SECTION.finditer(text)
+                     if outside_tables(m) and _is_heading(m[1])})
+    starts = sorted({0, *headings, *articles})
+    stack = []
+    spans = []
+    section_ends = {}
     for i, a in enumerate(starts):
-        if a in lookup:
-            m = lookup[a]
-            level = len(m[1])
-            stack = [(n, t) for n, t in stack if n < level] + [(level, m[2].strip())]
-        yield a, starts[i+1] if i+1 < len(starts) else len(text), [t for _, t in stack]
+        if a in articles:
+            m = articles[a]
+            prior = next((n for n, label, _ in stack if ARTICLE.match(label)), None)
+            chapter = next((n for n, label, _ in reversed(stack) if _CHAPTER.match(label)), 0)
+            level = chapter + 1 if chapter else (len(m[1]) if m[1] else prior or (stack[-1][0] + 1 if stack else 1))
+            stack = [item for item in stack if item[0] < level] + [(level, m[2], a)]
+        elif a in headings:
+            level, label = headings[a]
+            markdown_level = level
+            chapter = _CHAPTER.match(label)
+            if chapter:
+                rank = _CHAPTER_RANK[chapter[1]]
+                for n, title, _ in stack:
+                    current = _CHAPTER.match(title)
+                    if current and _CHAPTER_RANK[current[1]] >= rank:
+                        level = n
+                        break
+                    if current:
+                        level = max(level, n + 1)
+                    elif chapter[1] == "节" and ARTICLE.match(title):
+                        level = min(level, n)
+                        break
+            else:
+                # PDF styling can assign the same Markdown depth to chapters and their
+                # subheads. Keep the explicit parent for the next numbered article.
+                parent_level = next((n for n, title, _ in reversed(stack) if _CHAPTER.match(title)), 0)
+                level = max(level, parent_level + 1)
+                if label.startswith("附件"):
+                    level = markdown_level
+            stack = [item for item in stack if item[0] < level] + [(level, label, a)]
+        b = starts[i + 1] if i + 1 < len(starts) else len(text)
+        section_start = next((start for _, title, start in reversed(stack)
+                              if (match := _CHAPTER.match(title)) and match[1] == "节"), None)
+        if section_start is not None:
+            section_ends[section_start] = b
+        spans.append((a, b, [title for _, title, _ in stack], section_start))
+
+    for a, b, path, section_start in spans:
+        # 条款沿用独立的检索块，节的父级范围覆盖标题和其下全部内容。
+        section_span = [a, b] if section_start is None else [section_start, section_ends[section_start]]
+        yield a, b, path, section_span
 
 
 def _strip_headings(fragment: str) -> str:
@@ -117,8 +213,9 @@ def _strip_headings(fragment: str) -> str:
         m = HEADING.match(line)
         if m is None:
             kept.append(line)
-        elif (len(m.group(2).strip()) <= _MAX_HEADING_CHARS
-              and not _is_stuck_heading(m[2]) and not _looks_like_sentence(m.group(2))):
+        elif ARTICLE.match(line):
+            kept.append(m[2])
+        elif _is_heading(m[2]):
             continue
         else:
             # 超长/粘连/句末标点的"## 行"是正文：保留文本，去掉标题前缀
@@ -128,36 +225,54 @@ def _strip_headings(fragment: str) -> str:
 
 def _split_long_spans(text: str, spans: list[tuple[int, int]],
                       limit: int) -> list[tuple[int, int]]:
-    """把超过 limit 字符的段落在句末标点处再切一刀（人工审核可调的块上限）。
-
-    只处理纯文本段（调用方已限定 paragraph_mode，表格段不经过这里）。
-    切点优先取「不超过 limit 的最后一个句末标点」，找不到再退回按 limit 硬切，
-    避免出现只有一个字的碎片段。
-    """
+    """Prefer complete list items, then sentences; allow an unsplittable unit to exceed the target."""
     if limit <= 0:
         return spans
-    marks = "。！？；!?;\n"
     out: list[tuple[int, int]] = []
     for start, end in spans:
         if end - start <= limit:
             out.append((start, end))
             continue
-        cursor = start
-        while end - cursor > limit:
-            window = text[cursor:cursor + limit]
-            cut = max((window.rfind(m) for m in marks), default=-1)
-            step = cut + 1 if cut >= limit // 3 else limit
-            out.append((cursor, cursor + step))
-            cursor += step
-        if cursor < end:
-            out.append((cursor, end))
+        raw = text[start:end]
+        # Keep offsets identical, but a page marker can never supply a cut point.
+        view = _PAGE_MARK.sub(lambda mark: " " * len(mark[0]), raw)
+        paragraphs = []
+        for gap in re.finditer(r"\r?\n[ \t]*\r?\n[ \r\t\n]*(?=\S)", view):
+            before = view[:gap.start()].rstrip()
+            after = view[gap.end():]
+            if not before or before[-1] in ":：" or _CONTINUES_CLAUSE.match(after):
+                continue
+            last_line = before.rsplit("\n", 1)[-1]
+            heading_only = _LIST_HEAD.match(last_line) and not re.search(r"[。！？!?；;，,]", last_line)
+            if not heading_only and (before[-1] in "。！？!?；;" or _LIST_HEAD.match(after)):
+                paragraphs.append(len(before))
+        sentences = [
+            item.end() for item in re.finditer(r"[。！？!?]+[”’」』）)]*", view)
+            if view[item.end():].strip() and not _CONTINUES_CLAUSE.match(view[item.end():].lstrip())
+        ]
+        boundaries = sorted({*paragraphs, *sentences, len(view)})
+        cursor = 0
+        while len(view) - cursor > limit:
+            target = cursor + limit
+            floor = cursor + max(1, limit // 3)
+            points = [p for p in paragraphs if floor <= p <= target]
+            if not points:
+                points = [p for p in sentences if floor <= p <= target]
+            cut = points[-1] if points else next(p for p in boundaries if p > target)
+            out.append((start + cursor, start + cut))
+            cursor = cut
+        if cursor < len(view):
+            out.append((start + cursor, end))
     return out
 
 
 def build_chunks(text: str, category: str = "", *,
                  document_id: int | None = None,
                  version_id: str | None = None,
-                 max_paragraph_chars: int = 0) -> list[dict]:
+                 max_paragraph_chars: int = DEFAULT_PARAGRAPH_CHARS,
+                 table_issues: list[dict] | None = None) -> list[dict]:
+    from documents.catalog.table_chunks import catalog_table_rows
+
     source_sha = hashlib.sha256(text.encode()).hexdigest()
     units = []
     # ★ 页级来源标记（阶段一问题 3）：段落依 source_span 关联前置最近标记，
@@ -170,23 +285,21 @@ def build_chunks(text: str, category: str = "", *,
         unverified = mark.group(2) == "scan" and (
             not state.startswith("verified=")
             or state.removeprefix("verified=") != _page_fingerprint(text[mark.end():next_start]))
-        page_marks.append((mark.end(), unverified))
+        quality = ""
+        if unverified:
+            quality = "扫描页 OCR 正文，未经人工核验"
+        elif state == "layout_unverified":
+            quality = "文字层版面结构未能可靠还原，需核对原页"
+        page_marks.append((mark.end(), quality))
 
-    def _ocr_unverified(start: int) -> bool:
-        state = False
-        for mark_end, unverified in page_marks:
+    def _page_quality(start: int) -> str:
+        state = ""
+        for mark_end, quality in page_marks:
             if mark_end <= start:
-                state = unverified
+                state = quality
             else:
                 break
         return state
-
-    def _segment_unverified(start: int, end: int) -> bool:
-        """段落级核验状态：段首状态 + **段内任一无核验页**（合并跨页段时取并集）。"""
-        if _ocr_unverified(start):
-            return True
-        return any(unverified for mark_end, unverified in page_marks
-                   if start < mark_end < end)
 
     # A regulation mentioning 毕业要求 is not a curriculum plan. Explicit source
     # category wins; infer only from actual plan headings when uncategorized.
@@ -197,17 +310,34 @@ def build_chunks(text: str, category: str = "", *,
     else:
         is_plan = bool(re.search(r"^#{1,6}\s*(?:[一二三四五六七八九十]+、)?(?:专业简介|教学进程计划表)", text, re.M))
     tables = table_spans(text)
-    for a, b, path in _sections(text, tables):
+    indexed_tables = list(catalog_table_rows(text, enumerate(tables, 1), page_matches, table_issues=table_issues))
+    for a, b, path, section_span in _sections(text, tables):
         sid = _id(source_sha, "section", a, b)
-        prose = prose_spans(text, a, b, tables)
+        plain_heading = _PLAIN_SECTION.match(text, a, b) if path else None
+        prose_start = plain_heading.end() if plain_heading and plain_heading[1].strip() == path[-1] else a
+        prose = prose_spans(text, prose_start, b, tables)
         base = {"heading_path": path, "category": category, "chunking_version": VERSION,
-                "source_sha256": source_sha, "section_parent_id": sid, "section_span": [a, b],
+                "source_sha256": source_sha, "section_parent_id": _id(source_sha, "section", *section_span),
+                "section_span": section_span,
                 "document_id": document_id, "version_id": version_id or source_sha,
                 "content_id": source_sha}
+        for _, (start, end), rows, caption in indexed_tables:
+            if not a <= start < b:
+                continue
+            table_id = _id(source_sha, 'table', start, end)
+            for row_number, body, auto_eligible, span_override in rows:
+                row_start, row_end = span_override or (start, end)
+                row_id = _id(table_id, row_number)
+                units.append({**base, 'chunk_id': row_id, 'parent_id': table_id,
+                              'source_span': [row_start, row_end], 'block_type': 'table',
+                              'table_id': table_id, 'row_id': row_id, 'row_number': row_number,
+                              'table_auto_eligible': auto_eligible,
+                              'text': f'{caption}\n{body}' if caption else body,
+                              'raw_text': text[row_start:row_end], 'review_flags': []})
         for x, y in prose:
             spans = [(x, y)]
             # Regulations keep the complete article, including conditions and consequences.
-            paragraph_mode = bool(is_plan and not (path and re.match(r"第.+条", path[-1])))
+            paragraph_mode = not (path and ARTICLE.match(path[-1]))
             if paragraph_mode:
                 spans = [(x+m.start(), x+m.end()) for m in re.finditer(
                     r"\S[\s\S]*?(?=\r?\n[ \t]*\r?\n|\Z)", text[x:y])]
@@ -218,7 +348,7 @@ def build_chunks(text: str, category: str = "", *,
                     if _PAGE_MARK.fullmatch(text[start:end].strip()):
                         continue
                     sub = re.match(r"(\d+)\.\d+", text[start:end])
-                    if sub and grouped and re.match(re.escape(sub[1])+r"\.", text[grouped[-1][0]:]):
+                    if is_plan and sub and grouped and re.match(re.escape(sub[1])+r"\.", text[grouped[-1][0]:]):
                         grouped[-1] = (grouped[-1][0], end)
                     else:
                         grouped.append((start, end))
@@ -263,7 +393,7 @@ def build_chunks(text: str, category: str = "", *,
                     # c) 短行续接：「通识选修课程5 学」←→「分，学科基础课程…」
                     #    前段最后一行短且无标点 → 该行被空行切断；后段以正文字符开头
                     last_line = tail.split("\n")[-1]
-                    return (len(last_line) <= 12
+                    return (is_plan and len(last_line) <= 12
                             and not any(ch in punct for ch in last_line)
                             and head[0] not in punct)
 
@@ -283,69 +413,43 @@ def build_chunks(text: str, category: str = "", *,
                 refined: list[tuple[int, int]] = []
                 for start, end in spans:
                     bounds = [start]
-                    current = _ocr_unverified(start)
-                    for mark_end, unverified in page_marks:
+                    current = _page_quality(start)
+                    for mark_end, quality in page_marks:
                         if not (start < mark_end < end):
                             continue
-                        if unverified != current:
+                        if quality != current:
                             bounds.append(mark_end)
-                            current = unverified
+                            current = quality
                     bounds.append(end)
                     refined.extend((bounds[i], bounds[i+1])
                                    for i in range(len(bounds)-1)
                                    if bounds[i] < bounds[i+1])
                 spans = refined
-            # ★ 人工审核可调的块上限：对**超长块**按句末标点再切，不动机读锚点。
-            #   默认 0 = 完全不改变原有切分；表格块在 prose 循环之外，不经过这里。
+            # 过长正文块按原文句界切分，表格行保持完整。
             if max_paragraph_chars:
                 spans = _split_long_spans(text, spans, int(max_paragraph_chars))
             for start, end in spans:
                 body_raw = text[start:end]
-                body = body_raw
-                if paragraph_mode:
-                    # 被误标成标题的正文行去掉 "#" 前缀（真标题留给 _strip_headings 剥除）：
-                #   · 行尾带句末标点 → 标题不会以句号结束（"## 元化教育课程8 学分。"）
-                #   · 行超长（> _MAX_HEADING_CHARS）→ 粘连/断句行（"## 11.2…有批判性"）
-                    body = re.sub(
-                        r"(?m)^#{1,6}\s+(?=(?:[^\n]*[。；！？]\s*$)"
-                        r"|(?:[^\n]{" + str(_MAX_HEADING_CHARS + 1) + r",}))", "", body)
-                    # 真标题与图注同段时（"## 八、课程先修后修关系图" + 图片占位），
-                    # 标题文本已在 heading_path 中——正文块里去掉这一行，避免标题进正文。
-                    if path:
-                        body = re.sub(
-                            r"(?m)^#{1,6}\s+" + re.escape((path[-1] or "").strip())
-                            + r"\s*$\n?", "", body)
-                # 合并后的跨页段落：移除段内页标记注释（机读边界，不是正文）。
-                if paragraph_mode and (_PAGE_MARK.search(body) or "\n\n" in body):
-                    body = _PAGE_MARK_INNER.sub("", body)
-                    # 跨页/跨段残留空行压缩为单换行
-                    body = re.sub(r"\n{2,}", "\n", body)
-                    # 中文行内换行拼接：PDF 视觉换行不是语义换行（"5 学\n分"→"5 学分"）
-                    body = re.sub(r"(?<=[\u4e00-\u9fa5，、；：？！0-9])\n"
-                                  r"(?=[\u4e00-\u9fa5，、；：？！0-9])", "", body)
-                # 粘连的「超长标题行」整行是正文：不得因剥标题而清空丢弃。
-                if not _strip_headings(body).strip():
+                body = _strip_headings(clean_source_prose(body_raw)).strip()
+                if not body:
                     continue
-                # 页标记注释是机读边界，不是正文块：跳过纯标记段。
-                if _PAGE_MARK.fullmatch(body.strip()):
-                    continue
-                # ★ 失败/未识别页的占位文本（scan_ocr 写入）不是文档正文：
-                #   保留可见（不静默丢页），但显式打标，模型不得当确定事实引用。
-                #   用 search：占位行可能与正文同段（规章制度类整节成块）。
-                placeholder = bool(_PAGE_PLACEHOLDER.search(body))
-                flags = []
-                if placeholder:
-                    flags.append("页面未成功识别的占位文本，非文档正文，需人工核对后替换或删除")
-                elif _segment_unverified(start, end):
-                    # 扫描页 OCR 正文：未经人工核验（阶段一问题 3）——正文条件、
-                    # 期限、规则与表格行组合回答时，双方各自的核验状态都不丢失。
-                    flags.append("扫描页 OCR 正文，未经人工核验")
+                if is_plan and paragraph_mode:
+                    body = re.sub(r"(?<=[\u4e00-\u9fa5，、0-9])\n+(?=[\u4e00-\u9fa5，、0-9])", "", body)
+                quality = _page_quality(start)
                 units.append({**base, "chunk_id": _id(sid, start, end), "parent_id": sid,
                               "source_span": [start, end], "block_type": "paragraph",
                               # raw_text = span 原文（引用回看/可重建校验用）；
                               # text = 清理后的检索表示（去页标记/伪标题、拼接行内换行）。
-                              "text": body, "raw_text": body_raw, "review_flags": flags})
+                              "text": body, "raw_text": body_raw,
+                              "review_flags": [quality] if quality else []})
+    units.sort(key=lambda unit: unit['source_span'][0])
+
+    def links(left, right):
+        return (left['block_type'] == right['block_type'] == 'paragraph'
+                and left['parent_id'] == right['parent_id']
+                and not any(left['source_span'][1] <= start < right['source_span'][0] for start, _ in tables))
+
     for i, unit in enumerate(units):
-        unit.update(chunk_idx=i, previous_id=units[i-1]["chunk_id"] if i else None,
-                    next_id=units[i+1]["chunk_id"] if i+1 < len(units) else None)
+        unit.update(chunk_idx=i, previous_id=units[i-1]["chunk_id"] if i and links(units[i-1], unit) else None,
+                    next_id=units[i+1]["chunk_id"] if i+1 < len(units) and links(unit, units[i+1]) else None)
     return units

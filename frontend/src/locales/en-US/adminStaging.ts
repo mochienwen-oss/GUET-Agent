@@ -33,6 +33,7 @@ const adminStaging: MessageSchema['adminStaging'] = {
     scanning: 'Scanning…',
     emptyNoBlocks: 'This document has no blocks to review.',
     emptyNoTypeBlocks: 'No blocks of this content type.',
+    sourceRow: 'Source row {n}',
     chipEdited: 'Edited',
     meta: '{chars} chars · page {page}',
     stateVerified: 'Approved',

@@ -74,6 +74,7 @@ class EmailNotificationDelivery(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
     preference_revision = Column(Integer, nullable=False)
     scheduled_date = Column(Date)
+    details = Column(JSON)
     status = Column(String(16), index=True, nullable=False)
     attempts = Column(Integer, default=0, nullable=False)
     updated_at = Column(DateTime, nullable=False)
@@ -393,6 +394,7 @@ def init_db():
     Base.metadata.create_all(bind=engine)
     _migrate_users()
     _migrate_sessions()
+    _migrate_email_deliveries()
     _migrate_documents()
     _migrate_messages()
     _migrate_memory_jobs()
@@ -406,6 +408,24 @@ def _migrate_sessions() -> None:
     with engine.begin() as conn:
         if "expires_at" not in {row["name"] for row in inspect(conn).get_columns("sessions")}:
             conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN expires_at TIMESTAMP NULL")
+
+
+def _migrate_email_deliveries() -> None:
+    from sqlalchemy import inspect
+    table = EmailNotificationDelivery.__tablename__
+    with engine.begin() as conn:
+        if "details" in {row["name"] for row in inspect(conn).get_columns(table)}:
+            return
+        conn.exec_driver_sql("ALTER TABLE email_notification_deliveries ADD COLUMN details JSON NULL")
+        # Model mode previously ignored these flags. Keep it active for any
+        # existing subscriber whose saved scheduled-mode flags were all off.
+        prefs = EmailNotificationPreference.__table__
+        active_model = prefs.select().with_only_columns(prefs.c.user_id, prefs.c.scheduled_sources).where(
+            prefs.c.enabled.is_(True), prefs.c.mode == "model")
+        for user_id, sources in conn.execute(active_model).all():
+            if not any((sources or {}).values()):
+                conn.execute(prefs.update().where(prefs.c.user_id == user_id).values(
+                    scheduled_sources={"notification": True, "todo": True, "exam": True}))
 
 
 def _migrate_budget() -> None:

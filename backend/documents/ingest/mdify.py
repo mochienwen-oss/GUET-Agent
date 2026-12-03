@@ -2,6 +2,7 @@
 #
 # 非 md 文件（txt/pdf/docx/html）先规范化为 Markdown：标题层级（# / ## / ###）
 # 会被切分器当作父块/小块的天然边界。
+import codecs
 import io
 import re
 import unicodedata
@@ -172,6 +173,24 @@ def fix_ocr_text(text: str) -> str:
     return re.sub(r"(?<=\d)一(?=\d)", "—", text)
 
 
+def _decode_text(content: bytes) -> str:
+    """Read UTF-8 (with optional BOM) or GB18030 without dropping input bytes."""
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        raise ValueError("当前不支持 UTF-16/32 文本，请另存为 UTF-8 后上传")
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if content.startswith(codecs.BOM_UTF8):
+            raise ValueError("文件带 UTF-8 BOM 但内容无法解码，请另存为 UTF-8 后上传") from None
+        try:
+            text = content.decode("gb18030")
+        except UnicodeDecodeError:
+            raise ValueError("无法识别文件编码，请另存为 UTF-8 后上传") from None
+    if "\x00" in text:
+        raise ValueError("文件包含空字符，请确认是文本文件并另存为 UTF-8")
+    return text
+
+
 def _convert(filename: str, content: bytes, ocr_images: bool = False) -> tuple[str, dict]:
     """按扩展名分派 → (markdown, stats)。to_markdown / to_markdown_report 共用。
 
@@ -183,11 +202,11 @@ def _convert(filename: str, content: bytes, ocr_images: bool = False) -> tuple[s
              "tables": 0, "images_kept": 0, "images_dropped": 0, "images_ocr": 0,
              "headings": {}, "source_type": source_type_of(filename)}
     if name.endswith(".md"):
-        md = content.decode("utf-8", "ignore")
+        md = _decode_text(content)
         empty["headings"] = _heading_counts(md)
         return md, empty
     if name.endswith(".txt"):
-        md = _plain_to_md(content.decode("utf-8", "ignore"))
+        md = _plain_to_md(_decode_text(content))
         empty["headings"] = _heading_counts(md)
         return md, empty
     if name.endswith(".pdf"):
@@ -208,12 +227,12 @@ def _convert(filename: str, content: bytes, ocr_images: bool = False) -> tuple[s
         # 收口：NFKC 归一化 + 噪音清理 + 按文字特征（第X章 / 一、）补出标题层级。
         # 公文 docx 常「加粗+手动放大字号」而不用 Word 的 Heading 样式，
         # 只靠样式名会得到零个标题 → 父子分块退化成按字数硬切。
-        md = _plain_to_md(_docx_to_md(content))
+        md = _plain_to_md(_docx_to_md(content, empty))
         empty["headings"] = _heading_counts(md)
         empty["source_type"] = "docx"
         return md, empty
     if name.endswith((".html", ".htm")):
-        md = _html_to_md(content.decode("utf-8", "ignore"))
+        md = _html_to_md(_decode_text(content))
         empty["headings"] = _heading_counts(md)
         return md, empty
     raise ValueError("仅支持 .txt / .md / .pdf / .docx / .html 文件")
@@ -271,7 +290,7 @@ def _is_noise(line: str) -> bool:
     return any(r.match(line) for r in _NOISE_RES)
 
 
-def _plain_to_md(text: str) -> str:
+def _plain_to_md(text: str, *, remove_noise: bool = True) -> str:
     """纯文本 → md：识别中文「章 / 条」结构为标题层级，并清理整行噪音。
 
     非标题行与空行原样保留，不破坏原有段落结构。
@@ -286,7 +305,7 @@ def _plain_to_md(text: str) -> str:
     out: list[str] = []
     for ln in _normalize(text).split("\n"):
         s = ln.strip()
-        if _is_noise(s):
+        if remove_noise and _is_noise(s):
             continue
         if not s:
             out.append("")
@@ -468,10 +487,17 @@ def _docx_tc_key(tc) -> str:
 
 def _docx_table_to_md(table) -> str:
     """DOCX XML identity -> explicit HTML spans; keep source cell line breaks."""
+    from docx.oxml.ns import qn
+
     from documents.ingest.pdfextract import _table_to_md
 
     rows, keys, locations = [], [], {}
+    header_rows = 0
     for r, row in enumerate(table.rows):
+        if r == header_rows:
+            header = row._tr.find("w:trPr/w:tblHeader", row._tr.nsmap)
+            if header is not None and header.get(qn("w:val"), "1") not in {"0", "false", "off"}:
+                header_rows += 1
         rows.append([c.text or "" for c in row.cells])
         keys.append([_docx_tc_key(c._tc) for c in row.cells])
         if any(not key for key in keys[-1]):
@@ -481,7 +507,7 @@ def _docx_table_to_md(table) -> str:
     boxes = {key: (min(c for r, c in positions), min(r for r, c in positions),
                    max(c for r, c in positions)+1, max(r for r, c in positions)+1)
              for key, positions in locations.items()}
-    return _table_to_md(rows, [[boxes[key] for key in row] for row in keys])
+    return _table_to_md(rows, [[boxes[key] for key in row] for row in keys], header_rows=header_rows)
 
 
 def _docx_iter_blocks(document):
@@ -509,7 +535,36 @@ def _docx_para_images(para) -> int:
     return len(para._p.findall(".//" + qn("w:drawing"))) + len(para._p.findall(".//" + qn("w:pict")))
 
 
-def _docx_to_md(content: bytes) -> str:
+def _docx_heading_level(paragraph) -> int:
+    """Use Word outline levels, including built-in and localized heading styles."""
+    from docx.oxml.ns import qn
+
+    def outline(properties):
+        element = properties.find(qn("w:outlineLvl")) if properties is not None else None
+        value = element.get(qn("w:val"), "") if element is not None else ""
+        if not re.fullmatch(r"[0-9]", value):
+            return None
+        return 0 if value == "9" else min(int(value) + 1, 6)
+
+    direct = outline(paragraph._p.pPr)
+    if direct is not None:
+        return direct
+    style = paragraph.style
+    while style is not None:
+        declared = outline(style.element.pPr)
+        if declared is not None:
+            return declared
+        for cue in (style.style_id or "", style.name or ""):
+            if cue.casefold() in {"title", "标题", "標題"}:
+                return 1
+            heading = re.fullmatch(r"(?:heading|标题|標題)\s*([1-9])", cue, re.I)
+            if heading:
+                return min(int(heading[1]), 6)
+        style = style.base_style
+    return 0
+
+
+def _docx_to_md(content: bytes, stats: dict | None = None) -> str:
     """Word → Markdown（保留图表在原文中的位置）。
 
     输出会被 `to_markdown` 再包一层 `_plain_to_md` 收口，所以这里只管结构，
@@ -527,6 +582,8 @@ def _docx_to_md(content: bytes) -> str:
             md = _docx_table_to_md(block)
             if md:
                 parts.append(md)
+                if stats is not None:
+                    stats["tables"] += 1
             continue
 
         # 段落：先处理内嵌图片
@@ -536,15 +593,8 @@ def _docx_to_md(content: bytes) -> str:
         text = (block.text or "").strip()
         if not text:
             continue
-        style = (block.style.name or "").lower()
-        if "title" in style or "heading 1" in style or "标题 1" in style:
-            parts.append(f"# {text}")
-        elif "heading 2" in style or "标题 2" in style:
-            parts.append(f"## {text}")
-        elif "heading 3" in style or "标题 3" in style:
-            parts.append(f"### {text}")
-        else:
-            parts.append(text)
+        level = _docx_heading_level(block)
+        parts.append(f"{'#' * level} {text}" if level else text)
 
     return "\n\n".join(parts)
 

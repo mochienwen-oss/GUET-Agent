@@ -54,15 +54,71 @@ def _is_terminal(line: str) -> bool:
 # 网页外壳的高频词。公文的封面页常把「网页导航 + 日期栏 + 搜索框」排成一张
 # 看起来规整的表，形状校验（≥2 行 ≥2 列）拦不住它，只能按内容认。
 _WEB_CHROME = ("信息公开年报", "请输入关键字", "【关闭】", "首页 |", "首页｜")
+_PRINT_TIMESTAMP = re.compile(r"^\d{4}/\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2}$")
+_PRINT_URL = re.compile(r"https?://\S+", re.I)
+_PRINT_PAGE = re.compile(r"\d+/\d+")
+_WEB_DATE = re.compile(r"^\d{4}年\d{1,2}月\d{1,2}日\s*星期[一二三四五六日天]")
+_WEB_NAV = {"首页", "|", "信息公开年报", "请输入关键字"}
+_PARTIAL_LABEL = re.compile(r"^(?:表\s*[\d一二三四五六七八九十]+|第\s*[一二三四五六七八九十百零\d]+\s*[章节条])$")
 
 
-def _table_to_md(rows: list, cells: list | None = None) -> str:
+def _web_chrome_table(values) -> bool:
+    flat = " ".join(str(value or "") for value in values)
+    return sum(marker in flat for marker in _WEB_CHROME) >= 2
+
+
+def _print_chrome(blocks, height: float) -> set:
+    """Remove site controls only on pages that show a browser print footer."""
+    lines = [(ln["bbox"], "".join(sp.get("text", "") for sp in ln.get("spans", [])).strip())
+             for block in blocks for ln in block.get("lines", [])]
+    footer = [(box, text) for box, text in lines if box[1] >= height * .95]
+    urls = {box for box, text in footer if _PRINT_URL.fullmatch(text)}
+    counters = {box for box, text in footer if _PRINT_PAGE.fullmatch(text)}
+    if not urls or not counters:
+        return set()
+
+    # Print timestamps occupy a separate top strip; body can begin immediately below it.
+    discard = urls | counters
+    discard.update(box for box, text in lines if box[3] <= height * .04
+                   and _PRINT_TIMESTAMP.fullmatch(text))
+    nav = [(box, text) for box, text in lines if box[3] <= height * .25 and text in _WEB_NAV]
+    if {"信息公开年报", "请输入关键字"} <= {text for _, text in nav}:
+        top, bottom = min(box[1] for box, _ in nav), max(box[3] for box, _ in nav)
+        discard.update(box for box, _ in nav)
+        discard.update(box for box, text in lines if top <= box[1] <= bottom and _WEB_DATE.match(text))
+    closes = {box for box, text in lines if text == "【关闭】"}
+    brand = {box for box, text in lines if text.endswith("大学信息公开网")
+             and any(close[3] <= box[1] for close in closes)}
+    if brand:
+        discard.update(closes | brand)
+    return discard
+
+
+def _render_table_grid(origins, covered, row_count, column_count, *, header_rows=0) -> str:
+    import html
+
+    out = ["<table>"]
+    for r in range(row_count):
+        out.append("<tr>")
+        for c in range(column_count):
+            if (r, c) in origins:
+                rs, cs, value = origins[r, c]
+                value = html.escape(value).replace("\n", "<br>")
+                tag = "th" if r < header_rows else "td"
+                out.append(f'<{tag} rowspan="{rs}" colspan="{cs}">{value}</{tag}>')
+            elif (r, c) not in covered:
+                raise ValueError("PDF 表格网格存在未覆盖位置，需要人工确认")
+        out.append("</tr>")
+    return "\n".join(out + ["</table>"])
+
+
+def _table_to_md(rows: list, cells: list | None = None, *, header_rows: int = 0) -> str:
     """PDF grid -> HTML with explicit geometry spans and original line breaks."""
     import html
-    if len(rows) < 2 or max(map(len, rows), default=0) < 2:
+    min_columns = 1 if header_rows else 2
+    if len(rows) < 2 or max(map(len, rows), default=0) < min_columns:
         return ""
-    flat = " ".join(str(c or "") for row in rows for c in row)
-    if sum(w in flat for w in _WEB_CHROME) >= 2:
+    if _web_chrome_table(cell for row in rows for cell in row):
         return ""
     if not cells:
         return "<table>" + "".join("<tr>" + "".join(
@@ -85,18 +141,7 @@ def _table_to_md(rows: list, cells: list | None = None) -> str:
             value = rows[r][c] if r < len(rows) and c < len(rows[r]) else ""
             origins[rr, cc] = (rs, cs, str(value or ""))
             covered.update((y, x) for y in range(rr, rr+rs) for x in range(cc, cc+cs))
-    out = ["<table>"]
-    for r in range(len(ys)-1):
-        out.append("<tr>")
-        for c in range(len(xs)-1):
-            if (r, c) in origins:
-                rs, cs, value = origins[r, c]
-                value = html.escape(value).replace("\n", "<br>")
-                out.append(f'<td rowspan="{rs}" colspan="{cs}">{value}</td>')
-            elif (r, c) not in covered:
-                raise ValueError("PDF 表格网格存在未覆盖位置，需要人工确认")
-        out.append("</tr>")
-    return "\n".join(out + ["</table>"])
+    return _render_table_grid(origins, covered, len(ys) - 1, len(xs) - 1, header_rows=header_rows)
 
 
 def _cluster_axis(values, tol: float = 0.6) -> list:
@@ -108,21 +153,32 @@ def _cluster_axis(values, tol: float = 0.6) -> list:
     return out
 
 
-def _table_to_md_geometry(page, tb) -> str:
-    """按单元格真实矩形逐格取字，生成带 rowspan/colspan 的 HTML。
+def _cell_text(rect, lines) -> str:
+    """Only use characters centered inside this cell, in source line order."""
+    x0, y0, x1, y1 = rect
+    values = []
+    for line in lines:
+        left, top, right, bottom = line["bbox"]
+        if right <= x0 or left >= x1 or bottom <= y0 or top >= y1:
+            continue
+        chars = []
+        for span in line["spans"]:
+            for char in span["chars"]:
+                left, top, right, bottom = char["bbox"]
+                if x0 <= (left + right) / 2 < x1 and y0 <= (top + bottom) / 2 < y1:
+                    chars.append(char["c"])
+        value = "".join(chars).strip()
+        if value:
+            values.append(value)
+    return "\n".join(values)
 
-    不能用 tb.extract() 的二维数组给格子填字：它返回的是逻辑行，而合并单元格、
-    竖排表头会把一个物理格拆成多个逻辑行（例如「学时比例」变成「学时比」「例%」），
-    拿逻辑行下标去索引物理网格必然错位。
 
-    这里只信任 tb.rows[*].cells 的矩形：先按矩形边界聚类出物理行列，再对每个
-    唯一矩形调用 page.get_textbox()。每个格的文字来自它自己的几何区域，因此
-    合并格、竖排格、跨页断行都不需要额外猜测。
+def _table_to_md_geometry(tb, lines) -> str:
+    """从单元格真实矩形取字，保留物理行列和合并范围。
+
+    get_textbox 会把边界稍有重叠的字一起取入。按字形中心归属单元格，
+    避免把上一行的排名或表后正文里的缩写混入评分值。
     """
-    import html
-
-    import pymupdf as fitz
-
     cells = [row.cells for row in tb.rows]
     if not cells:
         return _table_to_md(tb.extract(), cells)
@@ -157,24 +213,87 @@ def _table_to_md_geometry(page, tb) -> str:
         cs = index_of(rect[2], xs) - cc
         if rs <= 0 or cs <= 0 or (rr, cc) in origins:
             continue
-        value = page.get_textbox(fitz.Rect(rect))
-        value = re.sub(r"[ \t]*\n[ \t]*", "\n", value).strip()
+        value = _cell_text(rect, lines)
         origins[rr, cc] = (rs, cs, value)
         covered.update((y, x) for y in range(rr, rr + rs)
                        for x in range(cc, cc + cs))
 
-    out = ["<table>"]
-    for r in range(len(ys) - 1):
-        out.append("<tr>")
-        for c in range(len(xs) - 1):
-            if (r, c) in origins:
-                rs, cs, value = origins[r, c]
-                value = html.escape(value).replace("\n", "<br>")
-                out.append(f'<td rowspan="{rs}" colspan="{cs}">{value}</td>')
-            elif (r, c) not in covered:
-                raise ValueError("PDF 表格网格存在未覆盖位置，需要人工确认")
-        out.append("</tr>")
-    return "\n".join(out + ["</table>"])
+    if _web_chrome_table(value for _, _, value in origins.values()):
+        return ""
+    return _render_table_grid(origins, covered, len(ys) - 1, len(xs) - 1)
+
+
+def _table_signature(table):
+    if table.header.external:
+        return ()
+    labels = tuple(re.sub(r"\s+", "", label or "") for label in table.header.names)
+    if not labels or not all(labels) or len(labels) != len(set(labels)) or not all(table.header.cells):
+        return ()
+    columns = tuple(tuple(round(x, 1) for x in (cell[0], cell[2])) for cell in table.header.cells)
+    return labels, columns
+
+
+def _table_items(page, stats, chrome):
+    """Keep successful grids when an adjacent candidate is malformed."""
+    import html
+    import pymupdf
+
+    tables = page.find_tables().tables
+    if not tables:
+        return [], []
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    lines = sorted((line for block in page.get_text("rawdict", flags=flags)["blocks"]
+                    for line in block.get("lines", [])),
+                   key=lambda line: (line["bbox"][1], line["bbox"][0]))
+    items, boxes = [], []
+    strict_tables = None
+    for table in tables:
+        bbox = tuple(table.bbox)
+        signature = ()
+        if chrome and _web_chrome_table(value for row in table.extract() for value in row):
+            # A browser's enclosing border can make this candidate cover the
+            # whole article. Only the line-level chrome filter removes text.
+            if stats is not None:
+                stats["tables_chrome"] = stats.get("tables_chrome", 0) + 1
+            continue
+        try:
+            md = _table_to_md_geometry(table, lines)
+            if md:
+                signature = _table_signature(table)
+        except ValueError as exc:
+            # Colored text boxes in diagonal headers can be detected as extra cells.
+            # The strict strategy omits non-stroked rectangles and keeps real borders.
+            if strict_tables is None:
+                strict_tables = page.find_tables(strategy="lines_strict").tables
+            candidates = [candidate for candidate in strict_tables
+                          if _bbox_inside(candidate.bbox, bbox, tol=3)
+                          and pymupdf.Rect(candidate.bbox).get_area() >= pymupdf.Rect(bbox).get_area() * .6]
+            md = ""
+            if len(candidates) == 1:
+                candidate = candidates[0]
+                try:
+                    md = _table_to_md_geometry(candidate, lines)
+                    if md:
+                        bbox, signature = tuple(candidate.bbox), _table_signature(candidate)
+                except ValueError:
+                    pass
+            if not md:
+                # Preserve the text for review while withholding its uncertain field mapping.
+                raw = html.escape(_cell_text(bbox, lines)).replace("\n", "<br>")
+                md = f'<table data-layout-unverified="1"><tr><td>{raw}</td></tr></table>'
+                if stats is not None:
+                    stats.setdefault("table_issues", []).append({
+                        "page": page.number + 1, "bbox": bbox, "reason": str(exc),
+                    })
+        if not md:
+            if stats is not None:
+                stats["tables_rejected"] = stats.get("tables_rejected", 0) + 1
+            continue
+        boxes.append(bbox)
+        items.append(("table", bbox[1], md, bbox, signature))
+        if stats is not None:
+            stats["tables"] = stats.get("tables", 0) + 1
+    return items, boxes
 
 
 def _join(a: str, b: str) -> str:
@@ -198,13 +317,15 @@ def _bbox_inside(inner, outer, tol: float = 2.0) -> bool:
             and inner[1] >= outer[1] - tol and inner[3] <= outer[3] + tol)
 
 
-def _body_font_size(doc_blocks) -> float:
-    """按字符数加权取众数字号，作为「正文基准」。"""
+def _body_font_size(doc_blocks, table_boxes=()) -> float:
+    """按表外文字的字符数加权取众数字号。"""
     sizes: Counter = Counter()
     for b in doc_blocks:
         if b.get("type") != 0:
             continue
         for ln in b.get("lines", []):
+            if any(_bbox_inside(ln["bbox"], box) for box in table_boxes):
+                continue
             for sp in ln.get("spans", []):
                 t = (sp.get("text") or "").strip()
                 if t:
@@ -291,7 +412,7 @@ def _ocr_figure(page, bbox) -> str:
 
 def _page_items(page, body_hint: float | None = None, repeated: set | None = None,
                 band: float = 0.12, ocr_images: bool = False, stats: dict | None = None):
-    """把一页拆成带纵坐标的条目：("table"|"image"|"line", y, text[, size])。
+    """提取页面条目。正文行额外保留字号和外接矩形。
 
     stats 非 None 时，顺带把「丢掉了什么」记进去（供 audit_parse.py 与入库前置门用）。
     ★ 这个函数原来的问题是**丢弃是静默的**——图片被尺寸门槛挡掉、表格被判成网页导航，
@@ -301,32 +422,10 @@ def _page_items(page, body_hint: float | None = None, repeated: set | None = Non
     page_area = height * width
     repeated = repeated or set()
 
-    items: list[tuple] = []
-
-    # 表格：先取出来，稍后把它覆盖范围内的文字行丢掉，避免同一份内容出现两次
-    table_boxes: list[list[float]] = []
-    try:
-        for tb in page.find_tables().tables:
-            bbox = list(tb.bbox)
-            md = _table_to_md_geometry(page, tb)
-            if not md:
-                if stats is not None:
-                    stats["tables_rejected"] = stats.get("tables_rejected", 0) + 1
-                continue
-            # 边缘带里、且每页都出现的「表格」其实是网页导航条
-            if _in_band(bbox, height, band) and _fingerprint(md) in repeated:
-                if stats is not None:
-                    stats["tables_chrome"] = stats.get("tables_chrome", 0) + 1
-                continue
-            table_boxes.append(bbox)
-            items.append(("table", bbox[1], md))
-            if stats is not None:
-                stats["tables"] = stats.get("tables", 0) + 1
-    except Exception as exc:
-        raise ValueError("PDF 表格解析失败，未退回丢失结构的纯文本") from exc
-
     blocks = page.get_text("dict")["blocks"]
-    body = body_hint or _body_font_size(blocks)
+    chrome = _print_chrome(blocks, height)
+    items, table_boxes = _table_items(page, stats, chrome)
+    body = body_hint or _body_font_size(blocks, table_boxes)
     # 这页文字层的字数（用来判断「是不是扫描页」）
     page_text_len = sum(len(s.get("text", "")) for b in blocks if b.get("type") == 0
                         for ln in b.get("lines", []) for s in ln.get("spans", []))
@@ -371,7 +470,7 @@ def _page_items(page, body_hint: float | None = None, repeated: set | None = Non
         for ln in b.get("lines", []):
             spans = ln.get("spans", [])
             text = "".join(sp.get("text", "") for sp in spans).strip()
-            if not text:
+            if not text or ln["bbox"] in chrome:
                 continue
             # ★ 只在**页面上下边缘带**里才把纯数字行当页码丢弃。
             #   原实现无条件丢弃「孤零零的数字行」，实测把培养方案封面专业信息条里的
@@ -386,13 +485,72 @@ def _page_items(page, body_hint: float | None = None, repeated: set | None = Non
             if any(_bbox_inside(ln["bbox"], tb) for tb in table_boxes):
                 continue                            # 已在表格里出现过了
             size = max((float(sp.get("size", body)) for sp in spans), default=body)
-            items.append(("line", ln["bbox"][1], text, size))
+            # The longest span tracks the line better than a displaced leading glyph.
+            baseline = max(spans, key=lambda sp: len(sp.get("text", "")))["origin"][1]
+            items.append(("line", baseline, text, size, ln["bbox"]))
 
     return items, body
 
 
-def _emit(items, body: float) -> str:
-    """把条目按纵坐标排好，合并被强制换行拆散的段落和标题，输出 markdown。"""
+def _reading_groups(items, width):
+    """Use column order only for a text-only page with a clear central gutter."""
+    ordered = sorted(items, key=lambda item: (round(item[1], 1), item[4][0] if item[0] == "line" else 0))
+    if any(item[0] != "line" for item in ordered):
+        return [ordered]
+    center, gap = width / 2, width * 0.015
+    left, right, spanning = [], [], []
+    for item in ordered:
+        x0, _, x1, _ = item[4]
+        if x1 <= center - gap:
+            left.append(item)
+        elif x0 >= center + gap:
+            right.append(item)
+        else:
+            spanning.append(item)
+    if min(len(left), len(right)) < 2:
+        return [ordered]
+    top = min(left[0][1], right[0][1])
+    bottom = max(item[4][3] for item in left + right)
+    overlap_start = max(left[0][1], right[0][1])
+    overlap_end = min(max(item[4][3] for item in group) for group in (left, right))
+    if overlap_end <= overlap_start or any(top <= item[1] < bottom for item in spanning):
+        return [ordered]
+    before = [item for item in spanning if item[1] < top]
+    after = [item for item in spanning if item[1] >= bottom]
+    return [before, left, right, after]
+
+
+def _caption_line(item, next_item, width: float) -> bool:
+    if next_item is None or next_item[0] != "table":
+        return False
+    text, size, (left, _, right, bottom) = item[2:]
+    table_top = next_item[1]
+    return (0 <= table_top - bottom <= size * 1.5 and len(text) <= 42
+            and abs((left + right) / 2 - width / 2) <= width * .055
+            and not _is_terminal(text))
+
+
+def _join_label_fragments(items):
+    """Join fragments of one native heading, numbered article or caption by baseline."""
+    joined = []
+    merging = False
+    for item in items:
+        if merging and item[0] == "line":
+            _, y, prefix, size, (x0, y0, x1, y1) = joined[-1]
+            a, b, c, d = item[4]
+            if 0 <= a - x1 <= size * 2 and abs(y - item[1]) <= size * .12:
+                separated = _PARTIAL_LABEL.fullmatch(prefix) and not prefix.endswith("条")
+                text = f"{prefix} {item[2]}" if separated else _join(prefix, item[2])
+                joined[-1] = ("line", y, text, max(size, item[3]),
+                              (x0, min(y0, b), c, max(y1, d)))
+                continue
+        joined.append(item)
+        merging = item[0] == "line" and bool(_PARTIAL_LABEL.fullmatch(item[2]))
+    return joined
+
+
+def _emit(items, body: float, width: float) -> str:
+    """按给定阅读顺序合并换行处的段落和标题，输出 Markdown。"""
     out: list[str] = []
     buf = ""          # 正在累积的段落
 
@@ -402,7 +560,8 @@ def _emit(items, body: float) -> str:
             out.append(buf)
             buf = ""
 
-    for it in sorted(items, key=lambda x: x[1]):
+    items = _join_label_fragments(items)
+    for index, it in enumerate(items):
         kind, text = it[0], it[2]
 
         if kind in ("table", "image"):
@@ -411,6 +570,11 @@ def _emit(items, body: float) -> str:
             continue
 
         size = it[3] if len(it) > 3 else body
+        next_item = items[index + 1] if index + 1 < len(items) else None
+        if _caption_line(it, next_item, width):
+            flush()
+            out.append(text)
+            continue
         is_heading = (size >= body * 1.12 and len(text) <= 40) or _is_heading_text(text)
 
         if is_heading:
@@ -499,6 +663,17 @@ def _heading_counts(md: str) -> dict:
     return dict(c)
 
 
+def _mark_table_continuation(groups, previous_table, height):
+    first_group = next((group for group in groups if group), [])
+    if not first_group or previous_table is None:
+        return
+    first = first_group[0]
+    if (first[0] == "table" and first[1] <= height * .2
+            and first[4] and first[4] == previous_table[4]):
+        first_group[0] = (first[0], first[1], first[2].replace("<table>", '<table data-continues="1">', 1),
+                          first[3], first[4])
+
+
 def to_markdown_pages(content: bytes, ocr_images: bool = False,
                       page_errors: dict | None = None) -> tuple[list[str], dict]:
     """逐页产出 markdown（与 PDF 页码一一对应，纯扫描页为 ""）+ stats。
@@ -526,6 +701,7 @@ def to_markdown_pages(content: bytes, ocr_images: bool = False,
         #   「大于正文×1.12」的标题——培养方案标题数从 18 涨到 124，还把封面信息条
         #   粘进了文档标题。逐页自算反而自校准：散文页的众数就是散文字号。
         err_sink = page_errors if page_errors is not None else stats.setdefault("page_parse_errors", {})
+        previous_table = None
         for pi, page in enumerate(pages):
             n = len((page.get_text() or "").strip())
             stats["text_chars"] += n
@@ -538,11 +714,17 @@ def to_markdown_pages(content: bytes, ocr_images: bool = False,
                                           ocr_images=ocr_images, stats=stats)
                 if n < _TEXT_LAYER_MIN and any(item[0] == "image" for item in items):
                     stats.setdefault("unprocessed_scan_pages", []).append(pi+1)
-                text = _emit(items, body)
+                groups = _reading_groups(items, page.rect.width)
+                _mark_table_continuation(groups, previous_table, page.rect.height)
+                last = next((group[-1] for group in reversed(groups) if group), None)
+                previous_table = (last if last and last[0] == "table"
+                                  and last[3][3] >= page.rect.height * .8 else None)
+                text = "\n\n".join(part for group in groups if (part := _emit(group, body, page.rect.width)))
             except Exception as error:
                 # 单页版面/表格解析失败：只牺牲该页（置空 + 记录原因），不连坐整文档。
                 # 调用方（scan_ocr）据此把该页退回纯文本层并给出可见占位。
                 text = ""
+                previous_table = None
                 err_sink[pi + 1] = f"{type(error).__name__}: {error}"
             page_mds.append(text)
     finally:

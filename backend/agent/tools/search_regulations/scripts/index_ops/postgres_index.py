@@ -19,18 +19,27 @@ class PostgresIndex:
             return '', {}
         if filter_.should or filter_.must_not or filter_.min_should:
             raise ValueError('当前索引不支持该过滤条件')
-        constraints = {}
+        constraints, predicates, params = {}, [], {}
         for condition in filter_.must or []:
-            if not getattr(condition, 'key', None) or getattr(condition, 'match', None) is None:
-                raise ValueError('当前索引仅支持字段等值过滤')
-            match = condition.match
-            if not hasattr(match, 'value'):
-                raise ValueError('当前索引仅支持字段等值过滤')
-            constraints[condition.key] = match.value
-        if not constraints:
-            return '', {}
-        return f' AND {alias}.payload @> CAST(:payload_filter AS jsonb)', {
-            'payload_filter': json.dumps(constraints, ensure_ascii=False)}
+            key = getattr(condition, 'key', None)
+            match = getattr(condition, 'match', None)
+            if not key or match is None:
+                raise ValueError('当前索引仅支持字段等值与列表过滤')
+            if hasattr(match, 'value'):
+                constraints[key] = match.value
+            elif hasattr(match, 'any'):
+                alternatives = []
+                for value in match.any:
+                    name = f'payload_match_{len(params)}'
+                    params[name] = json.dumps({key: value}, ensure_ascii=False)
+                    alternatives.append(f'{alias}.payload @> CAST(:{name} AS jsonb)')
+                predicates.append('(' + ' OR '.join(alternatives) + ')' if alternatives else 'FALSE')
+            else:
+                raise ValueError('当前索引仅支持字段等值与列表过滤')
+        if constraints:
+            params['payload_filter'] = json.dumps(constraints, ensure_ascii=False)
+            predicates.append(f'{alias}.payload @> CAST(:payload_filter AS jsonb)')
+        return ''.join(f' AND {part}' for part in predicates), params
 
     def collection_exists(self, collection_name):
         with self.engine.connect() as conn:

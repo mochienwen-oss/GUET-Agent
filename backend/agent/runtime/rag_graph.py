@@ -94,7 +94,7 @@ def _retrieve_node(state):
         rev = None
     key = None
     if rev is not None:
-        key = "rag:retrieve:prose:%s:%s" % (rev, hashlib.sha256(
+        key = "rag:retrieve:ranked:%s:%s" % (rev, hashlib.sha256(
             (state["question"] or "").encode("utf-8")).hexdigest()[:16])
         cached = redis_cache.cache_get(key)
         if cached is not None:
@@ -113,9 +113,8 @@ def _retrieve_node(state):
 def _assemble_node(state):
     from database.db import SessionLocal
     budget = settings.max_context_chars
-    selected = EA.select_by_budget(state["children"], budget)
     with SessionLocal() as db:
-        units = EA.assemble_evidence(selected, budget, db)
+        units = EA.assemble_evidence(state["children"], budget, db)
     state["units"] = units
     state["evidence"] = EA.evidence_message(units)
     return state

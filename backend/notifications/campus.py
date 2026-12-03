@@ -51,12 +51,14 @@ def school_error_status(error):
     return "needs_login" if error.status_code in (401, 403, 428) else "failed"
 
 
-def read_portal_events(session_token, enabled_at, now):
+def read_portal_events(session_token, enabled_at, now, *, selected=("notification", "todo")):
     sources = {}
     for source, fetch, normalize in (
         ("notification", lambda token: tronclass.raw_notifications(token, limit=50), tronclass.notification_item),
         ("todo", tronclass.raw_todos, tronclass.todo_item),
     ):
+        if source not in selected:
+            continue
         try:
             rows = [normalize(item) for item in fetch(session_token)]
             sources[source] = ("ok", portal_events(source, rows, enabled_at, now))

@@ -1,11 +1,12 @@
 # indexing.py —— 向量库：Qdrant 连接 + bge embedding + 文档入库/删除/重建/分块/预览
-# 章节/条款父级溯源 + 完整表格行证据；不再按字符长度切分。
+# 章节、条款和已审核的表格行都保留原文位置。
 # 检索、精排与证据门在 retrieval.py。
 import os
 import re
 import hashlib
 from typing import TYPE_CHECKING
 from documents.catalog.document_availability import writer_lock, mutation
+from documents.catalog.table_chunks import TABLE_PROOF_FIELDS, table_index_proof
 
 from qdrant_client import QdrantClient, models
 
@@ -56,38 +57,17 @@ def _get_encoder() -> "SentenceTransformer":
     return _encoder
 
 
-# ⚠️ 这里**故意没有** bge-m3 的 SparseEncoder。
-#   它是 bge-m3 自带的稀疏头，但本机跑不动：dense + sparse 两份 bge-m3 同时驻留会把
-#   8G 显存/15G 内存吃穿（进程直接消失，连异常都没有），退到 CPU 则实测 2.3s/块、
-#   全量入库要 117 分钟。稀疏路改用自建 BM25 权重（同目录 bm25.py）：
-#   信号更准、全量分词秒级、且不需要第二个模型。
-#   如果将来换到大显存机器想开回来，把 _encode_sparse 换回 SparseEncoder 即可，
-#   Qdrant 侧的 named vector / RRF 融合都不用改。
-
-
 def _encode_sparse(texts: list[str]) -> list:
-    """批量稀疏编码（自建 BM25 权重，见同目录 bm25.py）。
-
-    ⚠️ 这里**不是** bge-m3 的稀疏输出。实测本机跑不动 dense + sparse 两份 bge-m3：
-      8G 显存/15G 内存会吃穿（进程直接消失，连异常都没有），退到 CPU 则 2.3s/块、
-      全量 117 分钟。BM25 给的「精确词面」信号更好也更便宜（全量分词秒级）。
-
-    词表必须**先**由 build_bm25_vocab() 建好并落盘：doc 侧要 idf，
-    而 idf 是全语料统计量，不能在单篇入库时现算。
-    """
+    """Use the current BM25 vocabulary if present; first publish creates it."""
     from agent.tools.search_regulations.scripts.index_ops import bm25
 
     vocab = bm25.load_vocab()
     if vocab is None:
-        raise RuntimeError(
-            "缺少 BM25 词表（model/bm25_vocab.json）。入库后 _refresh_sparse 会自动重建；"
-            "手动重建：python -c \"import sys;sys.path.insert(0,'backend');"
-            "import agent.tools.search_regulations.tool as t;"
-            "t.build_bm25_vocab(['<md 目录>'])\"")
+        return [None] * len(texts)
     out = []
-    for t in texts:
-        idx, vals = bm25.doc_vector(t, vocab)
-        out.append(models.SparseVector(indices=idx, values=vals) if idx else None)
+    for text in texts:
+        indices, values = bm25.doc_vector(text, vocab)
+        out.append(models.SparseVector(indices=indices, values=values) if indices else None)
     return out
 
 
@@ -156,6 +136,52 @@ def _build_index_units(text: str, category: str = "",
     return build_chunks(text, category, document_id=document_id)
 
 
+def _evidence_type_filter():
+    return models.FieldCondition(key="block_type", match=models.MatchAny(any=["paragraph", "table"]))
+
+
+def _is_indexed_evidence(payload: dict) -> bool:
+    block_type = payload.get("block_type")
+    if block_type == "paragraph":
+        return True
+    if block_type != "table":
+        return False
+    return any(isinstance(payload.get(field), str) and re.fullmatch(r"[0-9a-f]{64}", payload[field])
+               for field in TABLE_PROOF_FIELDS)
+
+
+def _approved_index_units(text: str, units: list[dict], document_id: int, *,
+                          review_policy: dict[str, str] | None = None,
+                          auto_quality: bool = False) -> list[dict]:
+    from documents.review.rulings_store import chunk_decisions, chunk_review_sha
+
+    decisions = chunk_decisions()
+    source_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    accepted = []
+    for unit in units:
+        kind = unit.get("block_type")
+        if kind not in ("paragraph", "table"):
+            continue
+        if kind == "table" and (unit.get("source_sha256") != source_sha or unit.get("review_flags")):
+            continue
+        review_sha = chunk_review_sha(unit)
+        action = decisions.get(review_sha, {}).get("action")
+        if action is None and kind == "paragraph" and review_policy:
+            original_sha = review_policy.get(unit.get("chunk_id"))
+            action = decisions.get(original_sha, {}).get("action")
+        if action == "reject" or (review_policy is not None and action != "verify"):
+            continue
+        if kind == "table":
+            proof = table_index_proof(unit, action, review_sha, auto_quality=auto_quality)
+            if proof is None:
+                continue
+            unit = dict(unit, **{proof[0]: proof[1]})
+        elif auto_quality and unit.get("review_flags") and action != "verify":
+            continue
+        accepted.append(dict(unit, document_id=document_id))
+    return accepted
+
+
 def _delete_vectors(client: QdrantClient, document_id: int) -> None:
     """删除某文档在 Qdrant 中的全部向量（按 payload.document_id 过滤）。"""
     client.delete(
@@ -171,6 +197,11 @@ def _delete_vectors(client: QdrantClient, document_id: int) -> None:
     )
 
 
+def _index_text(title: str, heading_path: list[str], text: str) -> str:
+    heading = " / ".join(citations.clean_path(heading_path, title))
+    return f"《{title}》\n" + (heading + "\n" if heading else "") + text
+
+
 def _refresh_sparse():
     """Recompute the shared sparse feature space during closed maintenance.
 
@@ -184,12 +215,10 @@ def _refresh_sparse():
     rows, offset = [], None
     while True:
         records, offset = client.scroll(collection_name=settings.qdrant_collection,
-                                         scroll_filter=models.Filter(must=[models.FieldCondition(
-                                             key="block_type", match=models.MatchValue(value="paragraph")
-                                         )]),
+                                         scroll_filter=models.Filter(must=[_evidence_type_filter()]),
                                          limit=512, offset=offset,
                                          with_payload=True, with_vectors=False)
-        rows.extend(records)
+        rows.extend(row for row in records if _is_indexed_evidence(row.payload or {}))
         if offset is None:
             break
     if not rows:
@@ -197,9 +226,7 @@ def _refresh_sparse():
     texts = []
     for row in rows:
         payload = row.payload or {}
-        title = payload.get("source") or ""
-        heading = " / ".join(citations.clean_path(payload.get("heading_path") or [], title))
-        texts.append(f"《{title}》\n" + (heading + "\n" if heading else "") + payload["text"])
+        texts.append(_index_text(payload.get("source") or "", payload.get("heading_path") or [], payload["text"]))
     vocab = bm25.build_vocab(texts)
     batch_size = max(1, settings.index_upsert_batch_size)
     for start in range(0, len(rows), batch_size):
@@ -215,48 +242,25 @@ def _refresh_sparse():
 
 
 def _index_document(document_id: int, title: str, text: str, category: str = "",
-                    *, units: list[dict] | None = None) -> int:
+                    *, units: list[dict] | None = None,
+                    review_policy: dict[str, str] | None = None,
+                    auto_quality: bool = False) -> int:
     """Structure evidence -> named dense/sparse vectors; source stays in PostgreSQL.
 
-    Optional units are for batch filtering only. Uploads and reindexing use
-    the same structural splitter. All encoding/length checks precede deletion.
+    Uploads and reindexing use the same structural splitter. Explicit batches
+    are checked against the same rulings. Encoding checks precede deletion.
     """
     ensure_collection()
     client = _get_client()
     encoder = _get_encoder()
     if units is None:
         units = _build_index_units(text, category=category, document_id=document_id)
-    elif units:
-        # ★ 外部传入的块（人工审核后发布）：切块时还没有 document_id，块里是 None，
-        #   而 payload 组装阶段会再用块里的键覆盖一次 —— 不在这里补齐，写进去的
-        #   向量块 document_id 就是 null，随后的「块数核对」永远对不上。
-        units = [dict(u, document_id=document_id) for u in units if u.get('block_type') == 'paragraph']
-    # 人审剔除的块在任何入库/重建路径都不进入检索（块身份 = sha256(text)，
-    # 与审核台裁决同源）。staging 只传 verify 块，这里再滤一次保证重索引不复活被拒块。
-    from documents.review.rulings_store import chunk_rejects
-    rejects = chunk_rejects()
-    if rejects:
-        units = [u for u in units
-                 if hashlib.sha256(u["text"].encode("utf-8")).hexdigest() not in rejects]
+    units = _approved_index_units(text, units, document_id, review_policy=review_policy,
+                                  auto_quality=auto_quality)
     if not units:
         raise ValueError("没有可入库的完整结构块，未修改原索引")
 
-    # Embed, rerank and LLM evidence share the title/path/plain-field shape.
-    embed_inputs = []
-    for u in units:
-        # ★ 前缀里的 heading_path 要**洗过**（`citations.clean_path`），与生成层 / 来源注入
-        #   用**同一套**规则 —— 这是「三处看到同一种文档身份」那条设计的一部分
-        #   （此前只有生成层洗了，向量化与精排都还在吃原始路径）。
-        #
-        # 为什么必须洗：解析层的标题识别只看「行首是不是编号」，于是**编号与正文黏在一行**
-        # 的（PDF 里没换行）整段被当成标题 —— 实测全库 **467 条**「标题行」正文超 40 字
-        # （最长 584 字），如
-        # `## 九、学分修读要求毕业总学分不低于160学分。其中,通识必修课程46学分,…`
-        # （真实标题 p95 才 22 字）。不洗的话这段整段进**向量化输入的前缀**，
-        # 等于把正文复制一遍去算向量，稀释掉真正的语义。
-        # ⚠️ 这里**只洗前缀、不动分块边界** —— 语料与块都没变，A/B 隔离的就是这一个变量。
-        hp = " / ".join(citations.clean_path(u["heading_path"], title))
-        embed_inputs.append(f"《{title}》\n{hp}\n{u['text']}" if hp else f"《{title}》\n{u['text']}")
+    embed_inputs = [_index_text(title, unit["heading_path"], unit["text"]) for unit in units]
     # Complete units are never silently truncated by the embedding tokenizer.
     limit = encoder.max_seq_length
     for value in embed_inputs:
@@ -285,8 +289,11 @@ def _index_document(document_id: int, title: str, text: str, category: str = "",
                 "block_type": u["block_type"],
                 "category": u["category"],
                 **{key: u[key] for key in ("chunk_id", "chunking_version", "source_sha256",
-                    "raw_text", "source_span", "parent_id", "section_parent_id", "section_span",
-                    "previous_id", "next_id", "review_flags", "version_id", "content_id") if key in u},
+                    "source_span", "parent_id", "section_parent_id", "section_span", "previous_id",
+                    "next_id", "review_flags", "version_id", "content_id", "table_id", "row_id",
+                    "row_number", *TABLE_PROOF_FIELDS) if key in u},
+                # Table markup stays in Document.content, referenced by source_span.
+                **({"raw_text": u["raw_text"]} if u["block_type"] == "paragraph" and "raw_text" in u else {}),
             },
         )
         for u, emb, sv in zip(units, embeddings, sparse_vecs)
@@ -309,7 +316,9 @@ def _index_document(document_id: int, title: str, text: str, category: str = "",
 def prepare_add_document(title: str, text: str, source_type: str, category: str, *,
                          source_filename: str = '', asset_id: str | None = None,
                          parse_issues: dict | None = None,
-                         units: list[dict] | None = None):
+                         units: list[dict] | None = None, verified_only: bool = False,
+                         reviewed_edits: dict[str, str] | None = None,
+                         auto_quality: bool = False):
     """Reserve maintenance before returning HTTP success, then run in background.
 
     The returned closure owns the OS lease until its finally block. No second
@@ -324,6 +333,8 @@ def prepare_add_document(title: str, text: str, source_type: str, category: str,
     try:
         with SessionLocal() as db:
             doc = db.query(Document).filter(Document.title == title).first()
+            if auto_quality and (verified_only or (doc is not None and _document_review_policy(doc) is not None)):
+                raise ValueError("该文档由人工审核流程维护，请在审核台提交新版本")
             state = snapshot()
             if state["status"] != "ready" and (
                     doc is None or state.get("updating_document") != str(doc.id)):
@@ -351,7 +362,8 @@ def prepare_add_document(title: str, text: str, source_type: str, category: str,
         try:
             _add_document(title, text, source_type, category,
                           source_filename=source_filename, asset_id=asset_id,
-                          parse_issues=parse_issues, units=units)
+                          parse_issues=parse_issues, units=units, verified_only=verified_only,
+                          reviewed_edits=reviewed_edits, auto_quality=auto_quality)
         except BaseException:
             processing.__exit__(*sys.exc_info())
             raise
@@ -362,10 +374,29 @@ def prepare_add_document(title: str, text: str, source_type: str, category: str,
     return run
 
 
+_REVIEWED_INDEX = "reviewed_index"
+_AUTO_QUALITY = "auto_quality"
+
+
+def _document_review_policy(document) -> dict[str, str] | None:
+    """None denotes a legacy upload. A dict requires explicit approval, even if empty."""
+    metadata = document.source_metadata or {}
+    if _REVIEWED_INDEX in metadata:
+        return metadata[_REVIEWED_INDEX]
+    # Existing staging records predate the marker. Recognize only exact published versions.
+    from documents.review.staging_store import list_docs
+    if document.content and any(item.get("ingested") and item.get("title") == document.title
+                                and item.get("markdown") == document.content for item in list_docs()):
+        return {}
+    return None
+
+
 def _add_document(title: str, text: str, source_type: str, category: str, *,
                   source_filename: str = '', asset_id: str | None = None,
                   parse_issues: dict | None = None,
-                  units: list[dict] | None = None) -> int:
+                  units: list[dict] | None = None, verified_only: bool = False,
+                  reviewed_edits: dict[str, str] | None = None,
+                  auto_quality: bool = False) -> int:
     """文档入库：结构切块 → 向量化 → 写向量库 + 回写 PostgreSQL 元数据（含原文/分类）。
 
     对同 title 文档做覆盖式更新：先删旧向量，再写新向量；
@@ -391,6 +422,9 @@ def _add_document(title: str, text: str, source_type: str, category: str, *,
             db.commit()
             db.refresh(doc)
 
+        review_policy = (reviewed_edits or {}) if verified_only else _document_review_policy(doc)
+        if review_policy is not None and not verified_only and doc.content != text:
+            review_policy = {}
         try:
             with mutation(doc.id):
                 doc.status = "processing"
@@ -399,12 +433,19 @@ def _add_document(title: str, text: str, source_type: str, category: str, *,
                 doc.source_type = source_type
                 doc.chunk_count = _index_document(doc.id, title, text,
                                                   category=doc.category or "",
-                                                  units=units)
+                                                  units=units, review_policy=review_policy,
+                                                  auto_quality=auto_quality)
                 from documents.catalog.source_metadata import document_catalog, extract_metadata
                 entry = document_catalog().get(str(doc.id), {})
                 maintained = db.query(Document.source_metadata).filter(Document.id == doc.id).with_for_update().scalar()
                 doc.source_metadata = dict(maintained or {}, extracted=extract_metadata(
                     title, text, source_filename=source_filename, scope=entry.get('scope')))
+                if review_policy is not None:
+                    doc.source_metadata = dict(doc.source_metadata, **{_REVIEWED_INDEX: review_policy})
+                if auto_quality:
+                    doc.source_metadata[_AUTO_QUALITY] = True
+                else:
+                    doc.source_metadata.pop(_AUTO_QUALITY, None)
                 _refresh_sparse()
                 from documents.catalog import document_repository
                 document_repository.publish_in_session(
@@ -475,20 +516,20 @@ def get_stats() -> dict:
 
 
 def _get_doc_records(document_id: int) -> list[dict]:
-    """从 Qdrant 读回某文档的正文块。"""
+    """从索引读回某文档的正文块和已审核表格行。"""
     client = _get_client()
     records, _ = client.scroll(
         collection_name=settings.qdrant_collection,
         scroll_filter=models.Filter(
             must=[
                 models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id)),
-                models.FieldCondition(key="block_type", match=models.MatchValue(value="paragraph")),
+                _evidence_type_filter(),
             ]
         ),
         limit=100000,
         with_payload=True,
     )
-    return [r.payload or {} for r in records]
+    return [record.payload for record in records if _is_indexed_evidence(record.payload or {})]
 
 
 def get_document_chunks(document_id: int) -> list[dict]:
@@ -504,7 +545,7 @@ def get_document_chunks(document_id: int) -> list[dict]:
          **{k: r[k] for k in ("document_id", "chunk_id", "source_sha256", "section_parent_id",
                              "previous_id", "next_id",
                              "chunking_version", "raw_text", "display_html", "source_span", "section_span", "parent_id",
-                             "review_flags") if k in r}}
+                             "review_flags", "table_id", "row_id", "row_number", *TABLE_PROOF_FIELDS) if k in r}}
         for i, r in enumerate(records)
     ]
 
@@ -533,8 +574,13 @@ def _reindex_document(document_id: int, *, refresh_sparse: bool = True) -> None:
             raise RuntimeError("该文档缺少原文（旧数据），请重新上传后再重建")
         doc.status = "processing"
         db.commit()
+        review_policy = _document_review_policy(doc)
+        auto_quality = (doc.source_metadata or {}).get(_AUTO_QUALITY) is True
         doc.chunk_count = _index_document(document_id, doc.title, doc.content,
-                                          category=doc.category or "")
+                                          category=doc.category or "", review_policy=review_policy,
+                                          auto_quality=auto_quality and review_policy is None)
+        if review_policy is not None:
+            doc.source_metadata = dict(doc.source_metadata or {}, **{_REVIEWED_INDEX: review_policy})
         if refresh_sparse:
             _refresh_sparse()
         from documents.catalog import document_repository

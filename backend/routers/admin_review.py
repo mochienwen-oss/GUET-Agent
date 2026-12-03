@@ -26,6 +26,7 @@ from database.db import Document, FactCell, User, get_db
 from database.curriculum_models import (CourseTerm, CurriculumModule,
                                         CurriculumRule, CurriculumPlan,
                                         CurriculumStatistic, PlanCourse)
+from documents.catalog.document_chunks import build_chunks
 from documents.review import chunk_signals as CS
 from documents.review import plan_signals as PS
 from documents.review import rulings_store as RS
@@ -45,28 +46,28 @@ CORPUS_CATEGORY = "规章制度"
 
 
 # ---------------------------------------------------------------- helpers
-def _scan_corpus_document(db: Session, document: Document) -> list[dict]:
+def _scan_corpus_document(db: Session, document: Document, *, units: list[dict] | None = None) -> list[dict]:
     key = (document.id, str(document.uploaded_at))
     hit = _corpus_cache.get(key)
     if hit and time.monotonic() - hit[0] < _CORPUS_TTL:
         return hit[1]
-    items = CS.scan_document_text(document.content or "", document.category or "")
-    # ★ 已裁决块（verify=已核放行 / reject=已剔除）不再进队列——否则人核一遍
-    #   之后每次刷新都原样回来，审核永远做不完。
+    if units is None:
+        units = build_chunks(document.content or "", document.category or "")
+    items = CS.scan_document_text(document.content or "", units=units)
     decided = RS.chunk_decisions()
-    items = [it for it in items if decided.get(it.get("chunk_sha256"), {}).get("action") is None]
-    # 块全文 + heading 上移进队列项（铁律 §0.3：审核卡必须显示原文）
-    units = CS.document_units(document.content or "", document.category or "")
+    pending = []
     for it in items:
-        it["document_id"] = document.id
-        it["title"] = document.title
-        unit = units[it["chunk_index"]] if it["chunk_index"] < len(units) else ("", (), (), "paragraph", (0, 0))
-        it["chunk_text"] = unit[0]
-        it["content_type"] = CS.content_type(unit[0], unit[3])
-        if unit[1]:
-            it["anchor"] = {"heading": " / ".join(unit[1])}
-    _corpus_cache[key] = (time.monotonic(), items)
-    return items
+        if it["chunk_sha256"] in decided:
+            continue
+        unit = units[it["chunk_index"]]
+        it.update(document_id=document.id, title=document.title,
+                  source_sha256=unit["source_sha256"], chunk_text=unit["text"],
+                  content_type=CS.content_type(unit["text"], unit["block_type"]))
+        if unit["heading_path"]:
+            it["anchor"] = {"heading": " / ".join(unit["heading_path"])}
+        pending.append(it)
+    _corpus_cache[key] = (time.monotonic(), pending)
+    return pending
 
 
 # ---------------------------------------------------------------- overview
@@ -204,12 +205,12 @@ def corpus_report(document_id: int, user: object = Depends(require_admin),
     document = db.get(Document, document_id)
     if document is None:
         raise HTTPException(404, "文档不存在")
-    items = _scan_corpus_document(db, document)
+    units = build_chunks(document.content or "", document.category or "")
+    items = _scan_corpus_document(db, document, units=units)
     signals: dict[str, int] = {}
     for it in items:
         signals[it["kind"]] = signals.get(it["kind"], 0) + 1
-    lengths = sorted(len(unit[0]) for unit in
-                     CS.document_units(document.content or "", document.category or ""))
+    lengths = sorted(len(unit["text"]) for unit in units)
     rejects = [row for row in RS.chunk_rejects().values()
                if row.get("document_id") == document_id]
     stats = ({"min": lengths[0], "median": lengths[len(lengths) // 2],
@@ -567,16 +568,15 @@ def staging_docs(user: object = Depends(require_admin), db: Session = Depends(ge
     for d in SS.list_docs():
         counts = {"pending": 0, "verified": 0, "rejected": 0}
         by_type = {"table": 0, "text": 0, "image": 0}
-        for chunk_text, _heading, _flags, btype, _span in CS.document_units(
-                d["markdown"], d.get("category") or ""):
-            action = decided.get(hashlib.sha256(chunk_text.encode("utf-8")).hexdigest(), {}).get("action")
+        for unit in build_chunks(d["markdown"], d.get("category") or ""):
+            action = decided.get(RS.chunk_review_sha(unit), {}).get("action")
             if action == "verify":
                 counts["verified"] += 1
             elif action == "reject":
                 counts["rejected"] += 1
             else:
                 counts["pending"] += 1
-                by_type[CS.content_type(chunk_text, btype)] += 1
+                by_type[CS.content_type(unit["text"], unit["block_type"])] += 1
         out.append({**d, **counts, "by_type": by_type,
                     "failed": (not d["ingested"]) and d["title"] in failed_titles})
     return {"docs": out}
@@ -620,11 +620,12 @@ def staging_block_edit(key: str, body: StagingBlockEditBody,
         raise HTTPException(404, "预备区没有这份文件")
     if not body.text.strip():
         raise HTTPException(422, "编辑后的块文本不能为空（要剔除请用剔除裁决）")
-    shas = {hashlib.sha256(t.encode("utf-8")).hexdigest()
-            for t, _h, _f, _b, _s in CS.document_units(doc["markdown"],
-                                                       doc.get("category") or "")}
-    if body.chunk_sha256 not in shas:
+    unit = next((unit for unit in build_chunks(doc["markdown"], doc.get("category") or "")
+                 if RS.chunk_review_sha(unit) == body.chunk_sha256), None)
+    if unit is None:
         raise HTTPException(422, "块身份不存在——文档可能已变更，请刷新")
+    if unit["block_type"] == "table":
+        raise HTTPException(422, "请在文档原文中修改表格单元格，再重新审核")
     SS.set_override(key, body.chunk_sha256, body.text)
     return {"ok": True}
 
@@ -693,20 +694,20 @@ def staging_scan(body: StagingScanBody, user: object = Depends(require_admin)):
 
     带 staging_key 时回显人工编辑（overrides）与原文定位（source_span/页码）。
     """
-    units = CS.document_units(body.markdown, body.category)
-    signals = CS.scan_document_text(body.markdown, body.category)
-    from agent.tools.search_regulations.scripts.index_ops import indexing as _indexing
-    full_units = _indexing._build_index_units(body.markdown, body.category)
+    units = build_chunks(body.markdown, body.category)
     by_index: dict[int, list[dict]] = {}
-    for sig in signals:
+    for sig in CS.scan_document_text(body.markdown, units=units):
         by_index.setdefault(sig["chunk_index"], []).append(sig)
     decided = RS.chunk_decisions()
     overrides = (SS.get(body.staging_key) or {}).get("overrides", {}) if body.staging_key else {}
     blocks = []
-    for index, (chunk_text, heading, flags, btype, span) in enumerate(units):
-        sha = hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
-        override = overrides.get(sha)
-        fu = full_units[index] if index < len(full_units) else {}
+    for index, unit in enumerate(units):
+        chunk_text = unit["text"]
+        heading = unit["heading_path"]
+        btype = unit["block_type"]
+        span = unit["source_span"]
+        sha = RS.chunk_review_sha(unit)
+        override = overrides.get(sha) if btype != "table" else None
         blocks.append({
             "chunk_index": index, "chunk_sha256": sha,
             "text": override if override else chunk_text,
@@ -718,18 +719,19 @@ def staging_scan(body: StagingScanBody, user: object = Depends(require_admin)):
             "content_type": CS.content_type(chunk_text, btype),
             "source_span": list(span),
             "page": CS.page_at(body.markdown, span[0]),
-            "review_flags": list(flags),
+            "review_flags": unit["review_flags"],
             "signals": by_index.get(index, []),
             # 已裁决状态（verify/reject）直接带回——重复上传同一文件不丢历史裁决
             "decided": decided.get(sha, {}).get("action"),
             # 判别 schema 父级锚点：text 只带 section，table 才带 table/row/group，
             # 供审核台按类型展示「父集」（模型实际回读的对象）。
-            "parent_id": fu.get("parent_id") or "",
-            "section_parent_id": fu.get("section_parent_id") or "",
-            "table_id": fu.get("table_id") or "",
-            "row_id": fu.get("row_id") or "",
-            "group_path": fu.get("group_path") or [],
-            "entity_type": fu.get("entity_type") or "",
+            "parent_id": unit.get("parent_id") or "",
+            "section_parent_id": unit.get("section_parent_id") or "",
+            "table_id": unit.get("table_id") or "",
+            "row_id": unit.get("row_id") or "",
+            "row_number": unit.get("row_number"),
+            "group_path": unit.get("group_path") or [],
+            "entity_type": unit.get("entity_type") or "",
         })
     return {"blocks": blocks,
             "pending": sum(1 for b in blocks if not b["decided"]),
@@ -737,52 +739,25 @@ def staging_scan(body: StagingScanBody, user: object = Depends(require_admin)):
             "rejected": sum(1 for b in blocks if b["decided"] == "reject")}
 
 
-def _persist_overrides(markdown: str, category: str, applied: dict) -> tuple[str, list[dict]]:
-    """把人工编辑写回入库正文，返回 (新正文, 未能写回的块及原因)。
-
-    重索引从 doc.content 重新切块（队列里每次剔除都会自动触发一次），编辑不
-    写回正文，人刚改好的内容就会被下一次重索引静默改回解析原文。
-    正文块按 span 直接替换；表格行块是逐格投影，交给 table_edit 定点反写。
-    """
-    from agent.tools.search_regulations.scripts.index_ops.indexing import _build_index_units
-    from documents.review.table_edit import apply_row_edit
-
-    edits: list[tuple[int, int, str]] = []
-    rows: dict[str, str] = {}
-    for unit in _build_index_units(markdown, category):
-        text = unit["text"]
-        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _persist_overrides(markdown: str, units: list[dict], applied: dict) -> tuple[str, list[dict]]:
+    """只写回原文区间与块正文一致的编辑，避免破坏表格或标题。"""
+    edits = []
+    refused = []
+    for unit in units:
+        sha = RS.chunk_review_sha(unit)
         override = applied.get(sha)
         if override is None:
             continue
         start, end = unit["source_span"]
-        if markdown[start:end] == text:
-            # 块 span 含尾部分隔空行；丢掉它会把下一节标题黏到本段末尾，
-            # 标题不再是行首 → 别处的切块跟着变。保留原有尾部空白。
-            tail = text[len(text.rstrip()):]
-            replacement = override if override.endswith(tail) else override.rstrip() + tail
-            edits.append((start, end, replacement))
-        else:
-            rows[sha] = override
-    # 从后往前替换，前面的区间偏移才不失效。
-    for start, end, override in sorted(edits, reverse=True):
-        markdown = markdown[:start] + override + markdown[end:]
-
-    refused: list[dict] = []
-    for sha, override in rows.items():
-        # 每写回一格就重切：同表其它行的文本不变，sha 仍能对上，偏移则必须重算。
-        units = _build_index_units(markdown, category)
-        index = next((i for i, u in enumerate(units)
-                      if hashlib.sha256(u["text"].encode("utf-8")).hexdigest() == sha), None)
-        if index is None:
-            refused.append({"chunk_sha256": sha, "reason": "块身份已变化，请刷新后重试"})
+        text = unit["text"]
+        if unit["block_type"] != "paragraph" or markdown[start:end] != text:
+            refused.append({"chunk_sha256": sha, "reason": "请在文档原文中修改这一块，再重新审核"})
             continue
-        new_markdown, reason = apply_row_edit(markdown, category, units, index, override)
-        if new_markdown is None:
-            logger.warning("review: 表格行编辑未写回 sha=%s 原因=%s", sha[:12], reason)
-            refused.append({"chunk_sha256": sha, "reason": reason})
-            continue
-        markdown = new_markdown
+        tail = text[len(text.rstrip()):]
+        replacement = override.rstrip() + tail
+        edits.append((start, end, replacement))
+    for start, end, replacement in sorted(edits, reverse=True):
+        markdown = markdown[:start] + replacement + markdown[end:]
     return markdown, refused
 
 
@@ -805,41 +780,46 @@ def staging_ingest(body: StagingIngestBody, background: BackgroundTasks,
     prepare_add_document 的 `units` 参数允许调用方提供自定义切分单元，
     这里传入「块级审核中 verify 通过」的单元；0 个 verify 块则拒绝入库。
     """
-    # 用生产完整切块单元（含 chunk_idx/block_type/category 等入库必需字段），
-    # 只保留 verify 块；人工编辑过的块以 override 文本入库（身份仍用原 sha）。
-    from agent.tools.search_regulations.scripts.index_ops import indexing as _indexing
-    full_units = _indexing._build_index_units(body.markdown, body.category)
+    from agent.tools.search_regulations.scripts.index_ops import indexing
+
+    units = build_chunks(body.markdown, body.category)
     decided = RS.chunk_decisions()
-    overrides = (SS.get(body.staging_key) or {}).get("overrides", {}) if body.staging_key else {}
-    verified_units = []
-    applied: dict[str, str] = {}
-    for u in full_units:
-        sha = hashlib.sha256(u["text"].encode("utf-8")).hexdigest()
-        if decided.get(sha, {}).get("action") != "verify":
-            continue
-        u = dict(u)
-        override = overrides.get(sha)
-        if override:
-            u["text"] = override
-            u.pop("display_html", None)  # 编辑后表格 html 快照失效，回退文本展示
-            applied[sha] = override
-        verified_units.append(u)
-    if not verified_units:
+    review_ids = [RS.chunk_review_sha(unit) for unit in units]
+    verified = {sha for sha in review_ids if decided.get(sha, {}).get("action") == "verify"}
+    if not verified:
         raise HTTPException(400, "没有任何已核（verify）的块——请先在「数据审核」页签完成块级审核")
-    # 编辑写回正文：doc.content 必须与已入库文本一致，否则重索引会还原人工编辑。
-    content, unpersisted = _persist_overrides(body.markdown, body.category, applied)
-    if unpersisted:
-        logger.warning("review: %d 处编辑未能写回正文（重索引会还原）title=%s",
-                       len(unpersisted), body.title)
-    # units 直接复用生产切分结构；入库侧不会重新切分
-    task = _indexing.prepare_add_document(
+    overrides = (SS.get(body.staging_key) or {}).get("overrides", {}) if body.staging_key else {}
+    applied = {sha: overrides[sha] for unit, sha in zip(units, review_ids)
+               if unit["block_type"] == "paragraph" and sha in verified and overrides.get(sha)}
+    if applied and any(unit["block_type"] == "table" and sha in verified
+                       for unit, sha in zip(units, review_ids)):
+        raise HTTPException(422, "本文含已核表格行。请将正文编辑保存到文档原文，然后按新版本重新审核")
+    content, unpersisted = _persist_overrides(body.markdown, units, applied)
+    reviewed_edits = {}
+    if content != body.markdown:
+        refused = {edit["chunk_sha256"] for edit in unpersisted}
+        updated = build_chunks(content, body.category)
+        if len(units) != len(updated):
+            raise HTTPException(422, "编辑改变了分块，请在文档原文中保存后重新审核")
+        for before, after, sha in zip(units, updated, review_ids):
+            expected = applied.get(sha) if sha not in refused else None
+            if (before["block_type"] != after["block_type"]
+                    or before["heading_path"] != after["heading_path"]
+                    or after["text"].strip() != (expected or before["text"]).strip()):
+                raise HTTPException(422, "编辑改变了分块，请在文档原文中保存后重新审核")
+            if expected:
+                reviewed_edits[after["chunk_id"]] = sha
+        units = updated
+    verified_units = [unit for unit, sha in zip(units, review_ids) if sha in verified]
+    task = indexing.prepare_add_document(
         body.title, content, body.source_type, body.category,
         source_filename=body.source_filename, asset_id=body.asset_id,
-        parse_issues=body.parse_issues, units=verified_units)
+        parse_issues=body.parse_issues, units=verified_units, verified_only=True,
+        reviewed_edits=reviewed_edits)
     background.add_task(_ingest_staging, body.title, task)
     SS.mark_ingested(asset_id=body.asset_id, title=body.title)
     return {"status": "processing", "verified_chunks": len(verified_units),
-            "skipped_chunks": len(full_units) - len(verified_units),
+            "skipped_chunks": len(units) - len(verified_units),
             "unpersisted_edits": unpersisted}
 
 
@@ -921,9 +901,17 @@ def facts_decide(body: FactDecideBody, user: object = Depends(require_admin),
 def parent_preview(document_id: int, block_type: str, parent_id: str = "",
                    section_span: str = "", user: object = Depends(require_admin),
                    db: Session = Depends(get_db)):
-    """Preview the prose evidence assembled for a matching section."""
+    """Preview the published evidence for a matching section or table."""
     from agent.runtime import evidence_assembly as EA
     if block_type == "table":
-        raise ApiError(410, "当前知识库仅检索文档正文")
+        doc = db.get(Document, document_id)
+        if not doc or not doc.content:
+            raise ApiError(404, "原文不可用")
+        version = hashlib.sha256(doc.content.encode("utf-8")).hexdigest()
+        rows = [unit["text"] for unit, _ in EA._reviewed_table_rows(db, document_id, version).values()
+                if unit["table_id"] == parent_id]
+        if not rows:
+            raise ApiError(404, "没有可预览的已审核表格行")
+        return {"text": "\n\n".join(rows), "completeness": "complete"}
     span = [int(x) for x in section_span.split(",")] if section_span else []
     return {"text": EA._read_section(db, document_id, span), "completeness": "complete"}

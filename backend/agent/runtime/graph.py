@@ -317,7 +317,7 @@ def _execute_turn(state, context=None):
                     "doc_id": u.document_id, "chunk_id": u.parent_id, "text_hash": "",
                     "title": u.title, "text": u.text, "heading_path": u.heading_path,
                     "citation_id": u.citation_id, "block_type": u.block_type,
-                    "source_span": u.source_span,
+                    "source_span": u.source_span, "row_id": u.row_id, "row_number": u.row_number,
                     "version_id": u.version_id, "source_sha256": u.version_id, "score": u.score,
                 }, result.get("source_revision")))
         else:

@@ -11,7 +11,7 @@ import {
 } from '@/features/profile/emailNotifications'
 
 defineProps<{ no: string }>()
-const emit = defineEmits<{ reauth: [] }>()
+const emit = defineEmits<{ reauth: []; 'settings-change': [settings: EmailNotificationSettings] }>()
 const { t } = useI18n()
 const groupId = useId()
 const settings = ref<EmailNotificationSettings>()
@@ -31,6 +31,7 @@ function applySettings(value: EmailNotificationSettings) {
   settings.value = value
   draft.value = emailPreferences(value)
   email.value = value.pending_email || value.verified_email || ''
+  emit('settings-change', value)
 }
 
 async function load() {
@@ -63,6 +64,7 @@ async function verify() {
     const previous = settings.value?.verified_email
     const result = await verifyEmailCode(code.value)
     settings.value = result
+    emit('settings-change', result)
     email.value = result.verified_email || ''
     code.value = ''
     const replaced = previous && previous !== result.verified_email
@@ -81,15 +83,13 @@ async function save() {
     error.value = t('profile.email.verifyRequired')
     return
   }
-  if (value.enabled && value.mode === 'scheduled') {
-    if (!value.send_time) {
-      error.value = t('profile.email.timeRequired')
-      return
-    }
-    if (!Object.values(value.scheduled_sources).some(Boolean)) {
-      error.value = t('profile.email.sourceRequired')
-      return
-    }
+  if (value.enabled && value.mode === 'scheduled' && !value.send_time) {
+    error.value = t('profile.email.timeRequired')
+    return
+  }
+  if (value.enabled && !Object.values(value.scheduled_sources).some(Boolean)) {
+    error.value = t('profile.email.sourceRequired')
+    return
   }
   busy.value = 'save'
   try {
@@ -118,55 +118,56 @@ onMounted(load)
           <div class="options" role="radiogroup" :aria-label="$t('profile.email.mode')">
             <label v-for="mode in mailModes" :key="mode" class="choice">
               <input v-model="draft.mode" type="radio" :name="`${groupId}-mode`" :value="mode" :disabled="!!busy" />
-              {{ $t(`profile.email.modes.${mode}`) }}
-            </label>
-          </div>
-        </AppRow>
-        <template v-if="draft.mode === 'scheduled'">
-          <AppRow :label="$t('profile.email.sendTime')">
-            <AppInput v-model="draft.send_time" type="time" :label="$t('profile.email.timezone')" :disabled="!!busy" />
-          </AppRow>
-          <AppRow :label="$t('profile.email.sources')">
-            <div class="options" role="group" :aria-label="$t('profile.email.sources')">
-              <label v-for="source in mailSources" :key="source" class="choice">
-                <input v-model="draft.scheduled_sources[source]" type="checkbox" :disabled="!!busy" />
-                {{ $t(`profile.email.categories.${source}`) }}
-              </label>
-            </div>
-          </AppRow>
-        </template>
-        <AppRow :label="$t('profile.email.recipient')">
-          <div class="recipient">
-            <form class="entry-form" @submit.prevent="requestCode">
-              <AppInput v-model="email" type="email" autocomplete="email" :maxlength="254"
-                :label="$t('profile.email.address')" :disabled="!!busy || !settings.mail_ready" />
-              <span v-if="emailMatches" class="verified">{{ $t('profile.email.verified') }}</span>
-              <AppButton v-else size="sm" type="submit" :loading="busy === 'request'"
-                :disabled="!!busy || !settings.mail_ready || !emailText">
-                {{ $t(hasChallenge ? 'profile.email.resendCode' : 'profile.email.sendCode') }}
-              </AppButton>
-            </form>
-            <form v-if="hasChallenge && !emailMatches" class="entry-form" @submit.prevent="verify">
-              <AppInput v-model="code" inputmode="numeric" autocomplete="one-time-code" :maxlength="6"
-                :label="$t('profile.email.code')" :disabled="!!busy" />
-              <AppButton size="sm" type="submit" :loading="busy === 'verify'" :disabled="!!busy || code.length !== 6">
-                {{ $t('profile.email.verify') }}
-              </AppButton>
-            </form>
-          </div>
-        </AppRow>
-        <AppRow :label="$t('profile.email.template')">
-          <div class="templates" role="radiogroup" :aria-label="$t('profile.email.template')">
-            <label v-for="template in mailTemplates" :key="template" class="choice">
-              <input v-model="draft.template" type="radio" :name="`${groupId}-template`" :value="template" :disabled="!!busy" />
               <span>
-                <span>{{ $t(`profile.email.templates.${template}`) }}</span>
-                <small class="sample">{{ $t(`profile.email.samples.${template}`) }}</small>
+                {{ $t(`profile.email.modes.${mode}`) }}
+                <small class="sample">{{ $t(`profile.email.modeDetails.${mode}`) }}</small>
               </span>
             </label>
           </div>
         </AppRow>
+        <AppRow v-if="draft.mode === 'scheduled'" :label="$t('profile.email.sendTime')">
+          <AppInput v-model="draft.send_time" type="time" :label="$t('profile.email.timezone')" :disabled="!!busy" />
+        </AppRow>
+        <AppRow :label="$t('profile.email.sources')">
+          <div class="options" role="group" :aria-label="$t('profile.email.sources')">
+            <label v-for="source in mailSources" :key="source" class="choice">
+              <input v-model="draft.scheduled_sources[source]" type="checkbox" :disabled="!!busy" />
+              {{ $t(`profile.email.categories.${source}`) }}
+            </label>
+          </div>
+        </AppRow>
       </template>
+      <AppRow :label="$t('profile.email.recipient')">
+        <div class="recipient">
+          <form class="entry-form" @submit.prevent="requestCode">
+            <AppInput v-model="email" type="email" autocomplete="email" :maxlength="254"
+              :label="$t('profile.email.address')" :disabled="!!busy || !settings.mail_ready" />
+            <span v-if="emailMatches" class="verified">{{ $t('profile.email.verified') }}</span>
+            <AppButton v-else size="sm" type="submit" :loading="busy === 'request'"
+              :disabled="!!busy || !settings.mail_ready || !emailText">
+              {{ $t(hasChallenge ? 'profile.email.resendCode' : 'profile.email.sendCode') }}
+            </AppButton>
+          </form>
+          <form v-if="hasChallenge && !emailMatches" class="entry-form" @submit.prevent="verify">
+            <AppInput v-model="code" inputmode="numeric" autocomplete="one-time-code" :maxlength="6"
+              :label="$t('profile.email.code')" :disabled="!!busy" />
+            <AppButton size="sm" type="submit" :loading="busy === 'verify'" :disabled="!!busy || code.length !== 6">
+              {{ $t('profile.email.verify') }}
+            </AppButton>
+          </form>
+        </div>
+      </AppRow>
+      <AppRow :label="$t('profile.email.template')">
+        <div class="templates" role="radiogroup" :aria-label="$t('profile.email.template')">
+          <label v-for="template in mailTemplates" :key="template" class="choice">
+            <input v-model="draft.template" type="radio" :name="`${groupId}-template`" :value="template" :disabled="!!busy" />
+            <span>
+              <span>{{ $t(`profile.email.templates.${template}`) }}</span>
+              <small class="sample">{{ $t(`profile.email.samples.${template}`) }}</small>
+            </span>
+          </label>
+        </div>
+      </AppRow>
       <div class="actions">
         <AppButton variant="primary" size="sm" :loading="busy === 'save'" :disabled="!!busy || !changed" @click="save">
           {{ $t('profile.email.save') }}
@@ -187,8 +188,10 @@ onMounted(load)
   </AppSection>
 </template>
 
+<style scoped src="./email-choice.css"></style>
+
 <style scoped>
-.options, .entry-form, .actions {
+.entry-form, .actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -204,34 +207,6 @@ onMounted(load)
 
 .recipient { width: min(100%, 440px); }
 .entry-form > :first-child { flex: 1 1 180px; min-width: 0; }
-.choice { display: flex; align-items: flex-start; gap: var(--space-2); padding-block: 4px; cursor: pointer; }
-.choice input {
-  appearance: none;
-  display: grid;
-  place-items: center;
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  border: 1px solid var(--text-muted);
-  border-radius: 50%;
-  background: var(--surface);
-  cursor: inherit;
-}
-
-.choice input::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--success-fill);
-  transform: scale(0);
-  transition: transform var(--fast) var(--ease);
-}
-
-.choice input:checked::after { transform: scale(1); }
-.choice input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.choice input:disabled { opacity: .55; cursor: default; }
 .sample { display: block; margin-top: 2px; }
 .hint, .sample, .verified, .error { font-size: var(--fs-small); line-height: var(--lh-body); }
 .hint, .sample { color: var(--text-muted); }
@@ -239,11 +214,4 @@ onMounted(load)
 .error { color: var(--danger); }
 .actions { margin-top: var(--space-3); }
 
-@media (forced-colors: active) {
-  .choice input { appearance: auto; display: inline-block; }
-  .choice input::after { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .choice input::after { transition: none; }
-}
 </style>

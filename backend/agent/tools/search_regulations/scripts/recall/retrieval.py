@@ -13,6 +13,7 @@ from core.paths import BACKEND_ROOT
 from qdrant_client import models
 
 from core.config import settings
+from documents.catalog.table_chunks import TABLE_PROOF_FIELDS
 
 import logging           # 方案 6 的窄带提级**留痕**用（其余日志走调用方）
 logger = logging.getLogger(__name__)
@@ -21,7 +22,9 @@ from agent.tools.search_regulations.scripts.evidence_ops import gate_signals
 from agent.tools.search_regulations.scripts.evidence_ops.evidence_gate import (
     POLICY_V1, GateDecision, GatePolicy, claim_anchor_supported, decide,
 )
-from agent.tools.search_regulations.scripts.index_ops.indexing import _get_client, _get_encoder, ensure_collection
+from agent.tools.search_regulations.scripts.index_ops.indexing import (
+    _evidence_type_filter, _get_client, _get_encoder, _is_indexed_evidence, ensure_collection,
+)
 from agent.tools.search_regulations.scripts.querying.query_plan import build_query_plan
 from agent.tools.search_regulations.scripts.inspection.trace import RetrievalTrace
 from agent.tools.search_regulations.scripts.recall.rerank_scores import SCORE_VERSION, predict_scores
@@ -152,7 +155,8 @@ def _chunk_from_point(p, score=None) -> dict:
         **{k: pl[k] for k in ("chunk_id", "chunking_version", "source_sha256", "source_span",
                              "section_span", "version_id", "content_id",
                              "parent_id", "section_parent_id", "previous_id", "next_id",
-                             "review_flags") if k in pl},
+                             "review_flags", "table_id", "row_id", "row_number",
+                             *TABLE_PROOF_FIELDS) if k in pl},
     }
 
 
@@ -222,7 +226,7 @@ def _dedupe_near(chunks: list[dict], threshold: float) -> list[dict]:
         # 近重复折叠的原始目标只有批量模板化培养方案。不同规章即使正文高度相似，
         # 适用系列、数字或条件也可能不同，不能互相替代；同一方案内的相似章节同理。
         cohort = _plan_cohort(c)
-        if cohort is None:
+        if cohort is None or c.get("block_type") == "table":
             out.append(c)
             continue
         sh = _shingles(c.get("text") or "")
@@ -349,7 +353,10 @@ def _aux_recall(query: str, trace: RetrievalTrace | None = None) -> list[dict]:
         for aq in qs:
             for p in client.query_points(collection_name=settings.qdrant_collection,
                                          query=_encode_query(aq), using="dense",
+                                         query_filter=models.Filter(must=[_evidence_type_filter()]),
                                          limit=n, with_payload=True).points:
+                if not _is_indexed_evidence(p.payload or {}):
+                    continue
                 c = _chunk_from_point(p, p.score)
                 k = (c.get("document_id"), c.get("chunk_idx"))
                 if k in seen:                    # 路内合并去重（同族多模板会重叠）
@@ -380,7 +387,7 @@ def _document_filter(document_id):
         return None
     return models.Filter(must=[
         models.FieldCondition(key="document_id", match=models.MatchValue(value=wanted)),
-        models.FieldCondition(key="block_type", match=models.MatchValue(value="paragraph")),
+        _evidence_type_filter(),
     ])
 
 
@@ -431,15 +438,15 @@ def _retrieve_chunks(query: str, limit: int,
     """
     client = _get_client()
     started = time.perf_counter()
-    doc_filter = (_document_filter(document_id) if document_id is not None else models.Filter(must=[
-        models.FieldCondition(key="block_type", match=models.MatchValue(value="paragraph"))]))
+    doc_filter = (_document_filter(document_id) if document_id is not None
+                  else models.Filter(must=[_evidence_type_filter()]))
     if document_id is not None and doc_filter is None:
         return _RetrievedChunks()
     density = client.query_points(collection_name=settings.qdrant_collection,
                                   query=_encode_query(query), using="dense",
                                   query_filter=doc_filter,
                                   limit=limit, with_payload=True)
-    dense = [_chunk_from_point(p, p.score) for p in density.points]
+    dense = [_chunk_from_point(p, p.score) for p in density.points if _is_indexed_evidence(p.payload or {})]
     if trace is not None:
         trace.record_candidates("dense", dense)
         trace.record_timing("dense", (time.perf_counter() - started) * 1000)
@@ -472,7 +479,8 @@ def _retrieve_chunks(query: str, limit: int,
                       collection_name=settings.qdrant_collection,
                       query=models.SparseVector(indices=idx, values=vals),
                       query_filter=doc_filter,
-                      using="sparse", limit=limit, with_payload=True).points]
+                      using="sparse", limit=limit, with_payload=True).points
+                  if _is_indexed_evidence(p.payload or {})]
         if trace is not None:
             trace.record_candidates("bm25", sparse)
     except Exception as exc:
@@ -521,7 +529,7 @@ def _dedupe_by_text(chunks: list[dict]) -> list[dict]:
         if not snippet:
             continue
         # 不同届的方案可能逐字相同，仍必须保留各自的来源。
-        key = (snippet, _plan_cohort(c))
+        key = _ckey(c) if c.get("block_type") == "table" else (snippet, _plan_cohort(c))
         cur = best.get(key)
         if cur is None or (c.get("score") or 0) > (cur.get("score") or 0):
             best[key] = c
@@ -718,24 +726,25 @@ def _absent_reference(query: str) -> str:
 def retrieve(query: str, top_k: int | None = None, *,
              prev_query: str | None = None,
              keywords: list[str] | None = None,
-             use_llm_grader: bool = False, use_reranker: bool = True,
+             use_reranker: bool = True,
              extra_query: str | None = None,
              trace: RetrievalTrace | None = None,
              policy: GatePolicy = POLICY_V1,
              document_id=None,
-             recovery_round: int = 0, request_task=None, explicit_document_scope=False) -> dict:
+             recovery_round: int = 0, request_task=None, explicit_document_scope=False,
+             assemble_evidence: bool = True) -> dict:
     """结构感知切块 + 确定性证据门（POLICY_V1），可选 reranker 精排。
 
     宽度召回 → 文本去重 → （可选）精排 → 证据门裁判 → 每文档限额取 top_k。
-    阈值冻结在 policy 内，不再接受外部阈值参数；use_llm_grader 生产冻结关。
+    阈值冻结在 policy 内，不再接受外部阈值参数。
 
     输入为完整结构证据：正文条款或字段化表格行，来源父级由元数据溯源。
     当前仍有每文档限额（settings.max_chunks_per_doc）；不会自动把整张大表喂给模型。
 
     返回 {contexts: [{source, snippet, text, heading_path, score}], tier, reason, missing_files}。
     `missing_files`（阶段 2b）是**上下文里被引用、但语料中不存在**的文件名，
-    由调用方透传给 `llm_client.build_messages`，让模型明说「这份没有收录」而不是照着
-    文件名编内容（见 refs.missing_refs）。
+    调用方可据此说明哪些引用文件尚未收录。聊天由回答阶段回读和裁剪证据，
+    可以关闭此处的关联块组装。
     """
     retrieval_started = time.perf_counter()
     check_cancelled()
@@ -770,7 +779,7 @@ def retrieve(query: str, top_k: int | None = None, *,
         """统一出口：**`missing_files` 一处计算**，免得 6 个 return 漏掉一个
         （漏掉的那条路径上「缺失提示」静默消失，且只在特定档位才复现）。"""
         require_ready(source_revision)
-        contexts = [row for row in contexts if row.get("block_type") == "paragraph"]
+        contexts = [row for row in contexts if _is_indexed_evidence(row)]
         unit_audit = None
         if contexts:
             from documents.catalog.document_availability import require_source
@@ -789,9 +798,10 @@ def retrieve(query: str, top_k: int | None = None, *,
 
             # Stable order before budgeting: background must not displace a basis.
             contexts = sorted(contexts, key=context_priority)
-            contexts, unit_audit = reassemble(
-                contexts, _related_evidence, max_chars=settings.max_context_chars,
-                fetch_document=_document_evidence)
+            if assemble_evidence:
+                contexts, unit_audit = reassemble(
+                    contexts, _related_evidence, max_chars=settings.max_context_chars,
+                    fetch_document=_document_evidence)
         if unit_audit and unit_audit["incomplete"] and decision is not None:
             decision = GateDecision("uncertain", "evidence_unit_incomplete", decision.policy_version,
                                     decision.contributing_signals, False, True)
@@ -818,7 +828,7 @@ def retrieve(query: str, top_k: int | None = None, *,
                 trace.record_gate(gate, reason, best_score)
             trace.record_timing("total", (time.perf_counter() - retrieval_started) * 1000)
         result = {"contexts": contexts, "tier": tier, "reason": reason,
-                  "missing_files": _missing_files(contexts)}
+                  "missing_files": _missing_files(contexts), "source_revision": source_revision}
         if unit_audit:
             result["evidence_units"] = unit_audit
         if decision is not None:
@@ -1002,51 +1012,13 @@ def retrieve(query: str, top_k: int | None = None, *,
             "policy_version": decision.policy_version,
         })
 
-    # Legacy optional grader (production frozen off). It may only refine an
-    # uncertain decision; the deterministic gate remains the default judge.
-    if use_llm_grader and decision.status == "uncertain":
-        from llm import llm_client
-        context_text = "\n\n".join(f"《{c['source']}》\n{c['text']}" for c in top)
-        try:
-            if llm_client.grade_relevance(query, context_text):
-                decision = GateDecision("supported", "grader_yes",
-                                        decision.policy_version,
-                                        decision.contributing_signals, False, True)
-            else:
-                decision = GateDecision("irrelevant", "grader_no",
-                                        decision.policy_version,
-                                        decision.contributing_signals, False, False)
-        except Exception:
-            if trace is not None:
-                trace.record_degradation("grader", "fallback")
-            decision = GateDecision("uncertain", "grader_error",
-                                    decision.policy_version,
-                                    decision.contributing_signals, True, False)
-
     contexts = top if decision.status in ("supported", "uncertain") else []
     return _out(contexts, _tier_of(decision), decision.reason, best,
                 decision=decision, signals=signals)
 
 
-# ★★ 2026-10-01 冻结检索参数（单一来源）：
-#   后台「检索调试」页不再提供阈值/开关自定义，检索参数一律走下面这个入口，
-#   聊天链路（routers/chat.py）与调试台（routers/admin.py）**共用它** —— 只此一处，
-#   别处不许再各写一套（复制出来的迟早漂移，同 clean_path/short_title 的教训）。
-#   · rerank 0.72 / 0.555 = 318 可答 + 24 越界上的标定值；
-#   · 精排常开。
-#
-# ⚠️ 2026-10-01 实测：**LLM 评估器目前不可用，置 False**。两重故障：
-#   ① `llm_client.grade_relevance` 的 `httpx.Timeout(connect=, read=)` 在 httpx 0.28.1 下
-#      **每次抛 ValueError** → 中档题恒走 `except` → tier 恒 medium / reason=grader_error，
-#      cRAG 评估**从未生效过**（318 基线就是在"评估器恒挂"下测的）；
-#   ② 修好①之后更糟：评估器 prompt 要求「只回答一个词：是 或 否」，而**微调后的模型不照做**
-#      （实测返回「**不能。**」「可以，我接着给你看。」「公选课要修多少学分」），
-#      而判定用的是 `"是" in content` → 几乎恒为 False → **会把有答案的题判空**。
-#   所以在评估器按「分类器」重新设计并通过验收之前，这里**必须保持 False**：
-#   它关闭时 tier=medium 但**上下文照常返回**（安全兜底），开启时是**静默判空**（危险）。
-#   想恢复评估器，得先解决②，再单独做一次 A/B —— 不能只修①就打开。
+# 正式检索工具和管理端调试共用固定的精排设置。
 FROZEN_USE_RERANKER = True
-FROZEN_USE_LLM_GRADER = False
 
 
 def retrieve_frozen(query: str, prev_query: str | None = None,
@@ -1067,21 +1039,17 @@ def retrieve_frozen(query: str, prev_query: str | None = None,
         task_args["explicit_document_scope"] = True
     return retrieve(query, top_k=settings.top_k, prev_query=prev_query,
                     keywords=keywords, extra_query=extra_query,
-                    use_llm_grader=FROZEN_USE_LLM_GRADER, use_reranker=FROZEN_USE_RERANKER,
+                    use_reranker=FROZEN_USE_RERANKER,
                     trace=trace, policy=policy, document_id=document_id,
                     recovery_round=recovery_round, **task_args)
 
 
 def retrieve_ranked(query: str, *, top_k: int | None = None,
                     trace: RetrievalTrace | None = None, **kw) -> dict:
-    """P2 排序入口：**只排序不裁判**（open policy），返回 ranked children。
-
-    阈值裁断退役；token 预算在 evidence_assembly.select_by_budget 唯一截断，
-    父集回读（evidence_assembly.assemble_evidence）作为唯一答案数据源。
-    gate 仅以 open policy 旁路，不再判空/判档。
-    """
-    open_policy = GatePolicy(version="evidence-gate/open", high_support=1e-4,
-                             low_maybe=1e-4, require_support_signal=False)
-    return retrieve(query, top_k=top_k or max(settings.top_k * 3, 15),
-                    use_llm_grader=False, use_reranker=FROZEN_USE_RERANKER,
-                    policy=open_policy, trace=trace, **kw)
+    """用服务共用的证据门选取聊天候选块，由回答阶段回读和裁剪。"""
+    result = retrieve(query, top_k=top_k or max(settings.top_k * 3, 15),
+                      use_reranker=FROZEN_USE_RERANKER, trace=trace,
+                      assemble_evidence=False, **kw)
+    if (result.get("gate") or {}).get("evidence_exposable") is False:
+        result["contexts"] = []
+    return result

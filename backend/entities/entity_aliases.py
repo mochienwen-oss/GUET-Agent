@@ -9,11 +9,10 @@
   4. **生产只读接口**（`load_alias_bundle` + `reviewed_*`）与**独立审计接口**（`audit_*`）。
 
 它**不**做（后续 Task 才做）：候选生成、上下文消歧、`ResolutionResult`、
-运行图接入、工具改造。它**不**读 `query_expansions.json`
-（那是**路由主题词表**，不是实体别名表 —— 见设计 §2.5 / §5.1 硬门 7）。
+运行图接入、工具改造。路由主题词也不属于实体别名数据。
 
 ★ 本轮**没有任何简称获得人工批准**：正式 aliases / families 都是**空文件**，
-不接受从需求示例或 `query_expansions.json` 自动晋升。
+不接受从需求示例或路由主题词自动晋升。
 """
 from __future__ import annotations
 

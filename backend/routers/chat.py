@@ -148,6 +148,8 @@ def _chat(body, user, db, lease, *, session_token=''):
     intent = retry_intent or direct_intent or format_reply or follow_up or selected_skill
     if intent == 'test_email' and body.retry_message_id is not None:
         raise ApiError(409, "重新生成不会再次发送测试邮件，请发送一条新的测试指令")
+    if intent == 'campus_email' and body.retry_message_id is not None:
+        raise ApiError(409, "重新生成不会再次发送校园邮件，请发送一条新的指令")
     task_request = f'{previous_prompt.content}\n生成格式：{question}' if format_reply == 'ppt' else question
     classroom_follow_up = intent == 'classroom' and follow_up == 'classroom'
     previous_classroom_request = previous_prompt.content if classroom_follow_up else None
@@ -257,6 +259,33 @@ def _chat(body, user, db, lease, *, session_token=''):
 
                 await run_sync(send_test_email, owner_id)
                 text = '测试邮件已提交给 QQ 邮箱，收件地址是你已验证的邮箱。邮件包含校园通知、待办和考试三类示例，请查看收件箱。'
+                agent_done = terminal_reply = True
+                agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
+                yield ('delta', text)
+                return
+            if current_intent == 'campus_email':
+                from notifications.mail import SOURCE_LABELS
+                from notifications.service import request_campus_email
+
+                sources = chat_skills.campus_email_sources(question)
+                if not sources:
+                    text = ('你希望邮件包含哪一类？我可以发送教学平台的最新通知、未完成待办或本学期接下来的考试。'
+                            '请重新说清类别，例如「把近期的考试安排发到我的邮箱」。')
+                else:
+                    result = await run_sync(request_campus_email, owner_id, session_token, sources)
+                    text = ('校园邮件已加入发送队列，收件地址是你已验证的邮箱。'
+                            '请到「个人中心 → 邮件发送」查看状态。' if result['id']
+                            else '本次没有邮件加入发送队列。')
+                    available = '、'.join(SOURCE_LABELS[source] for source, status in result['sources'].items()
+                                         if status == 'ok')
+                    if available and not result['id']:
+                        text += f'没有找到可发送的{available}。'
+                    for status, message in (('needs_login', '请重新登录后再试'),
+                                            ('failed', '请稍后重试')):
+                        names = '、'.join(SOURCE_LABELS[source] for source, value in result['sources'].items()
+                                         if value == status)
+                        if names:
+                            text += f'{names}暂未同步，{message}。'
                 agent_done = terminal_reply = True
                 agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
                 yield ('delta', text)

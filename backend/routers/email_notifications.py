@@ -1,16 +1,17 @@
 """Authenticated settings and verification for campus email reminders."""
+from datetime import UTC
 from email.headerregistry import Address
 import secrets
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.errors import ApiError
-from database.db import EmailNotificationEvent, EmailNotificationPreference, User, get_db
-from notifications import mail
+from database.db import EmailNotificationDelivery, EmailNotificationEvent, EmailNotificationPreference, User, get_db
+from notifications import mail, service
 from notifications.mail import next_digest, utcnow
 from security.auth import require_auth
 from security.passwords import hash_password, verify_password
@@ -35,9 +36,14 @@ class EmailPreferences(BaseModel):
 
     @model_validator(mode="after")
     def require_source(self):
-        if self.enabled and self.mode == "scheduled" and not any(self.scheduled_sources.model_dump().values()):
-            raise ValueError("定时发送至少选择一类")
+        if self.enabled and not any(self.scheduled_sources.model_dump().values()):
+            raise ValueError("至少选择一类自动提醒内容")
         return self
+
+
+class ManualEmail(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sources: list[Literal["notification", "todo", "exam"]] = Field(min_length=1, max_length=3)
 
 
 class VerificationAddress(BaseModel):
@@ -106,6 +112,10 @@ def save_settings(body: EmailPreferences, user: User = Depends(require_auth), db
             row.handled_collection = row.collection_version
             db.query(EmailNotificationEvent).filter_by(user_id=user.id, source="notification", active=True).update(
                 {"active": False})
+        elif body.enabled and body.mode == "model" and (
+            row.mode != "model" or row.scheduled_sources != changes["scheduled_sources"]
+        ):
+            row.handled_collection = row.collection_version - 1
         if not body.enabled or body.mode != "scheduled":
             row.next_digest_at = None
         elif not row.enabled or row.mode != body.mode or row.send_time != body.send_time:
@@ -116,6 +126,33 @@ def save_settings(body: EmailPreferences, user: User = Depends(require_auth), db
     result = _view(row)
     db.commit()
     return result
+
+
+@router.get("/deliveries")
+def list_deliveries(user: User = Depends(require_auth), db: Session = Depends(get_db)):
+    rows = (db.query(EmailNotificationDelivery).filter_by(user_id=user.id)
+            .order_by(EmailNotificationDelivery.updated_at.desc(), EmailNotificationDelivery.id).limit(30).all())
+    legacy_ids = [row.id for row in rows if not row.details]
+    legacy_sources = {}
+    if legacy_ids:
+        for delivery_id, source in (db.query(EmailNotificationEvent.delivery_id, EmailNotificationEvent.source)
+                                    .filter(EmailNotificationEvent.user_id == user.id,
+                                            EmailNotificationEvent.delivery_id.in_(legacy_ids)).distinct()):
+            legacy_sources.setdefault(delivery_id, set()).add(source)
+    return [{
+        "id": row.id,
+        "trigger": ("manual" if "manual_events" in (row.details or {})
+                    else "scheduled" if row.scheduled_date is not None else "model"),
+        "status": row.status,
+        "sources": (row.details or {}).get("sources", sorted(legacy_sources.get(row.id, ()))),
+        "updated_at": row.updated_at.replace(tzinfo=UTC).isoformat(),
+    } for row in rows]
+
+
+@router.post("/send", status_code=202)
+def send_campus_email(body: ManualEmail, request: Request, user: User = Depends(require_auth)):
+    token = getattr(request.state, "sai_session_token", "")
+    return service.request_campus_email(user.id, token, body.sources)
 
 
 @router.post("/verification")

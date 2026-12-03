@@ -98,9 +98,13 @@ def read_reference(reference, document, *, full=False):
     if len(span) == 2 and all(isinstance(value, int) and not isinstance(value, bool) for value in span):
         a, b = span
         if 0 <= a < b <= len(content):
-            # Paragraph text is reversible; a table source_span covers the original table.
-            if ((reference.get('block_type') == 'table' and version_matches)
-                    or (reference.get('block_type') != 'table' and content[a:b].strip() == packet['excerpt'].strip())):
+            is_table = reference.get('block_type') == 'table'
+            fragment = content[a:b]
+            excerpt = packet['excerpt'].strip()
+            if not is_table and version_matches and fragment.strip() != excerpt:
+                from documents.catalog.document_chunks import clean_source_prose
+                fragment = clean_source_prose(fragment)
+            if (is_table and version_matches) or (not is_table and fragment.strip() == excerpt):
                 start, end = a, b
     if start is None and reference.get('block_type') != 'table' and packet['excerpt']:
         at = content.find(packet['excerpt'])

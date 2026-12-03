@@ -31,7 +31,7 @@ def page_text_layer(content: bytes) -> list[str]:
 
     doc = fitz.open(stream=content, filetype="pdf")
     try:
-        return [(page.get_text() or "") for page in doc]
+        return [(page.get_text(sort=True) or "") for page in doc]
     finally:
         doc.close()
 
@@ -126,6 +126,15 @@ def page_to_lines(engine, img, to_bgr: bool, page, scale: float, tables: bool,
     return lines, {"tables": n_tab, "empty": n_empty, "zoom_fixed": n_fixed}
 
 
+def _has_large_raster_image(page) -> bool:
+    """Distinguish a short digital notice from a possible scanned page with a text overlay."""
+    import fitz
+
+    threshold = page.rect.get_area() * 0.45
+    return any((fitz.Rect(image["bbox"]) & page.rect).get_area() >= threshold
+               for image in page.get_image_info())
+
+
 def convert_document(content: bytes, *, scale: float = DEFAULT_SCALE,
                      rebuild_tables: bool = False, engine=None,
                      log=print, to_bgr: bool = True) -> tuple[str, dict]:
@@ -139,16 +148,19 @@ def convert_document(content: bytes, *, scale: float = DEFAULT_SCALE,
     import fitz
 
     engine_holder = {"engine": engine}      # ★ 懒加载：纯文字 PDF 永不触碰 OCR 引擎
+    engine_error = None
     stats: dict = {"pages": 0, "text_pages": 0, "scan_pages": [], "empty_pages": [],
-                   "failed_pages": [], "page_parse_errors": {},
-                   "ocr_tables_unverified": 0, "ocr_elapsed_ms": 0,
+                   "failed_pages": [], "page_parse_errors": {}, "ocr_fallback_pages": [],
+                   "tables": 0, "pdf_table_issues": [], "ocr_tables_unverified": 0, "ocr_elapsed_ms": 0,
                    "per_page": [], "rebuild_tables": bool(rebuild_tables)}
     layers = page_text_layer(content)
     stats["pages"] = len(layers)
     page_errors: dict = {}
     try:                                            # 文字页版面分析（逐页）
         from documents.ingest import pdfextract
-        page_mds, _ = pdfextract.to_markdown_pages(content, page_errors=page_errors)
+        page_mds, layout_stats = pdfextract.to_markdown_pages(content, page_errors=page_errors)
+        stats["tables"] = layout_stats["tables"]
+        stats["pdf_table_issues"] = layout_stats.get("table_issues", [])
     except Exception as error:                      # 版面分析不可用 → 逐页纯文本
         log(f"     ⚠️ 版面分析不可用（{type(error).__name__}: {error}），文字页退回纯文本")
         page_mds = []
@@ -175,64 +187,64 @@ def convert_document(content: bytes, *, scale: float = DEFAULT_SCALE,
     try:
         for index, page in enumerate(doc):
             check_cancelled()
-            layer_chars = len(layers[index].strip())
+            layer = layers[index].strip()
             page_no = index + 1
             ocr_error = None
-            # ★ 页级来源标记（阶段一问题 3）：机读注释绑定每页内容的来源方式，
-            #   build_chunks 依 source_span 关联段落 —— 扫描页 OCR 正文携带
-            #   「待人工核验」贯穿检索/证据；文字层正文不被误标（kind=text）；
-            #   混合 PDF 按页区分，不整文档统一标 OCR。管理员确认后前端把
-            #   unverified 替换为 verified（显式动作，保存本身不算核对）。
-            if layer_chars >= TEXT_LAYER_MIN:
-                parts.append(f"<!-- page {page_no} kind=text -->")
-            else:
-                parts.append(f"<!-- page {page_no} kind=scan unverified -->")
-            if layer_chars >= TEXT_LAYER_MIN:
+            layout_unverified = not page_mds or page_no in page_errors
+            layout_body = layer if layout_unverified else page_mds[index]
+            # Short digital pages are legitimate evidence. OCR still handles pages
+            # with no text and short overlays over a substantial raster image.
+            native = len(layer) >= TEXT_LAYER_MIN or (bool(layer) and not _has_large_raster_image(page))
+            if native:
                 kind = "text"
+                body = mdify._plain_to_md(layout_body, remove_noise=False)
                 if page_no in page_errors:
-                    # 该页表格解析失败：退回纯文本层 + 可见占位（不静默丢表）
-                    body = ((layers[index] or "").strip()
-                            + f"\n\n【第 {page_no} 页表格解析失败（{page_errors[page_no]}），"
-                              "已退回纯文本层，请人工确认】")
-                else:
-                    body = page_mds[index] if page_mds else None
-                    if body is None:
-                        body = (layers[index] or "").strip()
-                stats["text_pages"] += 1
-                parts.append(body)
+                    body += f"\n\n【第 {page_no} 页版面解析失败，已退回纯文本层，请人工确认】"
             else:
-                kind = "scan"
-                if engine_holder["engine"] is None:
-                    # 引擎缺失/无法加载 → 文档级失败（明确报告），不逐页占位
-                    engine_holder["engine"] = ocr_engine.load_engine()
+                kind, body = "scan", ""
+                if engine_holder["engine"] is None and engine_error is None:
+                    try:
+                        engine_holder["engine"] = ocr_engine.load_engine()
+                    except Exception as error:
+                        engine_error = f"{type(error).__name__}: {error}"
                 try:
-                    lines, tstat = page_to_lines(
-                        engine_holder["engine"], render_page(page, scale), to_bgr, page, scale,
-                        tables=rebuild_tables, log=log)
-                    stats["ocr_tables_unverified"] += tstat["tables"]
-                    if lines:
-                        # OCR 是「一视觉行一条」：合并硬换行、识别章节标题、清整行噪音，
-                        # 否则扫描件全是碎行、无标题，切块退化为按字数硬切。
+                    if engine_error is None:
+                        lines, table_stats = page_to_lines(
+                            engine_holder["engine"], render_page(page, scale), to_bgr, page, scale,
+                            tables=rebuild_tables, log=log)
+                        stats["ocr_tables_unverified"] += table_stats["tables"]
                         body = mdify._plain_to_md("\n".join(lines))
-                    elif layer_chars == 0:
-                        # OCR 无结果且无文字层 → **不能断言页面肯定空白**（可能是
-                        # 图片页/手写/识别失败），如实表达为未识别，待人工确认。
-                        body = f"【第 {page_no} 页未识别出内容（无文字层且 OCR 无结果），请人工确认是否空白页】"
-                        stats["empty_pages"].append(page_no)
                     else:
-                        body = f"【第 {page_no} 页未识别出内容，需人工核对原图】"
-                    stats["scan_pages"].append(page_no)
-                except Exception as error:       # 引擎缺失/加载失败/单页异常：如实
-                    kind = "failed"
+                        ocr_error = engine_error
+                except Exception as error:
                     ocr_error = f"{type(error).__name__}: {error}"
+                if not body and layer:
+                    kind = "text"
+                    body = mdify._plain_to_md(layout_body, remove_noise=False)
+                    ocr_error = ocr_error or "OCR 无结果，已保留原生文字层"
+                    stats["ocr_fallback_pages"].append(page_no)
+                elif ocr_error:
+                    kind = "failed"
                     body = f"【第 {page_no} 页 OCR 失败：{ocr_error}】"
                     stats["failed_pages"].append(page_no)
-                parts.append(body)
-            stats["per_page"].append({"page": page_no, "kind": kind,
-                                      "chars": len((parts[-1] or "").strip()),
-                                      "error": ocr_error
-                                      if kind == "failed"
-                                      else page_errors.get(page_no)})
+                else:
+                    stats["scan_pages"].append(page_no)
+                    if not body:
+                        body = f"【第 {page_no} 页未识别出内容（无文字层且 OCR 无结果），请人工确认是否空白页】"
+                        stats["empty_pages"].append(page_no)
+
+            # Apply the source marker after deciding which source supplied the
+            # actual Markdown. Failed/empty scan pages remain visibly flagged.
+            if kind == "text":
+                stats["text_pages"] += 1
+                state = " layout_unverified" if layout_unverified else ""
+                parts.append(f"<!-- page {page_no} kind=text{state} -->")
+            else:
+                parts.append(f"<!-- page {page_no} kind=scan unverified -->")
+            parts.append(body)
+            stats["per_page"].append({"page": page_no, "kind": kind, "chars": len(body.strip()),
+                                      "error": ocr_error or page_errors.get(page_no)})
+
     finally:
         doc.close()
     stats["ocr_elapsed_ms"] = int((time.time() - started) * 1000)

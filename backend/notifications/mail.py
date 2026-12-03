@@ -69,13 +69,18 @@ def send(recipient, subject, text, message_id=None):
                 pass
 
 
-def render(template, events):
+def render(template, events, *, priorities=()):
     def times(row):
         return row.get("due") or row.get("when") or ""
 
     if template == "deadline":
         events = sorted(events, key=lambda row: (not times(row), times(row)))
     lines = ["校园提醒", ""]
+    if priorities:
+        lines.append("优先查看")
+        for row in priorities:
+            lines.append(f"- [{SOURCE_LABELS[row['source']]}] {row['title']}")
+        lines.append("")
     sections = ([(label, [row for row in events if row["source"] == source])
                  for source, label in SOURCE_LABELS.items()]
                 if template == "grouped" else [("", events)])

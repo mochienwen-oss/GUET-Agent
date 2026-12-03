@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
 """规章制度文本切块的确定性待审信号（spec §2b，七类，全部纯函数）。
 
-切块用生产同一份实现（`indexing._build_index_units` → `build_chunks`），
+切块用生产同一份 build_chunks 实现，
 审核台看到的就是入库会得到的东西。★ 信号只提示"这块可能切得不对"，
 入不入索引由人裁决（document_chunk_rulings.json）。
 """
 from __future__ import annotations
 
-import hashlib
 import re
-from functools import lru_cache
+
+from documents.catalog.document_chunks import build_chunks
+from documents.review.rulings_store import chunk_review_sha
 
 SEVERITY_HIGH = "high"
 SEVERITY_MID = "mid"
@@ -81,25 +82,6 @@ def _cn2int(text: str) -> int | None:
     return _CN_NUM.get(text)
 
 
-@lru_cache(maxsize=8)
-def _split_units(text: str, category: str = "") -> tuple[tuple[str, tuple[str, ...], tuple[str, ...], str, tuple[int, int]], ...]:
-    """生产切块函数的五元组视图 (text, heading_path, review_flags, block_type, source_span)。
-
-    ★ review_flags 必须随块进入审核（铁律 §0.2）：扫描页 OCR 正文/占位块
-      由预处理显式打标，这里丢掉它们 = 闭环断裂。
-    ★ block_type 供审核台按内容分类（表格/文本/图片），与入库 payload 同源。
-    ★ source_span 是块在解析 markdown 里的字符区间，供原文对照高亮定位。
-    ★ category 必须与入库侧同值：它决定培养方案/规章制度的分段方式，
-      两侧各用各的 category 会切出不同的块，人 verify 的 sha 在入库侧对不上号。
-    """
-    from agent.tools.search_regulations.scripts.index_ops.indexing import _build_index_units
-    units = _build_index_units(text, category)
-    return tuple((u["text"], tuple(u.get("heading_path") or ()),
-                  tuple(u.get("review_flags") or ()),
-                  u.get("block_type") or "paragraph",
-                  tuple(u.get("source_span") or (0, 0))) for u in units)
-
-
 _PAGE_MARK = re.compile(r"<!-- page (\d+) kind=")
 
 
@@ -116,7 +98,7 @@ def page_at(text: str, offset: int) -> int:
 def _signal(kind: str, index: int, text: str, **params) -> dict:
     return {
         "scope": "corpus", "kind": kind, "severity": SEVERITY_HIGH,
-        "chunk_index": index, "chunk_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "chunk_index": index,
         "char_count": len(text), "human_reason": _REASON_TEMPLATES[kind].format(**params),
     }
 
@@ -139,7 +121,8 @@ def mid_sentence_cut(index, text):
 
 def table_orphan(units):
     found = []
-    for index, (text, *_rest) in enumerate(units):
+    for index, unit in enumerate(units):
+        text = unit["text"]
         lines = text.splitlines()
         for i, line in enumerate(lines):
             if _TABLE_ROW_RE.match(line) and not _TABLE_SEP_RE.match(line):
@@ -167,8 +150,9 @@ def page_residue(index, text):
 
 
 def near_duplicate(units):
-    for index, (text, *_rest) in enumerate(units[1:], start=1):
-        prev = units[index - 1][0]
+    for index, unit in enumerate(units[1:], start=1):
+        text = unit["text"]
+        prev = units[index - 1]["text"]
         shared = len(set(prev) & set(text))
         denom = max(min(len(set(prev)), len(set(text))), 1)
         ratio = shared / denom
@@ -192,20 +176,21 @@ def ocr_unverified(index, text, flags):
     flag = flags[0]
     return {
         "scope": "corpus", "kind": "ocr_unverified", "severity": SEVERITY_HIGH,
-        "chunk_index": index, "chunk_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "chunk_index": index,
         "char_count": len(text),
         "human_reason": _REASON_TEMPLATES["ocr_unverified"].format(flag=flag),
         "review_flags": list(flags),
     }
 
 
-def scan_document_text(text: str, category: str = "") -> list[dict]:
+def scan_document_text(text: str, category: str = "", *, units: list[dict] | None = None) -> list[dict]:
     """一篇文档的全部切块待审项（每块可命中多条信号）。"""
-    if not text or not text.strip():
-        return []
-    units = _split_units(text, category)
+    if units is None:
+        units = build_chunks(text, category)
     items: list[dict] = []
-    for index, (unit_text, _heading, flags, _btype, _span) in enumerate(units):
+    for index, unit in enumerate(units):
+        unit_text = unit["text"]
+        flags = unit["review_flags"]
         for sig in (fragment_block(index, unit_text),
                     mid_sentence_cut(index, unit_text),
                     article_gap(index, unit_text),
@@ -218,15 +203,7 @@ def scan_document_text(text: str, category: str = "") -> list[dict]:
     dup = near_duplicate(units)
     if dup:
         items.append(dup)
+    for item in items:
+        item["chunk_sha256"] = chunk_review_sha(units[item["chunk_index"]])
     items.sort(key=lambda it: (it["chunk_index"], it["kind"]))
     return items
-
-
-def document_units(text: str, category: str = "") -> list[list]:
-    """一篇文档的切分单元五元组视图——审核台块身份与块长统计都用它。
-
-    category 必须与入库侧一致，否则块 sha 错位（见 _split_units）。
-    """
-    if not text or not text.strip():
-        return []
-    return [list(u) for u in _split_units(text, category)]

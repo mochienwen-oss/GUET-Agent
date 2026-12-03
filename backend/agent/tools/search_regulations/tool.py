@@ -45,7 +45,6 @@ _NO_EVIDENCE_REASONS = frozenset({
 _IRRELEVANT_REASONS = frozenset({
     "rerank_low",  # 候选存在，被精排门拒绝
     "score_low",   # 候选存在，被稠密分门拒绝（未启用精排的等价路径）
-    "grader_no",   # 候选存在，被 LLM 评估器判为不相关
 })
 _ABSENT_PREFIX = "absent:"  # absent:<文档>：用户点名的资料不在语料里 → 未收录
 
@@ -300,45 +299,36 @@ def _search_core(query: str, keywords: list[str] | None = None,
                  prev_query: str | None = None,
                  *, policy: GatePolicy = POLICY_V1,
                  document_scoped_recovery: bool = False, request_task=None,
-                 source_question=None, _document_id=None,
-                 _skip_plan_scope=False) -> ToolResult:
-    """普通文本/语义检索主体（融合前的行为，原样保留）。"""
-    if not _skip_plan_scope:
-        scope_query = source_question or getattr(request_task, 'goal', None) or query
-        query_scope = _plan_documents(query)
-        plan_scope = (_plan_documents(scope_query, force=query_scope is not None)
-                      if scope_query != query else query_scope)
-        if plan_scope is not None:
-            selected, missing = plan_scope
-            # A model rewrite may alter the year or major. Once the user's
-            # original scope is authoritative, rank and gate against it too.
-            scoped_query = scope_query if source_question is not None else query
-            results = [_search_core(
-                scoped_query, keywords if scoped_query == query else None,
-                prev_query if scoped_query == query else None,
-                policy=policy, request_task=request_task,
-                _document_id=row['document_id'], _skip_plan_scope=True) for row in selected]
-            sources = [source for result in results for source in result.sources]
-            blocks = [block for result in results for block in result.data.get('blocks', [])]
-            incomplete = bool(missing) or any(result.status != 'success' for result in results)
-            status = ('partial_evidence' if incomplete else 'success') if sources else (
-                'irrelevant_result' if results and not missing and
-                all(result.status == 'irrelevant_result' for result in results) else 'no_evidence')
-            insufficient = [row.get('title') for row, result in zip(selected, results)
-                            if result.status != 'success' and row.get('title')]
-            notice = ('指定范围缺失或证据不足：%s。不能用其他年级或专业的培养方案补位。'
-                      % '、'.join(missing + insufficient)) if missing or insufficient else None
-            return ToolResult(tool='search_regulations', ok=True, status=status,
-                data={'query': query, 'blocks': blocks,
-                      'sources': [source.title for source in sources],
-                      'missing_documents': missing,
-                      'scope_notice': notice,
-                      'scope_filter_applied': True,
-                      'scoped_results': [{'document_id': row['document_id'],
-                                          'title': row.get('title'), 'status': result.status}
-                                         for row, result in zip(selected, results)]},
-                sources=sources,
-                meta={'scoped_retrievals': [result.meta for result in results]})
+                 _document_id=None, plan_scope=None, scoped_query=None) -> ToolResult:
+    """Search one document or aggregate the requested plan documents."""
+    if plan_scope is not None:
+        selected, missing = plan_scope
+        results = [_search_core(
+            scoped_query, keywords if scoped_query == query else None,
+            prev_query if scoped_query == query else None,
+            policy=policy, request_task=request_task,
+            _document_id=row['document_id']) for row in selected]
+        sources = [source for result in results for source in result.sources]
+        blocks = [block for result in results for block in result.data.get('blocks', [])]
+        incomplete = bool(missing) or any(result.status != 'success' for result in results)
+        status = ('partial_evidence' if incomplete else 'success') if sources else (
+            'irrelevant_result' if results and not missing and
+            all(result.status == 'irrelevant_result' for result in results) else 'no_evidence')
+        insufficient = [row.get('title') for row, result in zip(selected, results)
+                        if result.status != 'success' and row.get('title')]
+        notice = ('指定范围缺失或证据不足：%s。不能用其他年级或专业的培养方案补位。'
+                  % '、'.join(missing + insufficient)) if missing or insufficient else None
+        return ToolResult(tool='search_regulations', ok=True, status=status,
+            data={'query': query, 'blocks': blocks,
+                  'sources': [source.title for source in sources],
+                  'missing_documents': missing,
+                  'scope_notice': notice,
+                  'scope_filter_applied': True,
+                  'scoped_results': [{'document_id': row['document_id'],
+                                      'title': row.get('title'), 'status': result.status}
+                                     for row, result in zip(selected, results)]},
+            sources=sources,
+            meta={'scoped_retrievals': [result.meta for result in results]})
     keywords = list(keywords or [])
     trace = RetrievalTrace.start(query)
     final_trace = trace
@@ -501,16 +491,19 @@ def search_regulations_result(query: str, keywords: list[str] | None = None,
                               _skip_plan_scope=False) -> ToolResult:
     """Search indexed document prose."""
     scope_query = source_question or getattr(request_task, 'goal', None) or query
-    plan_scope = None if _skip_plan_scope else _plan_documents(scope_query)
-    # 培养方案范围优先（_search_core 内部已处理）；否则尝试"点名文档"限定
-    named = None
-    if (not _skip_plan_scope and _document_id is None and plan_scope is None):
-        named = _named_document_id(scope_query)
+    plan_scope = None
+    if not _skip_plan_scope:
+        query_scope = _plan_documents(query)
+        plan_scope = (_plan_documents(scope_query, force=query_scope is not None)
+                      if scope_query != query else query_scope)
+        if plan_scope is None and _document_id is None:
+            _document_id = _named_document_id(scope_query)
+    # 原始问句确定培养方案范围后，范围内的召回和判定也使用原始问句。
+    scoped_query = scope_query if source_question is not None else query
     return _search_core(query, keywords, prev_query, policy=policy,
-                          document_scoped_recovery=document_scoped_recovery,
-                          request_task=request_task, source_question=source_question,
-                          _document_id=_document_id if _document_id is not None else named,
-                          _skip_plan_scope=_skip_plan_scope)
+                        document_scoped_recovery=document_scoped_recovery,
+                        request_task=request_task, _document_id=_document_id,
+                        plan_scope=plan_scope, scoped_query=scoped_query)
 
 
 # Public maintenance/diagnostic facade. External callers must not import scripts/.
@@ -537,4 +530,3 @@ def set_client(value) -> None:
     indexing._client = value
 
 FROZEN_USE_RERANKER = retrieval.FROZEN_USE_RERANKER
-FROZEN_USE_LLM_GRADER = retrieval.FROZEN_USE_LLM_GRADER
