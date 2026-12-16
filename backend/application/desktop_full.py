@@ -44,16 +44,6 @@ class LocalDesktop:
         return bool(_CONVERSATION.fullmatch(path)) and (
             method == "GET" if path.endswith("/messages") else method in ("PATCH", "DELETE"))
 
-    @property
-    def classroom_parameters_fixture(self):
-        return self.synthetic and self.dashscope_probe is None and self.dashscope_live is None
-
-    def extract_classroom_slots(self, question, reference, *, today):
-        if not self.classroom_parameters_fixture:
-            raise RuntimeError("classroom slots requires isolated fixture")
-        from application.campus_parameter_fixture import classroom_fixture
-        return classroom_fixture(question, reference, today=today, audit=self.audit)
-
     def scope(self, stack, *, synthetic_rooms, synthetic_table):
         """Temporary school/task scope; never mutate the real school state."""
         from campus import classrooms, schedule, tasks
@@ -94,6 +84,8 @@ class LocalDesktop:
         from time import sleep
 
         # All Agent/router/SQL code stays real; only this provider is synthetic.
+        if self.audit:
+            print('{"kind":"desktop_model_call"}', flush=True)
         current = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         if self.dashscope_probe:
             from llm.dashscope_probe import QUESTION

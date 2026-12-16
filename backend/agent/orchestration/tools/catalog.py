@@ -73,8 +73,12 @@ REGISTRY = {
 }
 
 
-def schemas():
-    return [spec.schema() for spec in REGISTRY.values()]
+CLASSROOM_SERVER_TOOLS = frozenset({"start_campus_service", "continue_campus_service"})
+
+
+def schemas(*, include_server_only=True):
+    return [spec.schema() for name, spec in REGISTRY.items()
+            if include_server_only or name not in CLASSROOM_SERVER_TOOLS]
 
 
 def call(name, args=None, *, runtime_context=None, source_question=None):

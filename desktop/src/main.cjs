@@ -12,13 +12,13 @@ const renderer=app.isPackaged?path.join(process.resourcesPath,'renderer'):path.j
 // The genuine preview cannot share profiles or instance locks with fixture releases.
 const syntheticQA=process.env.GUET_CAMPUS_EXPECT_MODE==='synthetic-school';
 const backgroundQA=syntheticQA&&process.env.GUET_CAMPUS_QA_BACKGROUND==='1';
-const productName=syntheticQA?'GUET-Campus-Direct-095-SyntheticQA':'GUET-Campus-Direct-095';
+const productName=syntheticQA?'GUET-Campus-Gate-096-SyntheticQA':'GUET-Campus-Gate-096';
 app.setName(productName);
-const dataRoot=backgroundQA?mkdtempSync(path.join(app.getPath('temp'),'guet-campus-direct-095-qa-')):path.join(app.getPath('appData'),productName);
+const dataRoot=backgroundQA?mkdtempSync(path.join(app.getPath('temp'),'guet-campus-gate-096-qa-')):path.join(app.getPath('appData'),productName);
 mkdirSync(dataRoot,{recursive:true});
 app.setPath('userData',dataRoot);
 app.setPath('sessionData',dataRoot);
-if(process.platform==='win32')app.setAppUserModelId(syntheticQA?'com.mochienwen.guetagent.campusui.direct095.syntheticqa':'com.mochienwen.guetagent.campusui.direct095');
+if(process.platform==='win32')app.setAppUserModelId(syntheticQA?'com.mochienwen.guetagent.campusui.gate096.syntheticqa':'com.mochienwen.guetagent.campusui.gate096');
 
 protocol.registerSchemesAsPrivileged([{scheme:'guet',privileges:{standard:true,secure:true,supportFetchAPI:true,codeCache:true}}]);
 const csp="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";

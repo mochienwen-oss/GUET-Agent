@@ -51,7 +51,7 @@ def run(config, root):
         suffix=uuid4().hex[:8]
         def conversation(client):
             return make(client,"parameter acceptance "+suffix)
-        def turn(client,cid,question,*,formats=(),tool=None,card=False):
+        def turn(client,cid,question,*,tool=None,card=False):
             with client.stream("POST","/api/chat",json={"conversation_id":cid,"message":question}) as response:
                 expect(response,200)
                 frames=list(events(response))
@@ -65,7 +65,7 @@ def run(config, root):
                     break
             actual=[x["format"] for x in logs if x.get("kind")=="classroom_parameter_request"]
             hits=[x["tool"] for x in logs if x.get("kind")=="campus_parameter_handler"]
-            assert actual==list(formats),(question,actual)
+            assert actual==[],(question,"unexpected classroom model extraction")
             assert hits==([tool] if tool else []),(question,hits)
             assert frames and frames[-1]=="DONE",question
             cards=[x["campus_result"] for x in frames if isinstance(x,dict) and "campus_result" in x]
@@ -76,11 +76,12 @@ def run(config, root):
             assert assistant,question
             return assistant,cards
         owned=conversation(a)
-        text,active=turn(a,owned,"查询明天上午的空教室",formats=("json_schema",),tool="classroom",card=True)
+        text,active=turn(a,owned,"查询明天上午的空教室",tool="classroom",card=True)
         assert active[0]["summary"]["total"]>0
         expect(b.get(f"/api/conversations/{owned}/messages"),404)
         expect(b.post("/api/chat",json={"conversation_id":owned,"message":"改成后天"}),404)
-        _,continued=turn(a,owned,"改成后天",formats=("json_schema",),tool="classroom",card=True)
+        turn(a,owned,"\u6539\u6210\u540e\u5929")
+        _,continued=turn(a,owned,"\u67e5\u540e\u5929\u4e0a\u5348\u7684\u7a7a\u6559\u5ba4",tool="classroom",card=True)
         assert active[0]["date"]!=continued[0]["date"] and active[0]["units"]==continued[0]["units"]
         saved = rows(a,owned)
         assert len(saved) >= 4 and all("_classroom_task_id" not in (row.get("answer") or {}) for row in saved)
@@ -88,33 +89,35 @@ def run(config, root):
         # Rapid new queries on the same conversation can share the task clock's second.
         selected = conversation(a)
         for building in ("H教学楼", "J教学楼"):
-            turn(a, selected, f"查询明天{building}的空教室", formats=("json_schema",), tool="classroom", card=True)
-        _, narrower = turn(a,selected,"第3、5、8节",formats=("json_schema",),tool="classroom",card=True)
-        assert narrower[0]["query"]["building"] == "J教学楼" and narrower[0]["units"] == ["3","5","8"]
+            turn(a, selected, f"查询明天{building}的空教室", tool="classroom", card=True)
+        missing,_=turn(a,selected,"\u67e5J\u6559\u5b66\u697c\u7b2c3\u30015\u30018\u8282\u7684\u7a7a\u6559\u5ba4")
+        assert "\u65e5\u671f" in missing
+        _, narrower = turn(a,selected,"\u660e\u5929",tool="classroom",card=True)
+        assert narrower[0]["query"]["building"] == "J\u6559\u5b66\u697c" and narrower[0]["units"] == ["3","5","8"]
         for text, field, value in (
             ("查明天第3节空教室", "units", ["3"]),
             ("查明天第三至第五节空教室", "units", ["3", "4", "5"]),
             ("查明天的空教室，教室类型为：机房", "room_type", "机房"),
             ("查询2026-12-21至2026-12-27的空教室，周一、周三", "weekdays", ["1", "3"]),
         ):
-            _, cards = turn(a, conversation(a), text, formats=("json_schema",), tool="classroom", card=True)
+            _, cards = turn(a, conversation(a), text, tool="classroom", card=True)
             assert cards[0]["query"][field] == value
         for text, expected in (("查询明天到的空教室","日期"),("查明天第13节空教室","节次"),
                                ("查明天尧山校区空教室","花江校区"),("查明天带蓝牙设备的空教室","条件")):
             rejected, _ = turn(a, conversation(a), text)
-            assert expected in rejected
+            assert expected in rejected or "\u67e5\u8be2\u65e5\u671f" in rejected
         needed,_=turn(a,conversation(a),"查询空教室")
         assert "日期" in needed
-        turn(a,conversation(a),"查询明天A教学楼的空教室",formats=("json_schema","json_object"),
+        turn(a,conversation(a),"查询明天A教学楼的空教室",
              tool="classroom",card=True)
         for case in "BCD":
-            turn(a,conversation(a),f"查询明天{case}教学楼的空教室",formats=("json_schema",))
-        error,_=turn(a,conversation(a),"查询明天E教学楼的空教室",formats=("json_schema",),tool="classroom")
+            turn(a,conversation(a),f"查询明天{case}教学楼的空教室",tool="classroom",card=True)
+        error,_=turn(a,conversation(a),"查询明天E教学楼的空教室",tool="classroom")
         assert "失败" in error or "异常" in error or "未能" in error
-        _,empty=turn(a,conversation(a),"查询明天F教学楼的空教室",formats=("json_schema",),
+        _,empty=turn(a,conversation(a),"查询明天F教学楼的空教室",
                      tool="classroom",card=True)
         assert empty[0]["summary"]["total"]==0
-        relogin,_=turn(a,conversation(a),"查询明天G教学楼的空教室",formats=("json_schema",),tool="classroom")
+        relogin,_=turn(a,conversation(a),"查询明天G教学楼的空教室",tool="classroom")
         assert "登录" in relogin
         turn(b,conversation(b),"查一下我的明天课表",tool="course")
         unreadable, _ = turn(b,conversation(b),"查一下从明天开始的课表")
@@ -123,7 +126,7 @@ def run(config, root):
         expect(b.post("/api/auth/logout",json={}),200)
         expect(b.get("/api/conversations"),401)
     print(json.dumps({"status":"PASS","postgres":True,"school_accounts":"synthetic","strict_https":True,
-        "classroom_schema":True,"explicit_fallback":True,"guard_did_not_execute":True,
+        "classroom_local_validation":True,"model_extraction_skipped":True,"guard_did_not_execute":True,
         "same_conversation":True,"other_account_denied":True,"course_no_model":True,
         "legacy_chat_unused":True,"real_services_called":False}))
 

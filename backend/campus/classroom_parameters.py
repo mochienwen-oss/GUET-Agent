@@ -118,8 +118,8 @@ _BUILDING = re.compile(r"((?:第)?[A-Za-z0-9一二三四五六七八九十甲乙
 _ROOM = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]?[0-9]{2,5})(?:教室|室)")
 _SEATS = re.compile(r"(?<![0-9])([0-9]{1,5})\s*(?:人|座)")
 _FILLER = re.compile(
-    r"空闲教室|空教室|查询|看一下|查一下|查找|帮我|请问|有没有|请|还有|哪些|有吗|的|可用|自习|"
-    r"至少|容纳|改为|改成|换成|我想查|想找|找|查|只查|仅查|继续|那就|呢|"
+    r"空闲教室|空教室|空(?:闲)?的教室|教室空位|教室(?:是否空闲|有没有空闲)|查询|查看|看一下|查一下|查找|帮我|请问|有没有|请|还有|哪些|有吗|有|吗|可以|的|可用|自习|"
+    r"至少|容纳|改为|改成|换成|我想|我需要|想找|找|查|只查|仅查|继续|那就|呢|"
     r"[\s,，。？、！?!.:：；;()（）]"
 )
 
@@ -283,11 +283,6 @@ def _take_single(text, pattern, name, reason):
         return None, text
     match = matches[0]
     return match[name], text[:match.start()] + text[match.end():]
-
-
-def is_classroom_option_reply(question):
-    text = normalize("NFKC", question).strip().rstrip("？?。呢").strip()
-    return bool(_UNIT_GROUP.fullmatch(text) or _DAY_GROUP.fullmatch(text) or text in _PERIODS)
 
 
 def local_classroom_decision(question, *, today, previous=None):

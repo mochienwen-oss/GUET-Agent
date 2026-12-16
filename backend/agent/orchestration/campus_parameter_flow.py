@@ -1,15 +1,12 @@
 """Guarded classroom conditions in the existing authenticated chat workflow."""
 from datetime import datetime
+import json
 from zoneinfo import ZoneInfo
 
-import httpx
-
 from agent.core.request_control import check_cancelled
-from campus.classroom_parameters import (MESSAGES, local_classroom_decision, parse_classroom,
-                                        prepare_classroom)
-from campus.parameter_contract import InvalidParameters, NeedsUser, ParameterProtocolError
-from llm.llm_api_client import ApiHttpError, ModelResponseError
-
+from campus.classroom_parameters import MESSAGES, local_classroom_decision, normalize_classroom_query
+from campus.parameter_contract import InvalidParameters, NeedsUser
+from core.errors import ApiError
 
 def campus_today():
     return datetime.now(ZoneInfo("Asia/Shanghai")).date()
@@ -19,48 +16,46 @@ def _no_dispatch(status, code, detail):
     return {"status": status, "error": {"code": code, "detail": detail}}
 
 
-def classroom_step(question, execute, *, previous=None, pending_request=None):
-    """No tools on ambiguity; merge the owned previous state only on this server."""
+def classroom_step(turn, execute):
+    """Resolve one authorized turn once, then reuse the original read-only campus tool."""
     from application.desktop_full import current
-    from campus.tool import _normalize
 
-    today = campus_today()
-    name = "continue_campus_service" if previous is not None else "start_campus_service"
-    pending = None
+    name = "start_campus_service"
     try:
-        if pending_request and previous is None:
-            prior = local_classroom_decision(pending_request, today=today)
-            # Recover explicit preceding filters only when the preceding turn was missing a date.
-            if prior.reason == "missing_date":
-                pending = prior.query.model_dump(exclude_none=True)
-        inherited = previous if previous is not None else pending
-        reference = local_classroom_decision(question, today=today, previous=inherited)
-        if reference.decision != "ready":
-            raise NeedsUser(MESSAGES[reference.reason])
-        # A server-local date/filter check runs first; the fixture can never widen the question.
-        expected, expected_clear = prepare_classroom(reference, question, today=today, previous=inherited)
+        if turn is None or turn.recheck_school is None:
+            raise ApiError(428, "school_session_required")
+        check_cancelled()
+        turn.recheck_school()
         profile = current()
-        if profile and profile.classroom_parameters_fixture:
-            candidate = parse_classroom(profile.extract_classroom_slots(question, reference, today=today))
-        else:
-            candidate = reference
-        args, clear = prepare_classroom(candidate, question, today=today, previous=inherited)
-        if args != expected or set(clear) != set(expected_clear):
-            raise InvalidParameters("A stated filter was omitted or changed.")
-        normalized = _normalize(args, inherited, clear)
+        if profile and profile.audit:
+            print('{"kind":"classroom_date_binding"}', flush=True)
+        inherited = json.loads(turn.pending_filters) if turn.pending_filters is not None else None
+        reference = local_classroom_decision(turn.question, today=turn.today, previous=inherited)
+        if reference.decision != "ready":
+            reply = _no_dispatch("needs_user", "clarification", MESSAGES[reference.reason])
+            if reference.reason == "missing_date":
+                # Preserve safe filters, explicit clears, and building/room dependency.
+                updated = reference.query.model_dump(exclude_none=True)
+                carry = dict(inherited or {})
+                for key in reference.clear:
+                    carry.pop(key, None)
+                if "building" in reference.clear or ("building" in updated and "room" not in updated):
+                    carry.pop("room", None)
+                reply["_pending"] = {**carry, **updated}
+            return name, reply, False
+        normalized = normalize_classroom_query(reference, previous=inherited)
+        check_cancelled()
+        turn.recheck_school()
         check_cancelled()
     except NeedsUser as error:
         return name, _no_dispatch("needs_user", "clarification", str(error)), False
-    except (ParameterProtocolError, ModelResponseError, ApiHttpError, httpx.HTTPError):
-        return name, _no_dispatch("error", "parameter_protocol",
-                                  "未能可靠提取查询条件，本轮未查询教务系统。"), False
-    except (InvalidParameters, ValueError):
+    except ApiError:
+        return name, _no_dispatch("needs_user", "school_session_required",
+                                  "\u8bf7\u5148\u7528\u5b66\u6821\u8d26\u53f7\u767b\u5f55\uff0c\u518d\u53d1\u8d77\u65b0\u67e5\u8be2\u3002"), False
+    except (InvalidParameters, ValueError, TypeError):
         return name, _no_dispatch("error", "invalid_args",
-                                  "查询条件未通过校验，本轮未查询教务系统。请核对日期和筛选条件。"), False
+                                  "\u67e5\u8be2\u6761\u4ef6\u672a\u901a\u8fc7\u6821\u9a8c\uff0c\u672a\u67e5\u8be2\u6559\u52a1\u7cfb\u7edf\u3002"), False
 
-    if previous is not None:
-        # Registry binds the server-authenticated RuntimeContext; no provider identity fields.
-        return name, execute(name, {"instruction": question, "query": args, "clear": clear}), True
     query = {key: normalized[key] for key in type(reference.query).model_fields if key in normalized}
     return name, execute(name, {"service": "empty_classroom", "query": query}), True
 

@@ -1,5 +1,5 @@
-appId: com.mochienwen.guetagent.campusui.direct095
-productName: GUET-Campus-Direct-095
+appId: com.mochienwen.guetagent.campusui.gate096
+productName: GUET-Campus-Gate-096
 asar: true
 files:
   - src/main.cjs
@@ -28,7 +28,7 @@ win:
       arch: [x64]
   signExecutable: false
   icon: resources/guet-agent.ico
-  artifactName: "GUET-Campus-Direct-095-Setup-${version}-${arch}.${ext}"
+  artifactName: "GUET-Campus-Gate-096-Setup-${version}-${arch}.${ext}"
 nsis:
   installerIcon: resources/guet-agent.ico
   uninstallerIcon: resources/guet-agent.ico

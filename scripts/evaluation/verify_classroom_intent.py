@@ -10,6 +10,8 @@ from campus.classroom_intent import classify_classroom_intent as classify
 class ClassroomIntentTests(unittest.TestCase):
     def test_queries(self):
         for text in (
+            "\u6211\u60f3\u67e5\u660e\u5929\u7b2c3\u8282\u7684\u7a7a\u6559\u5ba4", "\u8bf7\u5e2e\u6211\u67e5\u770b\u660e\u5929\u7684\u7a7a\u6559\u5ba4",
+            "\u67e5\u8be2\u540e\u5929\u6559\u5ba4\u7c7b\u578b\u4e3a\u673a\u623f\u7684\u7a7a\u6559\u5ba4", "\u660e\u5929\u6709\u7a7a\u7684\u6559\u5ba4\u5417",
             "查空教室", "查询空教室", "帮我找空教室", "麻烦帮我查一下花江校区明天第3节的空教室",
             "明天下午有空教室吗", "下周一、三、五空教室", "明天上午有没有空闲教室",
             "请问明天有哪些空教室", "查询明天的空教室，教室类型：机房",

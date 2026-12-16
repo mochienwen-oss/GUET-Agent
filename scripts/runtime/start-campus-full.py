@@ -19,7 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_NAME = "GUET-Campus-Direct-095"
+_NAME = "GUET-Campus-Gate-096"
 
 
 def private_folder(folder):
@@ -145,24 +145,26 @@ def database(package, state):
             pg([pg_ctl,"stop","-D",data,"-m","fast","-w","-t","20"],ok=False)
 
 
-def ready_application(backend):
+def ready_application(backend, demo):
     queue = Queue()
     Thread(target=lambda: queue.put(backend.stdout.readline()), daemon=True).start()
     item = json.loads(queue.get(timeout=50) or "{}")
     origin, cert = item.get("origin",""), Path(item.get("ca_cert",".")).resolve(strict=True)
-    mode = "real-school"
+    mode = "synthetic-school" if demo else "real-school"
     if item.get("kind")!="ready" or item.get("mode")!=mode or not re.fullmatch(
             r"https://127\.0\.0\.1:[1-9][0-9]{3,4}",origin):
         raise RuntimeError("full_local_service_not_ready")
-    prefix = "guet-full-desktop-real-"
+    prefix = "guet-full-desktop-synthetic-" if demo else "guet-full-desktop-real-"
     if cert.name != "ca.pem" or not cert.parent.name.startswith(prefix):
         raise RuntimeError("local_ca_invalid")
     tls = ssl.create_default_context(cafile=str(cert))
     opener = build_opener(ProxyHandler({}), HTTPSHandler(context=tls))
     with opener.open(origin+"/api/desktop/health",timeout=5) as res:
         expected={"status":"ok","service":"guet-full-desktop-v1","mode":mode,
-                  "rag":False,"school_auth":True,"schedule":True,"model":True,
-                  "dashscope_live":True,"dashscope_direct_send":True,"model_live":True,"model_provider":"dashscope"}
+                  "rag":False,"school_auth":True,"schedule":True,"model":True}
+        if not demo:
+            expected.update(dashscope_live=True, dashscope_direct_send=True,
+                            model_live=True, model_provider="dashscope")
         if json.load(res)!=expected:
             raise RuntimeError("local_service_identity_mismatch")
     for method, path, status in (("GET","/api/conversations",401),("POST","/api/chat",401),
@@ -178,35 +180,39 @@ def ready_application(backend):
     return origin, cert
 
 
-def run(package, state, verify):
+def run(package, state, verify, *, demo=False):
     exe = package / "win-unpacked" / (_NAME + ".exe")
     api = Path(__file__).resolve().with_name("campus_full_local.py")
     with (exe.parent / "resources" / "BUILD-INFO.json").open(encoding="utf-8") as file:
         stamp=json.load(file)
-    if not exe.is_file() or stamp.get("version")!="0.9.5" or stamp.get("variant")!="campus-direct-095-local":
+    if not exe.is_file() or stamp.get("version")!="0.9.6" or stamp.get("variant")!="campus-gate-096-local":
         raise RuntimeError("desktop_package_version_mismatch")
     service_root = api.parents[2]
     sys.path.insert(0, str(service_root / "backend"))
-    from llm.dashscope_connection import ENV_KEY, KEY_FILE, read_key
-    # Transfer no other private environment variables; the desktop never receives the key.
-    provider_key = read_key(service_root/"deploy/llm-api.json", os.environ.pop(ENV_KEY,None), KEY_FILE)
+    provider = {}
+    if not demo:
+        from llm.dashscope_connection import ENV_KEY, KEY_FILE, read_key
+        # Transfer no other private environment variables; the desktop never receives the key.
+        provider[ENV_KEY] = read_key(service_root/"deploy/llm-api.json", os.environ.pop(ENV_KEY,None), KEY_FILE)
     with launch_lock(state), database(package,state) as spec:
         allowed = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "PATH", "COMSPEC",
                    "PATHEXT", "PROGRAMDATA", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "USERNAME",
                    "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE"}
         clean_env = {k:v for k,v in os.environ.items() if k.upper() in allowed}
-        server_env = dict(clean_env)
-        server_env[ENV_KEY] = provider_key
-        del provider_key
+        server_env = {**clean_env, **provider}
+        options = (["--synthetic-test", "--minutes", "120"] if demo else
+                   ["--keep-while-parent", "--dashscope-live", "--dashscope-direct-send"])
         backend = subprocess.Popen([sys.executable,"-I","-B",str(api),"--pg-config",str(spec),
-                                    "--parent-pid",str(os.getpid()),"--keep-while-parent","--dashscope-live","--dashscope-direct-send"],
+                                    "--parent-pid",str(os.getpid()),*options],
                                    cwd=service_root, env=server_env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    creationflags=_NO_WINDOW, text=True)
-        server_env.pop(ENV_KEY, None)
+        for name in provider:
+            server_env.pop(name, None)
+        provider.clear()
         try:
             try:
-                origin, ca = ready_application(backend)
+                origin, ca = ready_application(backend, demo)
             except Exception:
                 if backend.poll() is not None:
                     match = re.fullmatch(r"GUET_FULL_LOCAL_STARTUP_FAILED (dashscope_[a-z_]{1,52})\s*",
@@ -214,12 +220,15 @@ def run(package, state, verify):
                     if match:
                         raise RuntimeError(match[1]) from None
                 raise
-            print("GUET_CAMPUS_095_READY TLS=verified DB=PostgreSQL model=live send=direct RAG=off SMTP=off",
-                  flush=True)
+            print("GUET_CAMPUS_096_READY TLS=verified DB=PostgreSQL model="
+                  + ("synthetic school=synthetic" if demo else "live send=direct classroom=off")
+                  + " RAG=off SMTP=off", flush=True)
             if not verify:
                 clean_env.update(GUET_CAMPUS_SERVICE_ORIGIN=origin,
-                                 GUET_CAMPUS_EXPECT_MODE="real-school", GUET_CAMPUS_DASHSCOPE_LIVE="1",
-                                 GUET_CAMPUS_FULL_BACKEND="1", GUET_CAMPUS_DASHSCOPE_DIRECT_SEND="1", NODE_EXTRA_CA_CERTS=str(ca), NO_PROXY="127.0.0.1")
+                                 GUET_CAMPUS_EXPECT_MODE="synthetic-school" if demo else "real-school",
+                                 GUET_CAMPUS_FULL_BACKEND="1", NODE_EXTRA_CA_CERTS=str(ca), NO_PROXY="127.0.0.1")
+                if not demo:
+                    clean_env.update(GUET_CAMPUS_DASHSCOPE_LIVE="1", GUET_CAMPUS_DASHSCOPE_DIRECT_SEND="1")
                 subprocess.run([str(exe)],cwd=exe.parent,env=clean_env,check=True)
         finally:
             if backend.poll() is None:
@@ -230,15 +239,16 @@ def run(package, state, verify):
 def main():
     p=ArgumentParser(description=__doc__)
     p.add_argument("--verify-only",action="store_true")
+    p.add_argument("--synthetic-classroom-demo",action="store_true")
     o=p.parse_args()
     package=Path(__file__).resolve().parents[4]
     if os.name!="nt":
         raise RuntimeError("desktop_requires_windows")
-    if o.verify_only:
-        with TemporaryDirectory(prefix="guet-campus-direct-095-verify-") as temp:
+    if o.verify_only or o.synthetic_classroom_demo:
+        with TemporaryDirectory(prefix="guet-campus-gate-096-") as temp:
             owned=Path(temp)/"database-state"
             private_folder(owned)
-            run(package,owned,True)
+            run(package,owned,o.verify_only,demo=o.synthetic_classroom_demo)
     else:
         root=Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
         state=root/(_NAME+"-Data")
@@ -250,9 +260,9 @@ if __name__=="__main__":
     try:
         main()
     except ModuleNotFoundError as err:
-        print("GUET_CAMPUS_095_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
+        print("GUET_CAMPUS_096_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
         raise SystemExit(1) from None
     except Exception as err:
         reason = str(err) if type(err) is RuntimeError and re.fullmatch(r"[a-z0-9_]{1,72}",str(err)) else type(err).__name__
-        print("GUET_CAMPUS_095_START_FAILED " + reason,file=sys.stderr)
+        print("GUET_CAMPUS_096_START_FAILED " + reason,file=sys.stderr)
         raise SystemExit(1) from None

@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from agent.orchestration import chat_skills, model_tasks
 from agent.orchestration import graph as agent_graph
+from campus.classroom_dialog import ClassroomTurn, remember_pending, take_pending
+from campus.classroom_intent import classify_classroom_intent
 from agent.runtime import context_builder, cost_budget
 from agent.runtime.tools import results as tool_results
 from knowledge.answer.replies import RETRIEVAL_REPLIES
@@ -134,7 +136,7 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
         return _chat(body, user, db, lease,
                      session_token=getattr(request.state, 'sai_session_token', ''),
                      desktop_local=desktop is not None, dashscope_probe=probe is not None,
-                     dashscope_live=live)
+                     dashscope_live=live, synthetic_school=bool(desktop and desktop.synthetic))
     except BaseException:
         if lease:
             lease.close()
@@ -142,7 +144,7 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
 
 
 def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashscope_probe=False,
-          dashscope_live=None):
+          dashscope_live=None, synthetic_school=False):
     conv = _get_conv(db, user, body.conversation_id)
     conversation_id, owner_id = conv.id, user.id
     school_account = user.role == 'user' and user.auth_source == 'school'
@@ -185,31 +187,80 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
     has_table = bool(file_ids) or any(
         ref.get('filename', '').lower().endswith(('.xlsx', '.csv'))
         for item in recent for ref in (item.files or []))
+
+    # This is the only entry to classroom date binding: after authentication and ownership,
+    # before the generic agent, date detector, and any campus model/campus-handler call.
+    may_query_classroom = school_account and bool(session_token) and (not desktop_local or
+        (synthetic_school and dashscope_live is None and not dashscope_probe))
+    pending = (take_pending(session_token, owner_id, conversation_id, recent[0].id if recent else None)
+               if may_query_classroom and body.retry_message_id is None else None)
+    classroom_kind = classify_classroom_intent(question, has_owned_pending=pending is not None)
+    classroom = None
+    if body.retry_message_id is not None and (classroom_kind != "none" or
+                                             retry_intent in {"classroom", "classroom_clarify", "classroom_document"}):
+        raise ApiError(409, "classroom_send_new_request")
+
     direct_intent = chat_skills.match_intent(question, has_table=has_table)
-    follow_up = None if direct_intent else chat_skills.follow_up_intent(question, previous_intent)
+    # A quoted/negated/meta mention must not fall through to the old substring rule.
+    if direct_intent == "classroom":
+        direct_intent = "conversation"
+    # A previous completed classroom search never authorizes interpreting a bare date.
+    follow_up = None if direct_intent or previous_intent in {"classroom", "classroom_clarify", "classroom_document"} else (
+        chat_skills.follow_up_intent(question, previous_intent))
     format_reply = chat_skills.requested_format(question) if previous_intent == 'clarify' else None
-    intent = 'conversation' if dashscope_probe else (retry_intent or direct_intent or format_reply or follow_up or selected_skill)
+    intent = 'conversation' if dashscope_probe else (retry_intent or direct_intent or format_reply or follow_up or
+                                                   (selected_skill if selected_skill != "classroom" else None))
+    doc_tail = (re.fullmatch(r"(?is)(.+?)(?:[,\uff0c;\uff1b]\s*(?:\u7136\u540e|\u518d)?\s*|"
+                             r"(?:\u7136\u540e|\u518d)\s*)(?:\u628a\u7ed3\u679c)?"
+                             r"\s*(?:\u751f\u6210|\u505a\u6210|\u5bfc\u51fa|\u6574\u7406\u6210)\s*"
+                             r"(?:Word|docx|Markdown|\.md)\s*(?:\u6587\u4ef6|\u6587\u6863)?[.\u3002!?\uff01\uff1f]?",
+                             question)
+                if direct_intent in {"word", "markdown"} and not desktop_local else None)
+    doc_query = doc_tail[1].strip() if doc_tail else None
+    document_classroom = doc_query is not None and classify_classroom_intent(doc_query) == "query"
+    if document_classroom:
+        if body.retry_message_id is not None:
+            raise ApiError(409, "classroom_send_new_request")
+        safe_question = doc_query
+    else:
+        safe_question = question
+        if not dashscope_probe:
+            if classroom_kind in {"query", "follow_up"}:
+                intent = "classroom"
+            elif classroom_kind == "clarify":
+                intent = "classroom_clarify"
+    if may_query_classroom and (document_classroom or classroom_kind in {"query", "follow_up"}) and not file_ids:
+        from agent.orchestration.campus_parameter_flow import campus_today
+        def require_same_school():
+            from database.db import SessionLocal
+            from security.auth import _get_user
+            from security import school_auth
+            try:
+                with SessionLocal() as session:
+                    current = _get_user(session, session_token)
+                    if (current.id != owner_id or current.role != 'user' or current.auth_source != 'school'
+                            or (not synthetic_school and (school_auth.session_username(session_token) != current.username
+                                                          or not school_auth.has_session(session_token)))):
+                        raise ApiError(401, "school_session_required")
+                    _get_conv(session, current, conversation_id)
+            except ApiError:
+                raise ApiError(428, "school_session_required") from None
+
+        classroom = ClassroomTurn(safe_question, campus_today(),
+                                  pending if classroom_kind == "follow_up" else None, require_same_school)
+
+    classroom_clarification = "\u4f60\u662f\u8981\u67e5\u8be2\u7a7a\u6559\u5ba4\u5417\uff1f\u8bf7\u660e\u786e\u67e5\u8be2\u65e5\u671f\u548c\u8282\u6b21\uff0c\u4ee5\u53ca\u9700\u8981\u7684\u7b5b\u9009\u6761\u4ef6\u3002"
     live_refusal = None
     if dashscope_live is not None:
         from llm.dashscope_live import local_reply
-        live_refusal = local_reply(question, intent, previous_intent)
+        live_refusal = (classroom_clarification if intent == "classroom_clarify"
+                        else local_reply(question, intent, previous_intent))
     if intent == 'test_email' and body.retry_message_id is not None:
         raise ApiError(409, "重新生成不会再次发送测试邮件，请发送一条新的测试指令")
     if intent == 'campus_email' and body.retry_message_id is not None:
         raise ApiError(409, "重新生成不会再次发送校园邮件，请发送一条新的指令")
     task_request = f'{previous_prompt.content}\n生成格式：{question}' if format_reply == 'ppt' else question
-    classroom_follow_up = intent == 'classroom' and follow_up == 'classroom'
-    previous_classroom_request = previous_prompt.content if classroom_follow_up else None
-    previous_answer_meta = (previous_answer.answer_json or {}) if previous_answer else {}
-    previous_card = previous_answer_meta.get('campus_result')
-    previous_classroom_query = previous_card.get('query') if isinstance(previous_card, dict) else None
-    if not isinstance(previous_classroom_query, dict):
-        previous_classroom_query = None
-    previous_classroom_task_id = previous_answer_meta.get('_classroom_task_id')
-    if not isinstance(previous_classroom_task_id, str) or not re.fullmatch(r'[0-9a-f]{12}', previous_classroom_task_id):
-        previous_classroom_task_id = None
-    campus_parameter_turn = intent in {'classroom', 'schedule'} or bool(
-        intent in chat_skills.DOCUMENT_INTENTS and chat_skills.classroom_before_document(question))
+    campus_parameter_turn = intent in {"classroom", "classroom_clarify", "schedule"} or classroom is not None
     search_query = None
     if intent == 'knowledge' and follow_up == 'knowledge':
         search_query = chat_skills.update_search_query(
@@ -262,7 +313,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
         from llm.llm_api_config import get_api_config
         from agent.orchestration.model_tasks import SYSTEM_PROMPT
         # Reserve room for trusted instructions, schemas, recalled memory and the response.
-        reserve = (_tokens(SYSTEM_PROMPT) + _tokens(json.dumps(schemas(), ensure_ascii=False))
+        reserve = (_tokens(SYSTEM_PROMPT) + _tokens(json.dumps(schemas(include_server_only=False), ensure_ascii=False))
                    + settings.memory_recall_token_budget + get_api_config().tasks['planning'].max_output_tokens)
         history = prepare_history(history, question, owner_id, conversation_id, reserve_tokens=reserve)
     else:
@@ -295,11 +346,11 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
         current_intent = intent
         current_ppt = None
         campus_result = None
-        classroom_task_id = None
+        pending_reply = None
 
         async def _delta_source():
             nonlocal agent_done, agent_answer, terminal_reply, memory_eligible, current_intent, current_ppt
-            nonlocal campus_result, classroom_task_id
+            nonlocal campus_result, pending_reply
             if dashscope_live is not None:
                 # Never call the context-rich Agent workflow or intent/title models in this profile.
                 # The existing route still owns auth, leases, SSE and persistent conversation state.
@@ -326,7 +377,9 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
             if current_intent is None:
                 current_intent, clarifying_question = await run_sync(
                     chat_skills.infer_intent, question, route_history, previous_intent)
-            if desktop_local and current_intent not in {'conversation', 'classroom', 'schedule', 'clarify'}:
+            if current_intent == "classroom" and classroom is None and intent != "classroom":
+                current_intent = "conversation"  # do not let any model classifier open the local gate.
+            if desktop_local and current_intent not in {'conversation', 'classroom', 'classroom_clarify', 'schedule', 'clarify'}:
                 text = '本机联调只开放普通对话、空教室和本人课表查询。知识检索、邮件及其他工具未启用。'
                 agent_done = terminal_reply = True
                 agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
@@ -344,6 +397,11 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                                       **({'skill': visible_skill} if visible_skill else {}),
                                       **({'search_query': search_query} if search_query else {})}
                 session.commit()
+            if current_intent == 'classroom_clarify':
+                agent_done = terminal_reply = True
+                agent_answer = {'status': 'answer', 'text': classroom_clarification, 'contexts': []}
+                yield ('delta', classroom_clarification)
+                return
             if current_intent == 'test_email':
                 from notifications.service import send_test_email
 
@@ -435,11 +493,8 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                     owner_id=owner_id, user_message_id=user_message_id, attachments=tuple(attachments),
                     attachment_refs=tuple(attachment_refs), session_token=session_token, intent=current_intent,
                     search_query=search_query, previous_file_id=previous_file_id,
-                    continue_classroom=classroom_follow_up,
-                    previous_classroom_request=previous_classroom_request,
-                    previous_classroom_task_id=previous_classroom_task_id,
-                    previous_classroom_query=previous_classroom_query,
-                    school_authorized=authorized_school, memory_enabled=persistent_memory and not selected_campus):
+                    classroom=classroom, school_authorized=authorized_school,
+                    memory_enabled=persistent_memory and not selected_campus):
                 if ev == "delta":
                     yield ("delta", payload)
                 elif ev == 'replace':
@@ -457,7 +512,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                 else:
                     agent_done = True
                     agent_answer = payload.get("answer")
-                    classroom_task_id = payload.get("classroom_task_id")
+                    pending_reply = payload.get("classroom_pending")
                     terminal_reply = bool(payload.get('terminal'))
                     memory_eligible = bool(payload.get('memory_eligible'))
                     contexts.extend(agent_answer["contexts"] if agent_answer else payload["contexts"])
@@ -532,8 +587,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                     saved.answer_json = ({**(agent_answer or {}),
                                           **({'skill': current_intent} if current_intent in chat_skills.VISIBLE_SKILLS else {}),
                                           **({'ppt_task_id': current_ppt} if current_ppt else {}),
-                                          **({'campus_result': campus_result} if campus_result else {}),
-                                          **({'_classroom_task_id': classroom_task_id} if classroom_task_id else {})}
+                                          **({'campus_result': campus_result} if campus_result else {})}
                                          if agent_answer else None)
                     saved.retrieved_docs = prepare_references(contexts, finalized, s)
                     saved.files = result_files or None
@@ -551,6 +605,8 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                                 completed=memory_eligible)
                     saved_event = {'message_id': saved.id, 'retrieved_docs': saved.retrieved_docs}
                     s.commit()
+                    if pending_reply is not None and classroom is not None:
+                        remember_pending(session_token, owner_id, conversation_id, saved_event["message_id"], pending_reply)
                 finally:
                     s.close()
                 yield f"data: {json.dumps(saved_event, ensure_ascii=False)}\n\n"

@@ -18,7 +18,6 @@ _FORMATS = (
 _MAKE = re.compile(r"做|制作|创建|生成|撰写|写|整理|导出|保存|存成|改|转|编辑|补充|给我|make|create|draft|save|export|revise", re.I)
 _RESUME = re.compile(r"^(?:那|就|继续|把|按|改成|改为|换成|再|同样|不用|不限|第[一二三四五六七八九十\d]+页)")
 _DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|(?:[上下本这](?:周|星期)[一二三四五六日天]?|(?:周|星期)[一二三四五六日天])|今[天日]|明天|后天|\d+月\d+[日号]")
-_CLASSROOM_FILTER = re.compile(r"楼栋|教学楼|座位|人数|全天|上午|中午|下午|晚上|第[一二三四五六七八九十\d]+节")
 _CLASSROOM = re.compile(r"空教室|空闲教室|教室.{0,5}(?:空着|有空|没人|可用)|(?:哪(?:儿|里|间)|有没有).{0,14}(?:自习|空座)|free classrooms?|empty classrooms?", re.I)
 _SCHOOL_SCOPE = re.compile(r"桂电|桂林电子科技大学|学校|校规|教务|培养方案|补考|缓考|转专业|休学|复学|学籍|奖学金|学分|学位|四六级|四级|校历|选课|毕业|借阅|绩点")
 _RULE_REQUEST = re.compile(r"规定|政策|制度|流程|条件|标准|要求|文件|如何|怎么|哪里|什么|多少|能|可以|要|必须|查|帮|依据|出处|通常|哪些")
@@ -161,18 +160,7 @@ def match_intent(question, *, has_table=False):
 
 def follow_up_intent(question, previous):
     text = _request_text(question).rstrip("？?。呢")
-    if previous in {"classroom", "schedule"} and (
-        _DATE.fullmatch(text) or _RESUME.match(text) and _DATE.search(text)
-        or previous == "classroom" and _RESUME.match(text) and _CLASSROOM_FILTER.search(text)
-    ):
-        return previous
-    if previous == "classroom":
-        from campus.classroom_parameters import is_classroom_option_reply
-        if is_classroom_option_reply(text):
-            return previous
-    if previous == "classroom" and _RESUME.match(text) and re.search(
-            r"不限(?:楼栋|教学楼|教室|节次|时段|星期|周几|座位数|人数|容量|类型)|继续(?:查)?$",
-            text):
+    if previous == "schedule" and (_DATE.fullmatch(text) or _RESUME.match(text) and _DATE.search(text)):
         return previous
     if previous == "ppt" and re.match(
         r"^(?:那(?:就)?|就)?(?:继续制作|改(?:一下)?第.+页|把第.+页|第.+页.{0,8}(?:改|短|长|删)|"
@@ -203,16 +191,6 @@ def update_search_query(previous, question):
     if grade and re.search(r"20\d{2}级", previous):
         return re.sub(r"20\d{2}级", grade[0], previous)
     return f"{previous}\n补充范围：{question}"
-
-
-def classroom_before_document(question):
-    text = _request_text(question)
-    for divider in re.finditer(r"(?:[，,。；;]\s*)?(?:然后|再把|再将|并把|并将|并|接着)|[，,。；;]", text):
-        query = text[:divider.start()].strip()
-        if (match_intent(query) == "classroom"
-                and match_intent(text[divider.end():]) in DOCUMENT_INTENTS):
-            return query
-    return None
 
 
 def classroom_document(data):
@@ -271,15 +249,8 @@ def infer_intent(question, turns, previous=None):
     return intent, ""
 
 
-def execute(skill, messages, question, execute_tool, *, previous_query=None, previous_request=None,
-            previous_document=None):
+def execute(skill, messages, question, execute_tool, *, previous_document=None):
     from agent.runtime.model_calls import complete_sync
-
-    if skill == "classroom":
-        from agent.orchestration.campus_parameter_flow import classroom_step
-        name, result, _ = classroom_step(question, execute_tool, previous=previous_query,
-                                         pending_request=previous_request)
-        return name, result
 
     policy = (_SKILLS / "document.md").read_text(encoding="utf-8")
     from agent.runtime.context_builder import check

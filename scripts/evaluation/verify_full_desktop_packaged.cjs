@@ -15,7 +15,7 @@ const USER="fixture-mfa",PW="fixture-password",OTP="271828",CAPTCHA="3141";
 const expected="guet-full-desktop-v1";
 const [exeArg,pythonArg,pgArg,reportsArg]=process.argv.slice(2);
 const exe=fs.realpathSync(exeArg), python=fs.realpathSync(pythonArg);
-const source=path.resolve(__dirname,"../..");
+const source=process.env.GUET_QA_SERVICE_ROOT?fs.realpathSync(process.env.GUET_QA_SERVICE_ROOT):path.resolve(__dirname,"../..");
 const reports=path.resolve(reportsArg), pg=fs.realpathSync(pgArg);
 const sel={
   ready:"#campus-content[data-startup-ready=true]", guest:"#campus-chat-scope[data-access=guest]",
@@ -58,7 +58,7 @@ async function health(ready){
 
 }
 function scanProfile(directory){
-  const profiles=fs.readdirSync(directory,{withFileTypes:true}).filter(v=>v.isDirectory()&&v.name.startsWith("guet-campus-validated-093-qa-"));
+  const profiles=fs.readdirSync(directory,{withFileTypes:true}).filter(v=>v.isDirectory()&&v.name.startsWith("guet-campus-gate-096-qa-"));
   assert.equal(profiles.length,1,"Refusing to inspect any directory other than this isolated Electron test profile");
   const values=[PW,OTP,"907142"].flatMap(x=>[Buffer.from(x),Buffer.from(x,"utf16le")]); // Only known fake test input.
   let checked=0;
@@ -95,7 +95,7 @@ async function run(ttl,body){
         try{
           const event=JSON.parse(line);
           if(event.kind==="ready")ready=event;
-          if(event.kind==="classroom_parameter_request"||event.kind==="campus_parameter_handler")audit.push(event);
+          if(event.kind==="classroom_parameter_request"||event.kind==="classroom_date_binding"||event.kind==="campus_parameter_handler")audit.push(event);
           if(event.kind==="request"){
             if(Object.keys(event).sort().join(",")!=="kind,method,path,status")serviceError=Error("Unexpected sensitive audit fields");
             audit.push(event);
@@ -210,9 +210,9 @@ async function contains(ui,selector,value){
 }
 async function main(){
   assert.equal(process.platform,"win32");
-  assert.equal(path.basename(exe).toLowerCase(),"guet-campus-validated-093.exe");
+  assert.equal(path.basename(exe).toLowerCase(),"guet-campus-gate-096.exe");
   const info=JSON.parse(fs.readFileSync(path.join(path.dirname(exe),"resources/BUILD-INFO.json")));
-  assert.equal(info.version,"0.9.3");
+  assert.equal(info.version,"0.9.6");
   assert.equal(info.variant,"campus-parameters-093-local");
   if(process.env.GUET_FULL_ALLOW_DRAFT!=="1")assert.equal(info.development,false);assert.equal(info.rag,false);
   fs.mkdirSync(reports,{recursive:true});
@@ -263,19 +263,20 @@ async function main(){
     await wait(()=>ui.run(()=>!document.querySelector("form[aria-busy=true]")),"classroom turn finished");
     checks.school_card=true;
     const extracts=()=>ui.audit.filter(x=>x.kind==="classroom_parameter_request").length;
+    const bindings=()=>ui.audit.filter(x=>x.kind==="classroom_date_binding").length;
     const toolHits=name=>ui.audit.filter(x=>x.kind==="campus_parameter_handler"&&x.tool===name).length;
-    assert.equal(extracts(),1);assert.equal(toolHits("classroom"),1);
+    assert.equal(extracts(),0);assert.equal(bindings(),1);assert.equal(toolHits("classroom"),1);
     await ui.click("#campus-chat-new");
     await submit(ui,"查明天第13节空教室");
     await contains(ui,answer,"节次");
     await wait(()=>ui.run(()=>!document.querySelector("form[aria-busy=true]")),"rejected turn finished");
-    assert.equal(extracts(),1);assert.equal(toolHits("classroom"),1);
+    assert.equal(extracts(),0);assert.equal(bindings(),2);assert.equal(toolHits("classroom"),1);
     checks.invalid_classroom_not_dispatched=true;
     await ui.click("#campus-chat-new");
     await submit(ui,"查一下我的明天课表");
     await contains(ui,answer,"课表");
     await wait(()=>ui.run(()=>!document.querySelector("form[aria-busy=true]")),"local course turn finished");
-    assert.equal(extracts(),1);assert.equal(toolHits("course"),1);
+    assert.equal(extracts(),0);assert.equal(bindings(),2);assert.equal(toolHits("course"),1);
     checks.local_course_no_model=true;
     await ui.click("#campus-chat-new");
     await submit(ui,"Synthetic cancellation probe");
