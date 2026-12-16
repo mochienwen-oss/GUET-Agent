@@ -1,6 +1,5 @@
 """Explicit embedded profile of application.app; never selected by an HTTP request."""
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -43,24 +42,53 @@ class LocalDesktop:
         return bool(_CONVERSATION.fullmatch(path)) and (
             method == "GET" if path.endswith("/messages") else method in ("PATCH", "DELETE"))
 
-    def scope(self, stack, *, synthetic_rooms):
+    @property
+    def classroom_parameters_fixture(self):
+        return self.synthetic and self.dashscope_probe is None and self.dashscope_live is None
+
+    def extract_classroom_slots(self, question, reference, *, today):
+        if not self.classroom_parameters_fixture:
+            raise RuntimeError("classroom slots requires isolated fixture")
+        from application.campus_parameter_fixture import classroom_fixture
+        return classroom_fixture(question, reference, today=today, audit=self.audit)
+
+    def scope(self, stack, *, synthetic_rooms, synthetic_table):
         """Temporary school/task scope; never mutate the real school state."""
-        from campus import classrooms, tasks
+        from campus import classrooms, schedule, tasks
         stack.enter_context(patch.object(tasks, "ROOT", self.state_dir / "campus_tasks"))
         stack.enter_context(patch.object(tasks, "_index", {}))
         stack.enter_context(patch.object(tasks, "_index_ready", False))
 
-        def school_fixture(query, _token):
-            return {"date": query.date.isoformat(), **synthetic_rooms(query)}
+        def audit_handler(name):
+            if self.audit:
+                print(json.dumps({"kind": "campus_parameter_handler", "tool": name}), flush=True)
+
+        def school_fixture(query, token):
+            audit_handler("classroom")
+            if not token or query.building == "G教学楼":
+                raise ApiError(428, "学校登录已失效，请重新登录。")
+            if query.building == "E教学楼":
+                raise ApiError(502, "教务系统暂未响应，请稍后再查。")
+            result = {"date": query.date.isoformat(), **synthetic_rooms(query)}
+            if query.building == "F教学楼":
+                result["summary"] = {"total": 0, "buildings": []}
+            return result
+
+        def course_fixture(_user, token, term=None, **_options):
+            audit_handler("course")
+            if not token:
+                raise ApiError(428, "学校登录已失效，请重新登录。")
+            return synthetic_table(term)
 
         if self.synthetic:
             stack.enter_context(patch.object(classrooms, "query_free_classrooms", school_fixture))
+            stack.enter_context(patch.object(schedule, "load_course_table", lambda _owner: None))
+            stack.enter_context(patch.object(schedule, "synchronize_course_table", course_fixture))
 
     def model_complete(self, messages, *, task, purpose=None, on_delta=None):
         if not self.synthetic or self.dashscope_live is not None:
             raise ApiError(503, "campus_model_unavailable")
         from agent.core.request_control import check_cancelled
-        from notifications.mail import BEIJING
         from time import sleep
 
         # All Agent/router/SQL code stays real; only this provider is synthetic.
@@ -72,9 +100,8 @@ class LocalDesktop:
             if task != "title":
                 raise ApiError(403, "dashscope_probe_fixed_question")
         if purpose == "classroom_slots":
-            when = (datetime.now(BEIJING).date() + timedelta(days=1)).isoformat()
-            text = json.dumps({"query": {"start_date": when, "units": ["1", "2", "3", "4"]}})
-        elif purpose == "chat_intent":
+            raise ApiError(503, "use_the_guarded_classroom_slots_contract")
+        if purpose == "chat_intent":
             text = '{"intent":"conversation","question":""}'
         elif task == "title":
             text = "合成会话"

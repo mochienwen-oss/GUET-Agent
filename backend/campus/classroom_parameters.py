@@ -17,14 +17,16 @@ Clear = Literal["end_date", "weekdays", "units", "building", "room", "room_type"
 
 
 class ClassroomQuery(Parameters):
-    start_date: str | None = Field(description="Explicitly requested starting date YYYY-MM-DD, or null.")
-    end_date: str | None = Field(description="Explicitly requested ending date YYYY-MM-DD, or null.")
-    weekdays: list[Weekday] | None = Field(min_length=1, max_length=7)
-    units: list[Unit] | None = Field(min_length=1, max_length=12)
-    building: str | None = Field(min_length=1, max_length=128)
-    room: str | None = Field(min_length=1, max_length=128)
-    room_type: RoomType | None
-    seats: int | None = Field(ge=0, le=10000)
+    start_date: str | None = Field(None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                                   description="Explicit starting date YYYY-MM-DD. Null or omitted means unchanged.")
+    end_date: str | None = Field(None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                                 description="Explicit ending date YYYY-MM-DD. Null or omitted means unchanged.")
+    weekdays: list[Weekday] | None = Field(None, min_length=1, max_length=7)
+    units: list[Unit] | None = Field(None, min_length=1, max_length=12)
+    building: str | None = Field(None, min_length=1, max_length=128)
+    room: str | None = Field(None, min_length=1, max_length=128)
+    room_type: RoomType | None = None
+    seats: int | None = Field(None, ge=0, le=10000)
 
     @field_validator("start_date", "end_date")
     @classmethod
@@ -51,9 +53,10 @@ class ClassroomQuery(Parameters):
 
 class ClassroomDecision(Parameters):
     decision: Literal["ready", "needs_user"]
-    reason: Literal["missing_date", "ambiguous_date", "missing_building", "unsupported_conditions"] | None
-    query: ClassroomQuery
-    clear: list[Clear] = Field(max_length=7)
+    reason: Literal["missing_date", "ambiguous_date", "missing_building", "unsupported_conditions"] | None = None
+    query: ClassroomQuery = Field(default_factory=ClassroomQuery)
+    clear: list[Clear] = Field(default_factory=list, max_length=7,
+                              description="Only explicitly removed filters; null in query does not clear.")
 
     @model_validator(mode="after")
     def consistency(self):
@@ -167,7 +170,8 @@ def prepare_classroom(decision, question, *, today, previous=None):
 def date_evidence(question, *, today):
     text = normalize("NFKC", question)
     days = _dates(text, today)
-    if (re.search(r"周末|未来|最近|\d+月\d+日|(?:到|至)\s*$|(?:之前|之后|以后|起至)|(?:^|\D)\d{4}[/年]\d", text)
+    if (re.search(r"周末|未来|最近|\d+月\d+日|(?:到|至)\s*[？?。！!]*$|(?:之前|之后|以后|起至)|(?:^|\D)\d{4}[/年]\d", text)
+            or len(days) == 1 and re.search(r"(?:从|自).{0,16}(?:起|开始)|(?:到|至)(?:的|什么时候|\s|[。？?！!]?$)", text)
             or len(days) > 2 or len(days) == 2 and
             (days[1] <= days[0] or not re.search(r"到|至|—|~", text))):
         raise NeedsUser(MESSAGES["ambiguous_date"])
@@ -201,12 +205,12 @@ def local_classroom_decision(question, *, today, previous=None):
     if exact_period and not slots["units"]:
         slots["units"] = [exact_period[1]]
         remaining = remaining.replace(exact_period[0], "", 1)
-    building = re.search(r"([\w甲乙丙丁\-]{1,8}(?:教学楼|号楼))", remaining)
+    building = re.search(r"([A-Za-z0-9一二三四五六七八九十甲乙丙丁\-]{1,8}(?:教学楼|号楼))", remaining)
     # Do not infer a building from free prose. Accept conventional A/B/number labels.
     if building and re.fullmatch(r"(?:[A-Za-z0-9一二三四五六七八九十甲乙丙丁\-]{1,8})(?:教学楼|号楼)", building[1]):
         slots["building"] = building[1]
         remaining = remaining.replace(building[1], "", 1)
-    room = re.search(r"(?<!\w)([A-Za-z]?\d{2,5})(?:教室|室)", remaining)
+    room = re.search(r"(?<![A-Za-z0-9])([A-Za-z]?\d{2,5})(?:教室|室)", remaining)
     if room:
         slots["room"] = room[1]
         remaining = remaining.replace(room[0], "", 1)

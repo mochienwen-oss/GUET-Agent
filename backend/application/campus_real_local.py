@@ -269,7 +269,8 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
             if full_profile is not None:
                 from database.db import AgentRun, AgentCall, Conversation, Message
                 local_tables.extend([Conversation.__table__, Message.__table__, AgentRun.__table__, AgentCall.__table__])
-                full_profile.scope(stack, synthetic_rooms=campus_chat_tool._fixture_rooms)
+                full_profile.scope(stack, synthetic_rooms=campus_chat_tool._fixture_rooms,
+                                   synthetic_table=_synthetic_table)
             Base.metadata.create_all(engine, tables=local_tables)
             try:
                 yield

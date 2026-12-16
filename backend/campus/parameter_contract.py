@@ -66,7 +66,9 @@ def provider_schema(name, contract):
                 raise ValueError("Nonlocal schema reference.")
             node = references[ref.removeprefix("#/$defs/")]
         result = {}
-        for key in ("type", "enum", "description", "required", "additionalProperties"):
+        for key in ("type", "enum", "description", "required", "additionalProperties",
+                    "minLength", "maxLength", "pattern", "format", "minimum", "maximum",
+                    "exclusiveMinimum", "exclusiveMaximum", "minItems", "maxItems"):
             if key in node:
                 result[key] = node[key]
         if "const" in node:

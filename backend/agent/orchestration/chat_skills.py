@@ -5,7 +5,6 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from campus.schemas import CampusContinueArgs, EmptyClassroomQuery
 from agent.orchestration.intent_schema import INTENT_JSON_SCHEMA, IntentResult
 
 _SKILLS = Path(__file__).resolve().parents[1] / "skills" / "chat"
@@ -161,11 +160,15 @@ def match_intent(question, *, has_table=False):
 
 
 def follow_up_intent(question, previous):
-    text = _request_text(question).rstrip("？?。")
+    text = _request_text(question).rstrip("？?。呢")
     if previous in {"classroom", "schedule"} and (
         _DATE.fullmatch(text) or _RESUME.match(text) and _DATE.search(text)
         or previous == "classroom" and _RESUME.match(text) and _CLASSROOM_FILTER.search(text)
     ):
+        return previous
+    if previous == "classroom" and _RESUME.match(text) and re.search(
+            r"不限(?:楼栋|教学楼|教室|节次|时段|星期|周几|座位数|人数|容量|类型)|继续(?:查)?$",
+            text):
         return previous
     if previous == "ppt" and re.match(
         r"^(?:那(?:就)?|就)?(?:继续制作|改(?:一下)?第.+页|把第.+页|第.+页.{0,8}(?:改|短|长|删)|"
@@ -269,26 +272,10 @@ def execute(skill, messages, question, execute_tool, *, previous_query=None, pre
     from agent.runtime.model_calls import complete_sync
 
     if skill == "classroom":
-        policy = (_SKILLS / "classroom.md").read_text(encoding="utf-8")
-        slots = complete_sync([
-            {"role": "system", "content": policy},
-            {"role": "user", "content": json.dumps({
-                "today": datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(), "query": question,
-                "previous": previous_query, "pending_request": previous_request,
-                "schema": EmptyClassroomQuery.model_json_schema(),
-            }, ensure_ascii=False)},
-        ], task="planning", purpose="classroom_slots", json_object=True)
-        values = json.loads(slots.get("text") or "{}")
-        if not isinstance(values, dict):
-            raise ValueError("空教室查询条件无效")
-        args = CampusContinueArgs(instruction=question, **{
-            key: value for key, value in values.items()
-            if key in {"query", "clear"}
-        })
-        if previous_query:
-            return "continue_campus_service", execute_tool("continue_campus_service", args.model_dump())
-        return "start_campus_service", execute_tool("start_campus_service", {
-            "service": "empty_classroom", "query": args.query.model_dump()})
+        from agent.orchestration.campus_parameter_flow import classroom_step
+        name, result, _ = classroom_step(question, execute_tool, previous=previous_query,
+                                         pending_request=previous_request)
+        return name, result
 
     policy = (_SKILLS / "document.md").read_text(encoding="utf-8")
     from agent.runtime.context_builder import check

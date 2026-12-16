@@ -136,6 +136,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
           dashscope_live=None):
     conv = _get_conv(db, user, body.conversation_id)
     conversation_id, owner_id = conv.id, user.id
+    school_account = user.role == 'user' and user.auth_source == 'school'
     file_ids = body.attachments or []
     user_message_id = replacement_id = None
     selected_skill = body.skill
@@ -190,6 +191,9 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
     task_request = f'{previous_prompt.content}\n生成格式：{question}' if format_reply == 'ppt' else question
     classroom_follow_up = intent == 'classroom' and follow_up == 'classroom'
     previous_classroom_request = previous_prompt.content if classroom_follow_up else None
+    previous_classroom_succeeded = bool(previous_answer and (previous_answer.answer_json or {}).get('campus_result'))
+    campus_parameter_turn = intent == 'classroom' or bool(
+        intent in chat_skills.DOCUMENT_INTENTS and chat_skills.classroom_before_document(question))
     search_query = None
     if intent == 'knowledge' and follow_up == 'knowledge':
         search_query = chat_skills.update_search_query(
@@ -224,7 +228,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
         attachment_refs.append(chat_files.public(row))
 
     from database.db import MemoryControl
-    persistent_memory = bool(settings.database_url and not desktop_local)
+    persistent_memory = bool(settings.database_url and not desktop_local and not campus_parameter_turn)
     control = db.get(MemoryControl, 1) if persistent_memory else None
     after_id = control.cutoff_message_id if control else 0
     if persistent_memory:
@@ -234,8 +238,8 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
             after_id = max(after_id, covered_id(owner_id, conversation_id))
         except Exception:
             pass
-    history = context_store.recent_history(db, conversation_id, after_id=after_id,
-                                           before_id=user_message_id)
+    history = [] if campus_parameter_turn else context_store.recent_history(
+        db, conversation_id, after_id=after_id, before_id=user_message_id)
     if persistent_memory:
         from memory.history import history as prepare_history, _tokens
         from agent.orchestration.tools.catalog import schemas
@@ -399,13 +403,24 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                 agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
                 yield ('delta', text)
                 return
+            selected_campus = current_intent == 'classroom' or campus_parameter_turn
+            # The embedded route validated its real/fixture school session before creating the turn.
+            authorized_school = False
+            if selected_campus and school_account and session_token:
+                if desktop_local:
+                    authorized_school = True
+                else:
+                    from security.school_auth import has_session
+                    authorized_school = await run_sync(has_session, session_token)
             async for ev, payload in agent_graph.run_stream(
                     history, question, conversation_id=conversation_id,
                     owner_id=owner_id, user_message_id=user_message_id, attachments=tuple(attachments),
                     attachment_refs=tuple(attachment_refs), session_token=session_token, intent=current_intent,
                     search_query=search_query, previous_file_id=previous_file_id,
                     continue_classroom=classroom_follow_up,
-                    previous_classroom_request=previous_classroom_request, memory_enabled=persistent_memory):
+                    previous_classroom_request=previous_classroom_request,
+                    previous_classroom_succeeded=previous_classroom_succeeded,
+                    school_authorized=authorized_school, memory_enabled=persistent_memory and not selected_campus):
                 if ev == "delta":
                     yield ("delta", payload)
                 elif ev == 'replace':
