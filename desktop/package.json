@@ -1,6 +1,6 @@
 {
   "name": "guet-campus-ui",
-  "version": "0.9.3",
+  "version": "0.9.5",
   "private": true,
   "description": "GUET Campus real school desktop parity preview",
   "main": "src/main.cjs",

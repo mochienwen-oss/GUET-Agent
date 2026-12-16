@@ -19,7 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_NAME = "GUET-Campus-Validated-093"
+_NAME = "GUET-Campus-Direct-095"
 
 
 def private_folder(folder):
@@ -162,7 +162,7 @@ def ready_application(backend):
     with opener.open(origin+"/api/desktop/health",timeout=5) as res:
         expected={"status":"ok","service":"guet-full-desktop-v1","mode":mode,
                   "rag":False,"school_auth":True,"schedule":True,"model":True,
-                  "dashscope_live":True,"model_live":True,"model_provider":"dashscope"}
+                  "dashscope_live":True,"dashscope_direct_send":True,"model_live":True,"model_provider":"dashscope"}
         if json.load(res)!=expected:
             raise RuntimeError("local_service_identity_mismatch")
     for method, path, status in (("GET","/api/conversations",401),("POST","/api/chat",401),
@@ -183,7 +183,7 @@ def run(package, state, verify):
     api = Path(__file__).resolve().with_name("campus_full_local.py")
     with (exe.parent / "resources" / "BUILD-INFO.json").open(encoding="utf-8") as file:
         stamp=json.load(file)
-    if not exe.is_file() or stamp.get("version")!="0.9.3" or stamp.get("variant")!="campus-parameters-093-local":
+    if not exe.is_file() or stamp.get("version")!="0.9.5" or stamp.get("variant")!="campus-direct-095-local":
         raise RuntimeError("desktop_package_version_mismatch")
     service_root = api.parents[2]
     sys.path.insert(0, str(service_root / "backend"))
@@ -199,7 +199,7 @@ def run(package, state, verify):
         server_env[ENV_KEY] = provider_key
         del provider_key
         backend = subprocess.Popen([sys.executable,"-I","-B",str(api),"--pg-config",str(spec),
-                                    "--parent-pid",str(os.getpid()),"--keep-while-parent","--dashscope-live"],
+                                    "--parent-pid",str(os.getpid()),"--keep-while-parent","--dashscope-live","--dashscope-direct-send"],
                                    cwd=service_root, env=server_env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    creationflags=_NO_WINDOW, text=True)
@@ -214,12 +214,12 @@ def run(package, state, verify):
                     if match:
                         raise RuntimeError(match[1]) from None
                 raise
-            print("GUET_CAMPUS_093_READY TLS=verified DB=PostgreSQL model=live RAG=off SMTP=off",
+            print("GUET_CAMPUS_095_READY TLS=verified DB=PostgreSQL model=live send=direct RAG=off SMTP=off",
                   flush=True)
             if not verify:
                 clean_env.update(GUET_CAMPUS_SERVICE_ORIGIN=origin,
                                  GUET_CAMPUS_EXPECT_MODE="real-school", GUET_CAMPUS_DASHSCOPE_LIVE="1",
-                                 GUET_CAMPUS_FULL_BACKEND="1", NODE_EXTRA_CA_CERTS=str(ca), NO_PROXY="127.0.0.1")
+                                 GUET_CAMPUS_FULL_BACKEND="1", GUET_CAMPUS_DASHSCOPE_DIRECT_SEND="1", NODE_EXTRA_CA_CERTS=str(ca), NO_PROXY="127.0.0.1")
                 subprocess.run([str(exe)],cwd=exe.parent,env=clean_env,check=True)
         finally:
             if backend.poll() is None:
@@ -235,7 +235,7 @@ def main():
     if os.name!="nt":
         raise RuntimeError("desktop_requires_windows")
     if o.verify_only:
-        with TemporaryDirectory(prefix="guet-campus-validated-093-verify-") as temp:
+        with TemporaryDirectory(prefix="guet-campus-direct-095-verify-") as temp:
             owned=Path(temp)/"database-state"
             private_folder(owned)
             run(package,owned,True)
@@ -250,9 +250,9 @@ if __name__=="__main__":
     try:
         main()
     except ModuleNotFoundError as err:
-        print("GUET_CAMPUS_093_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
+        print("GUET_CAMPUS_095_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
         raise SystemExit(1) from None
     except Exception as err:
         reason = str(err) if type(err) is RuntimeError and re.fullmatch(r"[a-z0-9_]{1,72}",str(err)) else type(err).__name__
-        print("GUET_CAMPUS_093_START_FAILED " + reason,file=sys.stderr)
+        print("GUET_CAMPUS_095_START_FAILED " + reason,file=sys.stderr)
         raise SystemExit(1) from None
