@@ -119,7 +119,7 @@ _ROOM = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]?[0-9]{2,5})(?:教室|室)")
 _SEATS = re.compile(r"(?<![0-9])([0-9]{1,5})\s*(?:人|座)")
 _FILLER = re.compile(
     r"空闲教室|空教室|查询|看一下|查一下|查找|帮我|请问|有没有|请|还有|哪些|有吗|的|可用|自习|"
-    r"至少|容纳|改为|改成|换成|想找|找|查|只查|仅查|继续|那就|呢|"
+    r"至少|容纳|改为|改成|换成|我想查|想找|找|查|只查|仅查|继续|那就|呢|"
     r"[\s,，。？、！?!.:：；;()（）]"
 )
 
@@ -348,8 +348,6 @@ def local_classroom_decision(question, *, today, previous=None):
 
 
 def prepare_classroom(decision, question, *, today, previous=None):
-    from campus.tool import _normalize
-
     if decision.decision == "needs_user":
         raise NeedsUser(MESSAGES[decision.reason])
     reference = local_classroom_decision(question, today=today, previous=previous)
@@ -364,11 +362,27 @@ def prepare_classroom(decision, question, *, today, previous=None):
     if values != expected or set(decision.clear) != set(reference.clear):
         raise InvalidParameters("A stated classroom filter or clear was omitted or changed.")
 
-    clear = list(reference.clear)
-    if previous and "start_date" in expected and "end_date" not in expected:
+    _, clear = _normalized_classroom(reference, previous=previous)
+    return values, clear
+
+
+def normalize_classroom_query(decision: ClassroomDecision, *, previous=None) -> dict:
+    """Validate an already-resolved local decision without rereading the question."""
+    effective, _ = _normalized_classroom(decision, previous=previous)
+    return effective
+
+
+def _normalized_classroom(decision, *, previous=None):
+    from campus.tool import _normalize
+
+    if decision.decision == "needs_user":
+        raise NeedsUser(MESSAGES[decision.reason])
+    values = decision.query.model_dump(exclude_none=True)
+    clear = list(decision.clear)
+    if previous and "start_date" in values and "end_date" not in values:
         # A newly stated single date replaces the previous range, not its room/slot filters.
         for key in ("end_date", "weekdays"):
-            if key not in expected and previous.get(key) is not None and key not in clear:
+            if key not in values and previous.get(key) is not None and key not in clear:
                 clear.append(key)
     try:
         effective = _normalize(values, previous, clear)
@@ -391,4 +405,4 @@ def prepare_classroom(decision, question, *, today, previous=None):
                                        or (previous or {}).get("building_id")):
             raise NeedsUser(MESSAGES["missing_building"]) from None
         raise InvalidParameters("Invalid effective classroom query.") from None
-    return values, clear
+    return effective, clear

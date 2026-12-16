@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
 from campus.classroom_parameters import (CLASSROOM_JSON_SCHEMA, date_evidence,
-    local_classroom_decision, parse_classroom, prepare_classroom)
+    local_classroom_decision, normalize_classroom_query, parse_classroom, prepare_classroom)
 from campus.parameter_contract import InvalidParameters, NeedsUser, ParameterProtocolError
 
 TODAY = date(2026, 12, 17)
@@ -118,7 +118,7 @@ class Contract(unittest.TestCase):
                          (date(2026, 12, 21), date(2026, 12, 25)))
 
     def test_classroom_weekday_filter_reaches_original_school_request(self):
-        from campus.tool import _normalize, _query_classrooms
+        from campus.tool import _query_classrooms
         from core.config import settings
 
         # SQLAlchemy initializes lazily; neither this fixture DSN nor school is dialed.
@@ -128,7 +128,9 @@ class Contract(unittest.TestCase):
         text = "查询下周一、三、五的第3节空教室"
         decision = local_classroom_decision(text, today=TODAY)
         values, clear = prepare_classroom(decision, text, today=TODAY)
-        query = _normalize(values, None, clear)
+        query = normalize_classroom_query(decision)
+        self.assertEqual({key: query[key] for key in values}, values)
+        self.assertEqual(clear, [])
         runtime = SimpleNamespace(user_id="fixture-user", session_token="fixture-session")
         record = {"task_id": "fixture-task", "query": query}
         with patch.object(classrooms, "query_free_classrooms",
@@ -141,6 +143,18 @@ class Contract(unittest.TestCase):
         self.assertEqual((body.date, body.end_date, body.weekdays, body.units, body.campusId),
                          (date(2026, 12, 21), date(2026, 12, 25), [1, 3, 5], [3], 3))
         self.assertEqual(token, "fixture-session")
+
+    def test_local_normalizer_uses_existing_bounds_and_ownership_scoped_patch(self):
+        from campus.classroom_parameters import ClassroomDecision, ClassroomQuery
+
+        too_long = ClassroomDecision(decision="ready", query=ClassroomQuery(
+            start_date="2027-01-01", end_date="2027-02-02"))
+        with self.assertRaises(NeedsUser):
+            normalize_classroom_query(too_long)
+        single = ClassroomDecision(decision="ready", query=ClassroomQuery(start_date="2027-01-02"))
+        self.assertEqual(normalize_classroom_query(single, previous={
+            "start_date": "2026-12-27", "end_date": "2026-12-31", "weekdays": ["6"], "units": ["3"],
+        }), {"start_date": "2027-01-02", "units": ["3"], "campus_id": 3})
 
     def test_shared_date_evidence(self):
         self.assertEqual(date_evidence("查明天到后天",today=TODAY),(date(2026,12,18),date(2026,12,19)))
