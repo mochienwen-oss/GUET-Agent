@@ -264,7 +264,7 @@ def local_classroom_decision(question, *, today, previous=None):
         if re.search(r"教室类型|类型", remaining):
             raise _Unclear("invalid_room_type")
         remaining = re.sub(r"(?:教室号|室号)\s*[:：]?\s*([A-Za-z]?[0-9]{2,5})(?![0-9])",
-                           r"室", remaining)
+                           lambda match: match[1] + "室", remaining)
         for field, pattern in (("building", _BUILDING), ("room", _ROOM), ("seats", _SEATS)):
             value, remaining = _take_single(remaining, pattern, 1, "unsupported_conditions")
             slots[field] = int(value) if field == "seats" and value is not None else value
