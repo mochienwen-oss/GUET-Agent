@@ -173,6 +173,68 @@ def _date_window(text, today):
     return start, end, re.sub(r"(?:从|自)\s*$", "", prefix) + suffix
 
 
+# Classroom calendars may select exact weekdays. The course resolver below
+# deliberately keeps its existing two-date contract.
+_WEEK_PREFIX = r"[本这下上](?:周|星期)"
+_WEEK_VALUE = r"(?:[一二三四五六日天]|[1-7](?![0-9]))"
+_WEEK_LIST = re.compile(
+    rf"(?P<prefix>{_WEEK_PREFIX})\s*(?P<days>{_WEEK_VALUE}(?:\s*[、,]\s*{_WEEK_VALUE})*)"
+)
+_WEEK_VALUE_TOKEN = re.compile(_WEEK_VALUE)
+_BARE_WEEK = re.compile(_WEEK_PREFIX)
+_UNFINISHED_WEEK_LIST = re.compile(
+    r"\s*(?:、|,(?=\s*(?:[、,0-9一二三四五六日天第]|$))|[0-9一二三四五六日天]|"
+    r"(?:和|与|及|或|[/;；|.。:])\s*(?:[0-9一二三四五六日天]|下周|本周|上周|这周))"
+)
+_RELATIVE_APPROXIMATION = re.compile(r"\s*(?:左右|前后|之前|之后|以前|以后|起|开始)")
+
+
+def _classroom_date_window(text, today):
+    """Return a calendar window, exact weekday IDs if any, and untouched options."""
+    matches = list(_WEEK_LIST.finditer(text))
+    special = []
+    for match in matches:
+        suffix = text[match.end():]
+        if (_UNFINISHED_WEEK_LIST.match(suffix) or _RELATIVE_APPROXIMATION.match(suffix)
+                or re.match(r"\s*[节号日]", suffix)
+                or (re.match(rf"\s*{_RANGE}", suffix)
+                    and not re.match(rf"\s*{_RANGE}\s*(?:{_DATE_TOKEN.pattern})", suffix))):
+            raise _Unclear("ambiguous_date")
+        days = _WEEK_VALUE_TOKEN.findall(match["days"])
+        if len(days) > 1 or days[0].isascii() or match.start("days") != match.end("prefix"):
+            special.append((match, days))
+    if not special:
+        start, end, remaining = _date_window(text, today)
+        if (_BARE_WEEK.search(remaining) or any(
+                _RELATIVE_APPROXIMATION.match(text[m.end():]) for m in _DATE_TOKEN.finditer(text))):
+            raise _Unclear("ambiguous_date")
+        return start, end, None, remaining
+
+    if len(special) != 1 or len(matches) != 1:
+        raise _Unclear("ambiguous_date")
+    match, tokens = special[0]
+    prefix, suffix = text[:match.start()], text[match.end():]
+    if (re.search(r"(?:从|自|截至|截止(?:到)?|直到|到|至)\s*$", prefix)
+            or re.match(rf"\s*{_RANGE}", suffix)):
+        raise _Unclear("ambiguous_date")
+    remaining = prefix + " " + suffix
+    other_start, _, _ = _date_window(remaining, today)
+    if other_start or _BARE_WEEK.search(remaining) or _DAY_TOKEN.search(remaining):
+        raise _Unclear("ambiguous_date")
+    days = sorted(_weekday(token) for token in tokens)
+    if len(days) != len(set(days)):
+        raise _Unclear("ambiguous_date")
+    week = {"本": 0, "这": 0, "上": -7, "下": 7}[match["prefix"][0]]
+    try:
+        monday = today + timedelta(days=week - today.weekday())
+        start = monday + timedelta(days=days[0] - 1)
+        if len(days) == 1:
+            return start, None, None, remaining
+        return start, monday + timedelta(days=days[-1] - 1), list(map(str, days)), remaining
+    except OverflowError:
+        raise _Unclear("ambiguous_date") from None
+
+
 def date_evidence(question, *, today):
     """Explicit current-turn dates, resolved against the server's Beijing day."""
     try:
@@ -238,7 +300,7 @@ def local_classroom_decision(question, *, today, previous=None):
     try:
         if _OTHER_CAMPUS.search(text):
             raise _Unclear("unsupported_campus")
-        start, end, remaining = _date_window(text, today)
+        start, end, calendar_weekdays, remaining = _classroom_date_window(text, today)
         slots.update(start_date=start.isoformat() if start else None, end_date=end.isoformat() if end else None)
         for key, pattern in _CLEARS.items():
             if re.search(pattern, remaining):
@@ -258,7 +320,7 @@ def local_classroom_decision(question, *, today, previous=None):
             units = units or list(allowed)
         slots["units"] = units
         weekdays, remaining = _ordered_filter(remaining, _DAY_GROUP, _DAY_TOKEN, _weekday, 7, "invalid_weekdays")
-        slots["weekdays"] = weekdays
+        slots["weekdays"] = calendar_weekdays or weekdays
         room_type, remaining = _take_single(remaining, _TYPE_TOKEN, "room_type", "invalid_room_type")
         slots["room_type"] = room_type
         if re.search(r"教室类型|类型", remaining):
