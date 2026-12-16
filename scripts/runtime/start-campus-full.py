@@ -19,7 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_NAME = "GUET-Campus-DashScope-091"
+_NAME = "GUET-Campus-DashScope-092"
 
 
 def private_folder(folder):
@@ -145,24 +145,24 @@ def database(package, state):
             pg([pg_ctl,"stop","-D",data,"-m","fast","-w","-t","20"],ok=False)
 
 
-def ready_application(backend, probe):
+def ready_application(backend):
     queue = Queue()
     Thread(target=lambda: queue.put(backend.stdout.readline()), daemon=True).start()
     item = json.loads(queue.get(timeout=50) or "{}")
     origin, cert = item.get("origin",""), Path(item.get("ca_cert",".")).resolve(strict=True)
-    mode = "synthetic-school" if probe else "real-school"
+    mode = "real-school"
     if item.get("kind")!="ready" or item.get("mode")!=mode or not re.fullmatch(
             r"https://127\.0\.0\.1:[1-9][0-9]{3,4}",origin):
         raise RuntimeError("full_local_service_not_ready")
-    prefix = "guet-full-desktop-synthetic-" if probe else "guet-full-desktop-real-"
+    prefix = "guet-full-desktop-real-"
     if cert.name != "ca.pem" or not cert.parent.name.startswith(prefix):
         raise RuntimeError("local_ca_invalid")
     tls = ssl.create_default_context(cafile=str(cert))
     opener = build_opener(ProxyHandler({}), HTTPSHandler(context=tls))
     with opener.open(origin+"/api/desktop/health",timeout=5) as res:
         expected={"status":"ok","service":"guet-full-desktop-v1","mode":mode,
-                  "rag":False,"school_auth":True,"schedule":True,"model":probe,
-                  **({"dashscope_probe":True} if probe else {})}
+                  "rag":False,"school_auth":True,"schedule":True,"model":True,
+                  "dashscope_live":True,"model_live":True,"model_provider":"dashscope"}
         if json.load(res)!=expected:
             raise RuntimeError("local_service_identity_mismatch")
     for method, path, status in (("GET","/api/conversations",401),("POST","/api/chat",401),
@@ -178,39 +178,48 @@ def ready_application(backend, probe):
     return origin, cert
 
 
-def run(package, state, verify, probe=False):
+def run(package, state, verify):
     exe = package / "win-unpacked" / (_NAME + ".exe")
     api = Path(__file__).resolve().with_name("campus_full_local.py")
     with (exe.parent / "resources" / "BUILD-INFO.json").open(encoding="utf-8") as file:
         stamp=json.load(file)
-    if not exe.is_file() or stamp.get("version")!="0.9.1" or stamp.get("variant")!="campus-dashscope-091-preview":
+    if not exe.is_file() or stamp.get("version")!="0.9.2" or stamp.get("variant")!="campus-dashscope-092-live":
         raise RuntimeError("desktop_package_version_mismatch")
+    service_root = api.parents[2]
+    sys.path.insert(0, str(service_root / "backend"))
+    from llm.dashscope_connection import ENV_KEY, KEY_FILE, read_key
+    # Transfer no other private environment variables; the desktop never receives the key.
+    provider_key = read_key(service_root/"deploy/llm-api.json", os.environ.pop(ENV_KEY,None), KEY_FILE)
     with launch_lock(state), database(package,state) as spec:
         allowed = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "PATH", "COMSPEC",
                    "PATHEXT", "PROGRAMDATA", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "USERNAME",
                    "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE"}
         clean_env = {k:v for k,v in os.environ.items() if k.upper() in allowed}
         server_env = dict(clean_env)
-        flags = []
-        if probe:
-            flags = ["--synthetic-test", "--dashscope-probe", "--dashscope-key-file", r"D:\guet-agent\.env"]
-            if os.environ.get("DASHSCOPE_API_KEY"):
-                server_env["DASHSCOPE_API_KEY"] = os.environ["DASHSCOPE_API_KEY"]
+        server_env[ENV_KEY] = provider_key
+        del provider_key
         backend = subprocess.Popen([sys.executable,"-I","-B",str(api),"--pg-config",str(spec),
-                                    "--parent-pid",str(os.getpid()),"--minutes","120",*flags],
-                                   cwd=api.parents[2], env=server_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW, text=True)
-        server_env.pop("DASHSCOPE_API_KEY", None)
+                                    "--parent-pid",str(os.getpid()),"--keep-while-parent","--dashscope-live"],
+                                   cwd=service_root, env=server_env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   creationflags=_NO_WINDOW, text=True)
+        server_env.pop(ENV_KEY, None)
         try:
-            origin, ca = ready_application(backend,probe)
-            print("GUET_DASHSCOPE_091_READY TLS=verified DB=PostgreSQL "
-                  + ("one-shot-ready" if probe else "model=off") + " RAG=off SMTP=off",flush=True)
+            try:
+                origin, ca = ready_application(backend)
+            except Exception:
+                if backend.poll() is not None:
+                    match = re.fullmatch(r"GUET_FULL_LOCAL_STARTUP_FAILED (dashscope_[a-z_]{1,52})\s*",
+                                         backend.stderr.readline(120))
+                    if match:
+                        raise RuntimeError(match[1]) from None
+                raise
+            print("GUET_DASHSCOPE_092_READY TLS=verified DB=PostgreSQL model=live RAG=off SMTP=off",
+                  flush=True)
             if not verify:
                 clean_env.update(GUET_CAMPUS_SERVICE_ORIGIN=origin,
-                                 GUET_CAMPUS_EXPECT_MODE="synthetic-school" if probe else "real-school",
+                                 GUET_CAMPUS_EXPECT_MODE="real-school", GUET_CAMPUS_DASHSCOPE_LIVE="1",
                                  GUET_CAMPUS_FULL_BACKEND="1", NODE_EXTRA_CA_CERTS=str(ca), NO_PROXY="127.0.0.1")
-                if probe:
-                    clean_env["GUET_CAMPUS_DASHSCOPE_PROBE"]="1"
                 subprocess.run([str(exe)],cwd=exe.parent,env=clean_env,check=True)
         finally:
             if backend.poll() is None:
@@ -220,18 +229,16 @@ def run(package, state, verify, probe=False):
 
 def main():
     p=ArgumentParser(description=__doc__)
-    modes=p.add_mutually_exclusive_group()
-    modes.add_argument("--verify-only",action="store_true")
-    modes.add_argument("--test-dashscope",action="store_true")
+    p.add_argument("--verify-only",action="store_true")
     o=p.parse_args()
     package=Path(__file__).resolve().parents[4]
     if os.name!="nt":
         raise RuntimeError("desktop_requires_windows")
-    if o.verify_only or o.test_dashscope:
-        with TemporaryDirectory(prefix="guet-dashscope-091-" if o.test_dashscope else "guet-full-verify-") as temp:
+    if o.verify_only:
+        with TemporaryDirectory(prefix="guet-dashscope-092-verify-") as temp:
             owned=Path(temp)/"database-state"
             private_folder(owned)
-            run(package,owned,o.verify_only,o.test_dashscope)
+            run(package,owned,True)
     else:
         root=Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
         state=root/(_NAME+"-Data")
@@ -243,9 +250,9 @@ if __name__=="__main__":
     try:
         main()
     except ModuleNotFoundError as err:
-        print("GUET_DASHSCOPE_091_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
+        print("GUET_DASHSCOPE_092_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
         raise SystemExit(1) from None
     except Exception as err:
         reason = str(err) if type(err) is RuntimeError and re.fullmatch(r"[a-z0-9_]{1,72}",str(err)) else type(err).__name__
-        print("GUET_DASHSCOPE_091_START_FAILED " + reason,file=sys.stderr)
+        print("GUET_DASHSCOPE_092_START_FAILED " + reason,file=sys.stderr)
         raise SystemExit(1) from None

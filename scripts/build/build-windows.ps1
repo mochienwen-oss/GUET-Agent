@@ -78,7 +78,7 @@ try {
     [void](New-Item -Path $licenses -ItemType Directory)
     Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $licenses 'THIRD_PARTY_NOTICES.md')
     Invoke-Required 'Collect frontend dependency licenses' $Python @((Join-Path $packaging 'windows/release_files.py'),'licenses',$root,$licenses)
-    $buildInfo = [ordered]@{ version=$Version; commit=$revision; tree=$tree; architecture='x64'; development=[bool]$Development; signed=$false; variant='campus-dashscope-091-preview'; local_host=$false; loopback_only=$true; fixture_server_bundled=$false; deployment_config_bundled=$false; rag=$false; delivery=$(if($Unpacked){'portable'}else{'setup'}) }
+    $buildInfo = [ordered]@{ version=$Version; commit=$revision; tree=$tree; architecture='x64'; development=[bool]$Development; signed=$false; variant='campus-dashscope-092-live'; local_host=$false; loopback_only=$true; fixture_server_bundled=$false; deployment_config_bundled=$false; rag=$false; delivery=$(if($Unpacked){'portable'}else{'setup'}) }
     [IO.File]::WriteAllText((Join-Path $stage 'BUILD-INFO.json'),($buildInfo | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
     Push-Location -LiteralPath $desktop
     try {
@@ -89,7 +89,7 @@ try {
     } finally { Pop-Location }
     $appRoot = Join-Path $output 'win-unpacked'
     $resources = Join-Path $appRoot 'resources'
-    foreach ($entry in @('GUET-Campus-DashScope-091.exe','resources/renderer/desktop.html','resources/guet-agent.ico','resources/licenses/THIRD_PARTY_NOTICES.md','resources/BUILD-INFO.json','resources/app.asar')) {
+    foreach ($entry in @('GUET-Campus-DashScope-092.exe','resources/renderer/desktop.html','resources/guet-agent.ico','resources/licenses/THIRD_PARTY_NOTICES.md','resources/BUILD-INFO.json','resources/app.asar')) {
         if (-not (Test-Path -LiteralPath (Join-Path $appRoot $entry) -PathType Leaf)) { throw "Incomplete app: $entry." }
     }
     foreach ($forbidden in @('agent-host','bin','licenses/python')) {
@@ -103,7 +103,7 @@ try {
     }
     $outInfo = Get-Content -LiteralPath (Join-Path $resources 'BUILD-INFO.json') -Raw | ConvertFrom-Json
     if ($outInfo.commit -ne $revision -or $outInfo.tree -ne $tree) { throw 'Bundled build stamp does not match source.' }
-    if (-not $Unpacked -and -not (Test-Path -LiteralPath (Join-Path $output "GUET-Campus-DashScope-091-Setup-$Version-x64.exe") -PathType Leaf)) { throw 'NSIS setup file was not built.' }
+    if (-not $Unpacked -and -not (Test-Path -LiteralPath (Join-Path $output "GUET-Campus-DashScope-092-Setup-$Version-x64.exe") -PathType Leaf)) { throw 'NSIS setup file was not built.' }
     if (-not $Development -and $isGitCheckout) {
         Invoke-Required 'Export clean source archive' $Python @((Join-Path $packaging 'windows/release_files.py'),'source',$root,$output,$Version,$revision,$tree)
     }

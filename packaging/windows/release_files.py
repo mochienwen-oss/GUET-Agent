@@ -76,7 +76,8 @@ def source(root: Path, dest: Path, version: str, commit: str, tree: str) -> None
                     "desktop/src/full-chat.cjs", "backend/application/desktop_full.py", "scripts/runtime/campus_full_local.py",
                     PUBLIC_CA_PATH, "backend/llm/resources/certifi-2026.11.20-LICENSE.txt",
                     "backend/llm/dashscope_probe.py", "scripts/evaluation/verify_dashscope_windows.cjs",
-                    "packaging/windows/Start-CampusDashScope-091.cmd",
+                    "backend/llm/dashscope_connection.py", "backend/llm/dashscope_live.py",
+                    "packaging/windows/Start-CampusDashScope-Live-092.cmd",
                     "packaging/requirements-campus-local.txt", "backend/knowledge/fixtures/campus_catalog.synthetic.json"}
         with zipfile.ZipFile(candidate) as validated:
             if required - set(validated.namelist()) or validated.testzip() is not None:

@@ -22,6 +22,7 @@ class LocalDesktop:
     challenge_seconds: int = 120
     audit: bool = False
     dashscope_probe: object = field(default=None, repr=False)
+    dashscope_live: object = field(default=None, repr=False)
 
     def record_request(self, method, path, status):
         print(json.dumps({'kind':'request', 'method':method, 'path':path, 'status':status}), flush=True)
@@ -29,8 +30,11 @@ class LocalDesktop:
     def health(self):
         return {"status": "ok", "service": VERSION,
                 "mode": "synthetic-school" if self.synthetic else "real-school",
-                "rag": False, "school_auth": True, "schedule": True, "model": self.synthetic,
-                **({"dashscope_probe": True} if self.dashscope_probe else {})}
+                "rag": False, "school_auth": True, "schedule": True,
+                "model": self.synthetic or self.dashscope_live is not None,
+                **({"dashscope_probe": True} if self.dashscope_probe else {}),
+                **({"dashscope_live": True, "model_live": True, "model_provider": "dashscope"}
+                   if self.dashscope_live is not None else {})}
 
     def allows(self, method, path):
         if (method, path) in {("POST", "/api/chat"), ("GET", "/api/desktop/health"),
@@ -53,7 +57,7 @@ class LocalDesktop:
             stack.enter_context(patch.object(classrooms, "query_free_classrooms", school_fixture))
 
     def model_complete(self, messages, *, task, purpose=None, on_delta=None):
-        if not self.synthetic:
+        if not self.synthetic or self.dashscope_live is not None:
             raise ApiError(503, "campus_model_unavailable")
         from agent.core.request_control import check_cancelled
         from notifications.mail import BEIJING
@@ -89,7 +93,7 @@ class LocalDesktop:
                 "message": {"role": "assistant", "content": text}}
 
 
-def activate(origin, state_dir, *, synthetic, challenge_seconds=120, audit=False, dashscope_probe=None):
+def activate(origin, state_dir, *, synthetic, challenge_seconds=120, audit=False, dashscope_probe=None, dashscope_live=None):
     global _preview
     if _preview is not None or not re.fullmatch(r"https://127\.0\.0\.1:[1-9][0-9]{3,4}", origin):
         raise RuntimeError("desktop_profile_requires_fresh_loopback_process")
@@ -98,8 +102,10 @@ def activate(origin, state_dir, *, synthetic, challenge_seconds=120, audit=False
         raise RuntimeError("desktop_profile_requires_isolated_state")
     if dashscope_probe is not None and not synthetic:
         raise RuntimeError("dashscope_probe_requires_synthetic_school")
+    if dashscope_probe is not None and dashscope_live is not None:
+        raise RuntimeError("dashscope_modes_are_exclusive")
     _preview = LocalDesktop(origin, state_dir, synthetic, challenge_seconds, bool(audit and synthetic),
-                            dashscope_probe=dashscope_probe)
+                            dashscope_probe=dashscope_probe, dashscope_live=dashscope_live)
 
 
 def current():

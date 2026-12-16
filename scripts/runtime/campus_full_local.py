@@ -53,11 +53,11 @@ def isolated_app(origin, args):
         marks = connection.execute("SELECT nonce FROM public.desktop_runtime_stamp LIMIT 2").fetchall()
         if marks != [(conf["nonce"],)]:
             raise RuntimeError("desktop_database_not_verified")
-        if args.dashscope_probe:
+        if args.dashscope_probe or args.dashscope_live_fixture or args.dashscope_live_check:
             tables = connection.execute(
                 "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='public' ORDER BY tablename").fetchall()
             if tables != [("desktop_runtime_stamp",)]:
-                raise RuntimeError("dashscope_probe_requires_fresh_database")
+                raise RuntimeError("dashscope_test_requires_fresh_database")
     db = URL.create("postgresql+psycopg", username=conf["user"], password=conf["password"], host="127.0.0.1",
                     port=conf["port"], database=conf["database"], query={"sslmode": "disable"})
     local_url = db.render_as_string(hide_password=False)
@@ -77,14 +77,23 @@ def isolated_app(origin, args):
         from security import auth
         auth.SCHOOL_SESSION_SECONDS = args.session_seconds
     from application import desktop_full
-    probe = None
+    probe, live = None, None
     if args.dashscope_probe:
         from llm.dashscope_probe import from_config
         probe = from_config(_ROOT/"deploy/llm-api.json", args.dashscope_process_key, args.dashscope_key_file)
-        args.dashscope_process_key = None
+    if args.dashscope_live_fixture:
+        from llm.dashscope_live import FixtureLive
+        live = FixtureLive()
+    elif args.dashscope_live or args.dashscope_live_check:
+        from llm.dashscope_live import LiveModel
+        # Restricted synthetic live check is the only mode writing count/status metadata.
+        observe = (lambda row: print(json.dumps(row), flush=True)) if args.dashscope_live_check else None
+        live = LiveModel.from_config(_ROOT/"deploy/llm-api.json", args.dashscope_process_key,
+                                     one_call=args.dashscope_live_check, observe=observe)
+    args.dashscope_process_key = None
     desktop_full.activate(origin, args.state_path,
                           synthetic=args.synthetic_test, challenge_seconds=args.challenge_seconds,
-                          audit=args.audit, dashscope_probe=probe)
+                          audit=args.audit, dashscope_probe=probe, dashscope_live=live)
 
     from application.app import app
     if not getattr(app.state, "desktop_full", None):
@@ -99,9 +108,14 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--parent-pid", type=int)
     parser.add_argument("--minutes", type=int, default=60)
+    parser.add_argument("--keep-while-parent", action="store_true")
     parser.add_argument("--synthetic-test", action="store_true")
     parser.add_argument("--audit", action="store_true")
-    parser.add_argument("--dashscope-probe", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dashscope-probe", action="store_true")
+    modes.add_argument("--dashscope-live", action="store_true")
+    modes.add_argument("--dashscope-live-fixture", action="store_true")
+    modes.add_argument("--dashscope-live-check", action="store_true")
     parser.add_argument("--dashscope-key-file", type=Path)
     parser.add_argument("--challenge-seconds", type=int, default=120)
     parser.add_argument("--session-seconds", type=int, default=259200)
@@ -116,10 +130,15 @@ def main():
     if (not args.synthetic_test and (args.audit or args.challenge_seconds != 120 or args.session_seconds != 259200)) or (
             not 1 <= args.challenge_seconds <= 600 or not 1 <= args.session_seconds <= 259200):
         parser.error("expiry overrides require synthetic mode")
-    if (args.dashscope_probe and not args.synthetic_test) or (args.dashscope_key_file and not args.dashscope_probe):
-        parser.error("one-shot DashScope probe requires synthetic school")
-    # Only the one named variable may be inherited, and only by the opted-in API process.
-    args.dashscope_process_key = os.environ.get("DASHSCOPE_API_KEY") if args.dashscope_probe else None
+    if args.keep_while_parent and (args.parent_pid is None or not args.dashscope_live):
+        parser.error("desktop lifetime requires its live Windows parent")
+    test_model = args.dashscope_probe or args.dashscope_live_fixture or args.dashscope_live_check
+    if ((test_model and not args.synthetic_test) or (args.dashscope_live and args.synthetic_test)
+            or (args.dashscope_key_file and not args.dashscope_probe)):
+        parser.error("DashScope development tests require a fresh synthetic school profile")
+    # Only this named variable may reach the live API process.
+    args.dashscope_process_key = os.environ.get("DASHSCOPE_API_KEY") if (
+        args.dashscope_probe or args.dashscope_live or args.dashscope_live_check) else None
     # The process never inherits a complete environment, any proxy, or other provider credentials.
     for name in tuple(os.environ):
         if name.upper() not in {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "PATH"}:

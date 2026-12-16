@@ -1,9 +1,5 @@
 """One explicitly enabled, non-personal DashScope probe; not a chat provider."""
-from hashlib import sha256
-from pathlib import Path
 import json
-import re
-import ssl
 from threading import Lock
 from time import monotonic
 
@@ -13,59 +9,15 @@ from agent.core.request_control import check_cancelled
 from core.errors import ApiError
 
 
-BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-MODEL = "deepseek-v4.1-flash-1017"
-ENV_KEY = "DASHSCOPE_API_KEY"
+from llm.dashscope_connection import BASE_URL, ENV_KEY, MODEL, make_tls, read_key
+
 QUESTION = "请只回答：连接成功"
 FIXTURE = "fixture-mfa"
-_PUBLIC_CA_SHA256 = "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1"
-_EXPECTED = ("连接成功", "连接成功。", "连接成功！", "连接成功!", "“连接成功”")
-# RFC 6750 b64token; reject whitespace and every header/control separator.
-_KEY = re.compile(r"[A-Za-z0-9._~+/\-]{12,4096}=*")
-_ASSIGN = re.compile(rb"(?:export[ \t]+)?DASHSCOPE_API_KEY[ \t]*=(.*)")
-
-
-def make_tls():
-    bundle = Path(__file__).resolve().parent / "resources" / "certifi-2026.11.20.pem"
-    public = bundle.read_bytes()
-    if sha256(public).hexdigest() != _PUBLIC_CA_SHA256:
-        raise RuntimeError("dashscope_public_ca_integrity_failed")
-    # Only exact verified public roots are included. No enterprise roots,
-    # global trust changes, or skipping certificate and hostname validation.
-    return ssl.create_default_context(cadata=public.decode("ascii"))
+_EXPECTED = ("连接成功", "连接成功。", "连接成功！", "连接成功!", "连接成功.")
 
 
 def from_config(path, process_value, key_file):
-    """Validate public metadata first, then read only the one approved private variable."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))["deepseek"]
-        if (data["base_url"], data["model"], data["api_key_env"]) != (BASE_URL, MODEL, ENV_KEY):
-            raise ValueError()
-    except (OSError, ValueError, TypeError, KeyError):
-        raise RuntimeError("dashscope_untrusted_config") from None
-    if not process_value:
-        original = Path(r"D:\guet-agent\.env")
-        if key_file is None or key_file.resolve(strict=True) != original:
-            raise RuntimeError("dashscope_key_missing")
-        count = 0
-        with original.open("rb") as stream:
-            for line in stream:
-                raw = line.removeprefix(b"\xef\xbb\xbf").strip()
-                match = _ASSIGN.fullmatch(raw)
-                if match:
-                    count += 1
-                    if count > 1:
-                        raise RuntimeError("dashscope_key_ambiguous")
-                    value = match[1].strip()
-                    if value[:1] in (b"'", b'"') and value.endswith(value[:1]):
-                        value = value[1:-1]
-                    try:
-                        process_value = value.decode("ascii")
-                    except UnicodeDecodeError:
-                        raise RuntimeError("dashscope_key_invalid") from None
-    if not isinstance(process_value,str) or len(process_value.strip()) > 4096 or not _KEY.fullmatch(process_value.strip()):
-        raise RuntimeError("dashscope_key_missing_or_invalid")
-    return Probe(process_value.strip())
+    return Probe(read_key(path, process_value, key_file))
 
 
 class _ProtocolError(ValueError):

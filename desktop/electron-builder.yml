@@ -1,5 +1,5 @@
-appId: com.mochienwen.guetagent.campusui.dashscope091
-productName: GUET-Campus-DashScope-091
+appId: com.mochienwen.guetagent.campusui.dashscope092
+productName: GUET-Campus-DashScope-092
 asar: true
 files:
   - src/main.cjs
@@ -28,7 +28,7 @@ win:
       arch: [x64]
   signExecutable: false
   icon: resources/guet-agent.ico
-  artifactName: "GUET-Campus-DashScope-091-Setup-${version}-${arch}.${ext}"
+  artifactName: "GUET-Campus-DashScope-092-Setup-${version}-${arch}.${ext}"
 nsis:
   installerIcon: resources/guet-agent.ico
   uninstallerIcon: resources/guet-agent.ico

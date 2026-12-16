@@ -86,12 +86,21 @@ async def _auto_title(conversation_id: int, question: str, placeholder: str,
 @router.post("/chat")
 def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
     desktop = getattr(request.app.state, 'desktop_full', None)
+    live = desktop.dashscope_live if desktop is not None else None
     if desktop is not None:
-        if not desktop.synthetic:
+        if not desktop.synthetic and live is None:
             raise ApiError(503, 'campus_model_unavailable')
         if body.attachments or body.skill or len(body.message) > 400:
             raise ApiError(422, 'invalid_request')
     probe = desktop.dashscope_probe if desktop is not None else None
+    if live is not None:
+        from llm.dashscope_live import scan_approved_text
+        if body.outbound_consent is not True:
+            raise ApiError(403, '请确认只将本条问题发送给阿里云百炼。')
+        if body.retry_message_id is not None or body.model_extra:
+            raise ApiError(422, '请提交一条新的独立问题。')
+        # Before storing anything or starting SSE, so blocked pasted data stays in the draft.
+        scan_approved_text(body.message, identity=(user.username, user.name))
     if probe:
         from llm.dashscope_probe import FIXTURE, QUESTION
         if user.username != FIXTURE or body.message != QUESTION or body.retry_message_id is not None:
@@ -115,14 +124,16 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
         # 鉴权中间件会写入学校会话令牌；单元测试直接调用时按无会话处理。
         return _chat(body, user, db, lease,
                      session_token=getattr(request.state, 'sai_session_token', ''),
-                     desktop_local=desktop is not None, dashscope_probe=probe is not None)
+                     desktop_local=desktop is not None, dashscope_probe=probe is not None,
+                     dashscope_live=live)
     except BaseException:
         if lease:
             lease.close()
         raise
 
 
-def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashscope_probe=False):
+def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashscope_probe=False,
+          dashscope_live=None):
     conv = _get_conv(db, user, body.conversation_id)
     conversation_id, owner_id = conv.id, user.id
     file_ids = body.attachments or []
@@ -168,6 +179,10 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
     follow_up = None if direct_intent else chat_skills.follow_up_intent(question, previous_intent)
     format_reply = chat_skills.requested_format(question) if previous_intent == 'clarify' else None
     intent = 'conversation' if dashscope_probe else (retry_intent or direct_intent or format_reply or follow_up or selected_skill)
+    live_refusal = None
+    if dashscope_live is not None:
+        from llm.dashscope_live import local_reply
+        live_refusal = local_reply(question, intent, previous_intent)
     if intent == 'test_email' and body.retry_message_id is not None:
         raise ApiError(409, "重新生成不会再次发送测试邮件，请发送一条新的测试指令")
     if intent == 'campus_email' and body.retry_message_id is not None:
@@ -261,6 +276,28 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
 
         async def _delta_source():
             nonlocal agent_done, agent_answer, terminal_reply, memory_eligible, current_intent, current_ppt, campus_result
+            if dashscope_live is not None:
+                # Never call the context-rich Agent workflow or intent/title models in this profile.
+                # The existing route still owns auth, leases, SSE and persistent conversation state.
+                current_intent = 'desktop_local' if live_refusal else 'live_conversation'
+                yield ('skill', {'skill': None})
+                from database.db import SessionLocal
+                with SessionLocal() as session:
+                    prompt = session.get(Message, user_message_id)
+                    prompt.answer_json = {'intent': current_intent}
+                    session.commit()
+                parts = []
+                if live_refusal:
+                    parts.append(live_refusal)
+                    yield ('delta', live_refusal)
+                else:
+                    async with aclosing(dashscope_live.stream(question)) as reply:
+                        async for part in reply:
+                            parts.append(part)
+                            yield ('delta', part)
+                terminal_reply = agent_done = True
+                agent_answer = {'status': 'answer', 'text': ''.join(parts), 'contexts': []}
+                return
             clarifying_question = ''
             if current_intent is None:
                 current_intent, clarifying_question = await run_sync(
@@ -480,7 +517,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                     s.close()
                 yield f"data: {json.dumps(saved_event, ensure_ascii=False)}\n\n"
             new_title = await _auto_title(conversation_id, question, placeholder,
-                                          enabled=replacement_id is None and bool(finalized)
+                                          enabled=dashscope_live is None and replacement_id is None and bool(finalized)
                                           and not failed and agent_done and not terminal_reply)
             if new_title:
                 yield f"data: {json.dumps({'title': new_title}, ensure_ascii=False)}\n\n"
