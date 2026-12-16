@@ -7,6 +7,7 @@ class ChatBody(BaseModel):
     # Keep earlier clients' semantics; the local live profile separately rejects extras.
     model_config = ConfigDict(extra="allow")
     outbound_consent: StrictBool | None = None
+    intentional_desktop_send: StrictBool | None = None
     message: str
     conversation_id: Optional[int] = None
     skill: Literal["ppt", "classroom"] | None = None

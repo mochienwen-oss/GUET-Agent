@@ -94,9 +94,17 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
         if body.attachments or body.skill or len(body.message) > 400:
             raise ApiError(422, 'invalid_request')
     probe = desktop.dashscope_probe if desktop is not None else None
+    direct = live is not None and desktop.dashscope_direct_send
+    if not direct and "intentional_desktop_send" in body.model_fields_set:
+        raise ApiError(422, "direct_desktop_send_not_enabled")
     if live is not None:
         from llm.dashscope_live import scan_approved_text
-        if body.outbound_consent is not True:
+        if direct:
+            if body.intentional_desktop_send is not True:
+                raise ApiError(403, "intentional_desktop_send_required")
+            if "outbound_consent" in body.model_fields_set:
+                raise ApiError(422, "invalid_direct_desktop_send")
+        elif body.outbound_consent is not True:
             raise ApiError(403, '请确认只将本条问题发送给阿里云百炼。')
         if body.retry_message_id is not None or body.model_extra:
             raise ApiError(422, '请提交一条新的独立问题。')

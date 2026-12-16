@@ -93,7 +93,8 @@ def isolated_app(origin, args):
     args.dashscope_process_key = None
     desktop_full.activate(origin, args.state_path,
                           synthetic=args.synthetic_test, challenge_seconds=args.challenge_seconds,
-                          audit=args.audit, dashscope_probe=probe, dashscope_live=live)
+                          audit=args.audit, dashscope_probe=probe, dashscope_live=live,
+                          dashscope_direct_send=args.dashscope_direct_send)
 
     from application.app import app
     if not getattr(app.state, "desktop_full", None):
@@ -119,7 +120,10 @@ def main():
     parser.add_argument("--dashscope-key-file", type=Path)
     parser.add_argument("--challenge-seconds", type=int, default=120)
     parser.add_argument("--session-seconds", type=int, default=259200)
+    parser.add_argument("--dashscope-direct-send", action="store_true")
     args = parser.parse_args()
+    if args.dashscope_direct_send and not (args.dashscope_live or args.dashscope_live_fixture):
+        parser.error("direct desktop send requires normal live or isolated live fixture")
     if args.port and not 1024 <= args.port <= 65535:
         parser.error("invalid local port")
     if not 1 <= args.minutes <= 120:
