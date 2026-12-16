@@ -3,15 +3,12 @@ export default {
   title: '登录',
   subtitle: {
     school: '使用学校统一身份认证账号登录',
-    admin: '使用管理员账号登录',
   },
   tab: {
     school: '学校账号',
-    admin: '管理员',
   },
   field: {
     username: '学号 / 工号',
-    usernameAdmin: '管理员账号',
     password: '密码',
     captcha: '学校验证码',
     code: '验证码',

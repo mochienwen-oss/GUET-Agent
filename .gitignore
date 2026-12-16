@@ -104,3 +104,8 @@ conftest.py
 *.test.mjs
 *.test.ts
 *.spec.ts
+
+# Local Windows desktop build outputs and generated installer artifacts.
+/frontend/dist-desktop/
+/packaging/.stage/
+/release/

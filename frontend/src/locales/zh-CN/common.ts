@@ -57,8 +57,6 @@ export default {
   theme: {
     label: '外观',
     light: '浅色',
-    dark: '深色',
-    system: '跟随系统',
   },
   locale: {
     label: '语言',
@@ -68,7 +66,6 @@ export default {
   nav: {
     chat: '问答',
     profile: '个人中心',
-    admin: '管理后台',
     login: '登录',
     logout: '退出登录',
     newChat: '新建会话',

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "doc_id": "doc-2025-test",
+      "title": "合成示例：2025级示例工程本科培养方案",
+      "document_year": 2025,
+      "level": "undergraduate",
+      "major": "示例工程",
+      "visibility": "school",
+      "audience": "campus_school_student",
+      "publication": "published",
+      "chunks": [
+        {
+          "chunk_id": "chunk-graduation",
+          "heading_path": [
+            "毕业要求",
+            "毕业学分"
+          ],
+          "text": "示例工程培养方案规定：完成毕业要求须取得 144 个学分。此为合成验收资料。"
+        }
+      ]
+    },
+    {
+      "doc_id": "doc-public-test",
+      "title": "合成示例：图书馆开放时间",
+      "document_year": null,
+      "visibility": "public",
+      "audience": "campus_school_student",
+      "publication": "published",
+      "chunks": [
+        {
+          "chunk_id": "chunk-hours",
+          "heading_path": [
+            "开放时间"
+          ],
+          "text": "图书馆开放时间：周一至周五上午九点。此为合成验收资料。"
+        }
+      ]
+    }
+  ]
+}

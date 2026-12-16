@@ -1,0 +1,37 @@
+appId: com.mochienwen.guetagent.campusui.breath0811
+productName: GUET-Campus-Breath-0811
+asar: true
+files:
+  - src/main.cjs
+  - src/preload.cjs
+  - src/campus-client.cjs
+  - src/campus-services.cjs
+  - package.json
+npmRebuild: false
+forceCodeSigning: false
+publish: null
+directories:
+  output: "${env.GUET_PACKAGE_OUTPUT}"
+extraResources:
+  - from: resources/guet-agent.ico
+    to: guet-agent.ico
+  - from: "${env.GUET_PACKAGE_STAGE}/renderer"
+    to: renderer
+  - from: "${env.GUET_PACKAGE_STAGE}/licenses"
+    to: licenses
+  - from: "${env.GUET_PACKAGE_STAGE}/BUILD-INFO.json"
+    to: BUILD-INFO.json
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  signExecutable: false
+  icon: resources/guet-agent.ico
+  artifactName: "GUET-Campus-Breath-0811-Setup-${version}-${arch}.${ext}"
+nsis:
+  installerIcon: resources/guet-agent.ico
+  uninstallerIcon: resources/guet-agent.ico
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false

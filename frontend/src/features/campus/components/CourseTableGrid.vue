@@ -3,7 +3,7 @@
     <div
       class="micro-grid"
       :style="{
-        gridTemplateColumns: `22px repeat(${days.length}, minmax(0, 1fr))`,
+        gridTemplateColumns: `var(--course-grid-unit-width, 22px) repeat(${days.length}, minmax(0, 1fr))`,
         gridTemplateRows: `24px repeat(${rows.length}, minmax(31px, auto))`,
       }"
     >
@@ -23,6 +23,7 @@
         <div
           class="unit-col tabular"
           :class="{ 'is-last-row': rowIndex === rows.length - 1 }"
+          :title="row.label"
           :style="{ gridColumn: 1, gridRow: rowIndex + 2 }"
         >
           {{ row.label }}
@@ -54,6 +55,8 @@
             marginLeft: `${(item.lane / item.lanes) * 100}%`,
             width: `${100 / item.lanes}%`,
           }"
+          :aria-pressed="actKey(item.act) === selectedKey"
+          :aria-label="[item.act.courseName, helpers.shortLocation(item.act)].filter(Boolean).join(', ')"
           @click="emit('select', item.act)"
         >
           <span class="course-tile">
@@ -80,9 +83,11 @@ interface GridItem { act: CourseActivity; start: number; span: number; lane: num
 
 const { t } = useI18n()
 const shortWeekdays = computed(() => ['', ...[1, 2, 3, 4, 5, 6, 7].map((day) => t(`campus.table.shortW${day}`))])
-const todayDow = new Date().getDay() === 0 ? 7 : new Date().getDay()
+const browserWeekday = new Date().getDay() || 7
+const todayDow = computed(() => props.campusWeekday ?? browserWeekday)
 
-defineProps<{
+const props = defineProps<{
+  campusWeekday?: number
   rows: GridRow[]
   days: number[]
   grid: Record<number, GridItem[]>

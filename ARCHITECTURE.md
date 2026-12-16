@@ -1,6 +1,6 @@
 # GUET-Agent 分层阅读地图
 
-先看请求经过哪些壳，再钻进单项功能。下面列的是当前代码入口。供应商接入和校园编排已分别归位；原本独立的业务包、HTTP 应用和 Web 目录不为凑层级而搬家。
+先看请求经过哪些壳，再钻进单项功能。下面列的是当前代码入口。供应商接入和校园编排已分别归位；桌面客户端和 HTTP API 各自运行，配套 Vue 共享组件继续使用原目录。
 
 | 壳（由内到外） | 当前目录 / 阅读入口 | 负责什么 |
 | --- | --- | --- |
@@ -9,7 +9,7 @@
 | 3. GUET 编排 | [`backend/agent/orchestration/`](backend/agent/orchestration/) | 判断走哪条校园业务路径，组织检索、工具与回答 |
 | 4. 业务能力 | `backend/{knowledge,campus,artifacts,presentations,memory,notifications}/` | 知识检索、校园业务、文件、PPT、记忆、通知，彼此是并列能力 |
 | 5. HTTP / 会话 | [`backend/application/`](backend/application/)、`backend/conversations/`、`backend/security/` | 应用装配、路由、SSE、会话与访问控制 |
-| 6. Web | [`frontend/src/`](frontend/src/) | 页面、交互、状态与 API 消费 |
+| 6. 桌面 | [`desktop/`](desktop/) · [`frontend/src/desktop.ts`](frontend/src/desktop.ts) | Electron 桌面连接与 Vue 校园界面；无 Web 应用入口 |
 
 数据库、缓存、配置和文件存储是公共支撑，不是每次请求都要顺序经过的第 7 壳。
 

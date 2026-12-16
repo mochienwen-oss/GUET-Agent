@@ -4,20 +4,20 @@
       <button
         type="button"
         class="step-btn"
-        :disabled="week <= 1"
+        :disabled="!maxWeek || week <= 1"
         :aria-label="$t('campus.table.weekPrev')"
         :title="$t('campus.table.weekPrev')"
         @click="emit('shift', -1)"
       >
         <Icon name="chevronLeft" :size="14" />
       </button>
-      <span class="week-label tabular">
+      <slot name="week" :week="week" :max-week="maxWeek"><span class="week-label tabular">
         {{ maxWeek ? $t('campus.table.weekOf', { week, total: maxWeek }) : $t('campus.table.weekOnly', { week }) }}
-      </span>
+      </span></slot>
       <button
         type="button"
         class="step-btn"
-        :disabled="week >= maxWeek"
+        :disabled="!maxWeek || week >= maxWeek"
         :aria-label="$t('campus.table.weekNext')"
         :title="$t('campus.table.weekNext')"
         @click="emit('shift', 1)"
@@ -49,6 +49,7 @@
       <select
         v-if="semesters?.length"
         class="sem-select"
+        :id="semesterSelectId"
         :value="semesterId"
         :disabled="syncing"
         :aria-label="$t('campus.table.semesterAria')"
@@ -60,6 +61,7 @@
       <button
         type="button"
         class="step-btn"
+        :id="syncId"
         :disabled="syncing"
         :title="syncing ? $t('campus.table.syncing') : $t('campus.table.sync')"
         :aria-label="syncing ? $t('campus.table.syncing') : $t('campus.table.sync')"
@@ -76,13 +78,15 @@
 import Icon from '@/components/common/Icon.vue'
 import type { CourseSemester } from '@/features/campus/api'
 
-defineProps<{
+const props = defineProps<{
   week: number
   maxWeek: number
   currentWeek: number
   showWeekend: boolean
   syncing: boolean
+  syncId?: string
   semesterId?: number
+  semesterSelectId?: string
   semesters?: CourseSemester[]
 }>()
 
@@ -95,8 +99,10 @@ const emit = defineEmits<{
 }>()
 
 function onSelect(e: Event) {
-  const val = Number((e.target as HTMLSelectElement).value)
-  if (Number.isFinite(val)) emit('changeSemester', val)
+  const select = e.target as HTMLSelectElement
+  const val = Number(select.value)
+  if (props.semesterSelectId && props.semesterId !== undefined) select.value = String(props.semesterId)
+  if (Number.isFinite(val) && val !== props.semesterId) emit('changeSemester', val)
 }
 </script>
 

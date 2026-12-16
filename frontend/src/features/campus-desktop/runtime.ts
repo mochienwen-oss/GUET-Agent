@@ -1,0 +1,143 @@
+import { readonly, shallowRef } from 'vue'
+
+export interface CampusStatus {
+  configured: boolean
+  authAvailable: boolean
+  publicAvailable: boolean
+  authenticated: boolean
+  state: 'unconfigured' | 'guest' | 'authenticated' | 'expired' | 'offline'
+  name?: string
+  authOrigin?: string
+  serviceMode?: 'real-school' | 'synthetic-school'
+}
+export type Scope = 'public' | 'school'
+export type CampusLoginReason = 'first' | 'logout' | 'expired' | 'relogin'
+type PublicOperation = 'status' | 'challenge' | 'signIn' | 'requestCode' | 'verifyCode' | 'cancelChallenge' | 'signOut'
+export type Operation = PublicOperation | 'courseTable' | 'syncCourseTable' | 'capabilities' | 'chatTurn'
+  | 'portalOverview' | 'portalTodos' | 'portalBulletins' | 'portalNotifications' | 'portalMfaStart' | 'portalMfaVerify'
+  | 'emailSettings' | 'saveEmailSettings' | 'emailDeliveries' | 'previewEmail' | 'simulateEmail'
+  | 'openPortalItem' | 'requestEmailVerification' | 'verifyEmail' | 'profileIdentity' | 'updateProfileName'
+const publicOperations = new Set<Operation>(['status', 'challenge', 'signIn', 'requestCode', 'verifyCode', 'cancelChallenge', 'signOut'])
+
+type Reply =
+  | {ok: true; value: unknown}
+  | {ok: false; error?: {code?: string}}
+
+type DesktopSurface = Window & {
+  guetCampus?: {request(op: Operation, args: Record<string, unknown>): Promise<Reply>}
+}
+
+export class CampusRequestError extends Error {
+  readonly code: string
+  constructor(code: string) {
+    super(code)
+    this.name = 'CampusRequestError'
+    this.code = code
+  }
+}
+const blank: CampusStatus = {configured: false, authAvailable: false, publicAvailable: false, authenticated: false, state: 'unconfigured'}
+const status = shallowRef<CampusStatus>(blank)
+const scope = shallowRef<Scope | null>(null)
+const epoch = shallowRef(0)
+const reason = shallowRef<CampusLoginReason>('first')
+let boot: Promise<void> | undefined
+function desktop() { return window as DesktopSurface }
+export const campusStatus = readonly(status)
+export const campusScope = readonly(scope)
+export const campusEpoch = readonly(epoch)
+export const campusLoginReason = readonly(reason)
+
+const invalidSessionCodes=new Set(['401','reauth_required','unauthorized','auth_required','session_expired','sign_in_required','authentication_required','session_invalid','invalid_session'])
+export const isCampusSessionInvalid=(code:string)=>invalidSessionCodes.has(code)
+export async function campusRequest<T>(op: Operation, args: Record<string, unknown> = {}): Promise<T> {
+  const personal = !publicOperations.has(op)
+  if(personal&&(scope.value!=='school'||!status.value.authenticated||!status.value.serviceMode)){
+    throw new CampusRequestError('sign_in_required')
+  }
+  const bridge = desktop().guetCampus
+  if (!bridge) {
+    if (op === 'status') return {...blank} as T
+    throw new CampusRequestError('server_unconfigured')
+  }
+  const ticket=epoch.value
+  let reply: Reply
+  try { reply = await bridge.request(op, args) }
+  catch { throw new CampusRequestError('client_unavailable') }
+  if(personal&&ticket!==epoch.value)throw new CampusRequestError('cancelled')
+  if (reply?.ok === true) return reply.value as T
+  const code = reply?.error?.code
+  // Portal reauthentication and field-level email errors do not expire
+  // the campus session. Only the explicit school-session error codes do.
+  if(personal&&typeof code==='string'&&isCampusSessionInvalid(code))void leaveCampus('expired')
+  throw new CampusRequestError(typeof code === 'string' && /^[a-z_0-9]{1,48}$/.test(code) ? code : 'client_unavailable')
+}
+
+function switchScope(next: Scope | null) {
+  if (next === scope.value) return
+  scope.value = next
+  epoch.value++
+}
+
+export async function refreshCampusStatus() {
+  const ticket=epoch.value
+  const source = await campusRequest<CampusStatus>('status')
+  if(ticket!==epoch.value)return status.value
+  const serviceMode=source?.serviceMode==='real-school'||source?.serviceMode==='synthetic-school'?source.serviceMode:undefined
+  if(scope.value==='school'&&(!serviceMode||source?.authenticated!==true||!['authenticated','offline'].includes(source.state))){
+    await leaveCampus('expired')
+    return status.value
+  }
+  status.value = {
+    configured: Boolean(serviceMode&&source?.configured===true),
+    ...(serviceMode?{serviceMode}:{}),
+    authAvailable: Boolean(serviceMode&&source?.authAvailable===true),
+    publicAvailable: false,
+    authenticated: Boolean(serviceMode&&source?.authenticated===true&&(source.state==='authenticated'||source.state==='offline')),
+    state: ['guest', 'authenticated', 'expired', 'offline'].includes(source?.state) ? source.state : 'unconfigured',
+    ...(serviceMode&&source?.authenticated===true && typeof source?.name === 'string' ? {name: source.name.slice(0, 80)} : {}),
+    ...(typeof source?.authOrigin === 'string' && /^https:\/\/[^/?#@\s]+$/.test(source.authOrigin) ? {authOrigin: source.authOrigin} : {}),
+  }
+  return status.value
+}
+
+export function initializeCampus(): Promise<void> {
+  return boot ??= (async () => {
+    try {
+      const initial = await refreshCampusStatus()
+      if (initial.authenticated) {
+        switchScope('school')
+      } else {
+        if (initial.state === 'expired') reason.value = 'expired'
+        switchScope('public')
+      }
+    } catch {
+      status.value = {...blank, state: 'offline'}
+      switchScope('public')
+    }
+  })()
+}
+
+export function enterGuestCampus() {
+  if (scope.value !== 'school') switchScope('public')
+}
+export async function enterSchoolCampus() {
+  const checked = await refreshCampusStatus()
+  if (!checked.authenticated) return false
+  reason.value = 'first'
+  switchScope('school')
+  return true
+}
+
+export async function leaveCampus(why: Exclude<CampusLoginReason, 'first'>) {
+  // A delayed school failure must not invalidate an already-public view.
+  if (scope.value !== 'school') return
+  reason.value = why
+  switchScope('public')
+  const {name: _name, ...previous} = status.value
+  status.value = {...previous, authenticated: false, state: why === 'expired' ? 'expired' : previous.configured ? 'guest' : 'unconfigured'}
+  // On expiration, the native adapter already discarded the session. Logout
+  // clears the local session even if revocation could not reach the server.
+  if (why !== 'expired') {
+    void campusRequest('signOut').catch(()=>{ /* the native client clears locally before revocation */ })
+  }
+}

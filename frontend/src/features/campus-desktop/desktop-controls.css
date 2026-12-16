@@ -1,0 +1,102 @@
+/* Desktop renderer only. Applies to teleported dialogs as well as routed controls.
+   Keep sizing and hit areas stable; never animate the native popup or the bell glyph here. */
+body[data-campus-desktop] {
+  --control-in: 90ms;
+  --control-out: 160ms;
+  --control-press-y: 1px;
+  --control-ink: color-mix(in srgb, currentColor 17%, transparent);
+}
+body[data-campus-desktop] :is(button, a[href], summary, select, input:is([type=radio],[type=checkbox]), [role=button]):not(:disabled,[aria-disabled=true],[aria-busy=true],.is-loading,.campus-chat-scrim,#campus-notification-bell) {
+  transition: background-color var(--control-out) var(--ease), border-color var(--control-out) var(--ease),
+    color var(--control-out) var(--ease), box-shadow var(--control-out) var(--ease),
+    transform var(--control-out) var(--ease);
+}
+body[data-campus-desktop] :is(button, a[href], summary, [role=button]):not(:disabled,[aria-disabled=true],[aria-busy=true],.is-loading,.campus-chat-scrim,#campus-notification-bell,.window-button,.bell-scroll .row):active {
+  transform: translateY(var(--control-press-y));
+  box-shadow: inset 0 0 0 1px var(--control-ink);
+  transition-duration: var(--control-in);
+}
+body[data-campus-desktop] :is(select,input:is([type=radio],[type=checkbox])):not(:disabled,[aria-disabled=true],[aria-busy=true]):active {
+  box-shadow: 0 0 0 2px var(--control-ink);
+  transition-duration: var(--control-in);
+}
+body[data-campus-desktop] :is(.window-button, .bell-scroll .row):not(:disabled,[aria-disabled=true],[aria-busy=true]):active {
+  box-shadow: inset 0 0 0 1px var(--control-ink);
+  transition-duration: var(--control-in);
+}
+body[data-campus-desktop] .window-button > svg { transition: scale var(--control-out) var(--ease); }
+body[data-campus-desktop] .window-button:not(:disabled,[aria-disabled=true]):active > svg { scale: .88; }
+body[data-campus-desktop] :is(button, a[href], summary, select, input:is([type=radio],[type=checkbox]), [role=button]):not(:disabled,[aria-disabled=true],.campus-chat-scrim):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+body[data-campus-desktop] .window-button:focus-visible { outline-offset: -4px; }
+body[data-campus-desktop] :is(.bell-scroll,.desktop-grid) { scrollbar-gutter: stable; scrollbar-width: thin; }
+body[data-campus-desktop] .campus-chat-composer:focus-within { border-color: var(--accent-border); }
+body[data-campus-desktop] :is(.choice,.bell-refresh-pref):focus-within { color: var(--text); }
+@media (hover: hover) and (pointer: fine) {
+  body[data-campus-desktop] :is(#campus-schedule select, .bell-tabs button, .campus-chat-source-toggle):not(:disabled,[aria-disabled=true],[aria-busy=true]):hover {
+    border-color: var(--accent-border);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+  body[data-campus-desktop] :is(summary,.desktop-profile-link):hover { text-decoration: underline; text-underline-offset: .2em; }
+}
+@media (hover: none) {
+  body[data-campus-desktop] .window-button--close:hover:not(:active,:focus-visible) {
+    color: inherit !important; background: transparent !important;
+  }
+  body[data-campus-desktop] .campus-bell-button:hover:not(:active,:focus-visible,[aria-expanded=true]) {
+    color: var(--text-muted); background: var(--surface-2); border-color: var(--border); box-shadow: none;
+  }
+  body[data-campus-desktop] .bell-tabs button:hover:not(:active,:focus-visible,[aria-selected=true]) {
+    background: transparent; color: var(--text-muted);
+  }
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  body[data-campus-desktop] { --control-in: 0ms; --control-out: 0ms; --control-press-y: 0px; }
+  body[data-campus-desktop] :is(button,a[href],summary,[role=button]):not(#campus-notification-bell):active { transform: none; }
+  body[data-campus-desktop] .window-button:active > svg { scale: none; }
+}
+@media (forced-colors: active) {
+  body[data-campus-desktop] :is(button,a[href],summary,select,input,[role=button]):focus-visible {
+    outline-color: Highlight;
+  }
+  body[data-campus-desktop] :is(button,a[href],summary,[role=button]):not(:disabled,[aria-disabled=true]):active {
+    outline: 2px solid Highlight; outline-offset: -3px;
+  }
+}
+
+/* Active markers take the short path between actual selections, independent of the button press. */
+body[data-campus-desktop] .campus-chat-primary-nav { position: relative; isolation: isolate; }
+body[data-campus-desktop] .campus-chat-primary-nav::before {
+  content: ''; position: absolute; inset-block-start: 6px; inset-inline-start: 0;
+  width: 4px; height: 26px; background: var(--accent); border-radius: var(--radius-pill);
+  transform: translateY(calc(var(--desktop-nav-index,0) * 42px)); opacity: 0; pointer-events: none;
+  transition: transform 340ms cubic-bezier(.22,.7,.29,1), opacity 180ms var(--ease); z-index: 2;
+}
+body[data-campus-desktop] .campus-chat-primary-nav[data-selection=true]::before { opacity: 1; }
+body[data-campus-desktop] .campus-chat-history-list[data-history-open=true] {
+  animation: desktop-history-open 280ms cubic-bezier(.19,.64,.3,1) both;
+}
+@keyframes desktop-history-open{
+  from{opacity:.46;clip-path:inset(0 0 42% 0);translate:0 -7px}
+  to{opacity:1;clip-path:inset(0);translate:0 0}
+}
+body[data-campus-desktop] .bell-tabs{position:relative}
+body[data-campus-desktop] .bell-tabs::after{
+  content:'';position:absolute;z-index:2;pointer-events:none;
+  height:3px;inset-block-end:4px;inset-inline-start:15%;
+  width:20%;background:var(--accent);border-radius:999px;
+  transform:translateX(0);transition:transform 340ms cubic-bezier(.22,.7,.29,1)
+}
+body[data-campus-desktop] .bell-tabs[data-tab=todos]::after{transform:translateX(250%)}
+body[data-campus-desktop] .bell-tab-content-motion{min-width:0}
+@media(prefers-reduced-motion:reduce),(forced-colors:active){
+  body[data-campus-desktop] .campus-chat-primary-nav::before,body[data-campus-desktop] .bell-tabs::after{transition:none}
+  body[data-campus-desktop] .campus-chat-history-list[data-history-open=true]{animation:none}
+}
+@media(forced-colors:active){
+  body[data-campus-desktop] .campus-chat-primary-nav::before,body[data-campus-desktop] .bell-tabs::after{background:Highlight;forced-color-adjust:none}
+}
+
+body[data-campus-desktop] .campus-chat-send-motion{display:grid;place-items:center;pointer-events:none}

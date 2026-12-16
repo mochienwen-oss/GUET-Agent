@@ -1,5 +1,4 @@
 """FastAPI 应用装配、HTTP 异常处理及前端静态托管。"""
-import os
 
 from core import platform_boot  # noqa: F401 — 必须在任何 SQLAlchemy 导入之前
 
@@ -7,11 +6,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.errors import ApiError
-from core.paths import PROJECT_ROOT
 from core.config import settings
 from application.lifespan import lifespan
 from artifacts import routes as files_router
@@ -64,27 +60,3 @@ app.include_router(portal_router.router, prefix="/api", tags=["portal"])
 app.include_router(email_notifications.router, prefix="/api", tags=["email-notifications"])
 app.include_router(admin_router.router, prefix="/api/admin", tags=["admin"])
 app.include_router(admin_review.router, prefix="/api/admin/review", tags=["review"])
-
-
-# 生产模式：若前端已构建（frontend/dist 存在），由后端同端口托管静态页面
-_DIST = str(PROJECT_ROOT / "frontend" / "dist")
-if os.path.isdir(_DIST):
-    class SPAStaticFiles(StaticFiles):
-        # SPA history 路由：找不到的路径回退到 index.html，避免刷新子页面 404。
-        # index.html 一律 no-cache：打包产物带内容哈希可以长缓存，
-        # 但入口文件若被浏览器缓存，会一直引用旧 bundle，用户看到"改了没生效"。
-        async def get_response(self, path, scope):
-            try:
-                response = await super().get_response(path, scope)
-            except StarletteHTTPException as exc:
-                if exc.status_code == 404 and not path.startswith("api"):
-                    response = await super().get_response("index.html", scope)
-                else:
-                    raise
-            if getattr(response, "path", "").endswith("index.html"):
-                response.headers["Cache-Control"] = "no-cache"
-            return response
-
-    app.mount("/", SPAStaticFiles(directory=_DIST, html=True), name="static")
-
-

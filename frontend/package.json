@@ -4,10 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc && vite build --emptyOutDir false",
-    "preview": "vite preview",
-    "typecheck": "vue-tsc --noEmit"
+    "build": "npm run build:desktop",
+    "typecheck": "vue-tsc --noEmit",
+    "build:desktop": "vue-tsc --noEmit && vite build --config vite.desktop.config.ts"
   },
   "dependencies": {
     "@vueuse/core": "^13.9.0",

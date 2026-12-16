@@ -1,0 +1,81 @@
+.campus-login { height:100dvh; min-width:0; display:flex; flex-direction:column; overflow:hidden; background:var(--bg); color:var(--text); }
+.campus-login--embedded { flex:1 1 auto; width:100%; height:100%; min-height:0; }
+.campus-login--embedded .campus-login__body { padding-inline:clamp(12px,3vw,32px); }
+.campus-login__chrome { display:flex; align-items:stretch; justify-content:space-between; gap:12px; flex:none; height:38px; border-bottom:1px solid var(--border); background:var(--surface); -webkit-app-region:drag; }
+.campus-login__chrome > span { display:flex; align-items:center; gap:7px; padding-left:14px; font-size:12px; font-weight:560; color:var(--text-muted); }
+.campus-login__body {
+  flex:1; min-height:0; overflow:auto; scrollbar-width:thin;
+  display:grid; align-items:safe center; justify-items:center;
+  padding:clamp(19px,5vh,48px) clamp(16px,4vw,40px);
+  background:var(--bg);
+}
+.campus-login__sheet {
+  box-sizing:border-box; width:min(100%,416px); min-width:0;
+  padding:24px 28px; border:1px solid var(--border);
+  border-radius:var(--radius-2xl,18px); background:var(--surface);
+  box-shadow:var(--shadow-xs);
+}
+.campus-login__intro { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; }
+.campus-login__mark { display:grid; place-items:center; width:44px; height:44px; flex:none; border-radius:12px; background:var(--brand-navy); }
+.campus-login h1 { margin:0; font-size:24px; font-weight:620; line-height:1.3; }
+.campus-login__lede { width:100%; color:var(--text-muted); font-size:13px; margin:0; line-height:1.55; }
+.campus-login__form { display:grid; gap:12px; }
+.campus-login__form :deep(.input) { height:44px; min-width:0; }
+.campus-login__form :deep(.input__el) { font-size:14px; }
+/* AppInput owns the associated real label; the transparent placeholder only
+   supplies the blank selector. Chromium autofill uses the same floating state. */
+.campus-login__form :deep(.input__field) {
+  --floating-font:14px;
+  --floating-active-top:0px;
+}
+.campus-login__form :deep(.input__el:is(:focus,:not(:placeholder-shown),:autofill,:-webkit-autofill) ~ .floating-field__label) {
+  top:var(--floating-active-top);
+  padding-inline:4px;
+  background:var(--floating-bg,var(--surface));
+  transform:translate(-4px,-50%) scale(.84);
+}
+.campus-login__form :deep(.input__el:is(:autofill,:-webkit-autofill)) {
+  -webkit-text-fill-color:var(--text);
+  box-shadow:0 0 0 999px var(--floating-bg,var(--surface)) inset;
+  caret-color:var(--text);
+}
+.campus-login__form :deep(.input__el:focus ~ .floating-field__label) { color:var(--accent-ink); }
+.campus-login__form :deep(.input__el:disabled ~ .floating-field__label) { cursor:default; }
+.campus-login__pair { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:center; }
+
+.campus-login__error,.campus-login__status,.campus-login__verify { font-size:13px; line-height:1.5; margin:0; }
+.campus-login__error { color:var(--danger); overflow-wrap:anywhere; }
+.campus-login__status { display:flex; align-items:flex-start; gap:7px; color:var(--text-muted); }
+.campus-login__status svg { flex:none; margin-top:1px; }
+#desktop-login-unavailable { padding:8px 9px; margin-bottom:10px; border-radius:var(--radius-md); border:1px solid var(--border); background:var(--surface); }
+.campus-login__verify { color:var(--text-muted); }
+.campus-login__captcha { display:grid; place-items:center; height:43px; width:88px; border:1px solid var(--border); border-radius:var(--radius-md); color:var(--text-muted); background:var(--surface); overflow:hidden; cursor:pointer; }
+.campus-login__captcha img { max-width:100%; max-height:100%; object-fit:contain; }
+.campus-login__reveal { display:grid; place-items:center; width:30px; height:30px; border-radius:var(--radius-sm); color:var(--text-faint); cursor:pointer; }
+.campus-login__reveal:hover,.campus-login__captcha:hover { background:var(--surface-2); }
+.campus-login__text-action { justify-self:center; display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:30px; font:inherit; font-size:13px; color:var(--accent-ink); padding:3px 6px; border-radius:var(--radius-sm); cursor:pointer; }
+.campus-login__text-action:hover { background:var(--accent-soft); }
+.campus-login :is(.campus-login__text-action,.campus-login__reveal,.campus-login__captcha):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.campus-login button:disabled { cursor:default; }
+.campus-login__foot { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; margin-top:12px; }
+.campus-login__privacy { font-size:12px; color:var(--text-muted); }
+.campus-login__privacy { display:flex; align-items:center; gap:8px; margin:12px 0 0; padding-top:12px; border-top:1px solid var(--border); }.campus-login__privacy svg{flex:none}
+@media (max-height:620px) {
+  .campus-login__body { padding-block:14px; }
+  .campus-login__sheet { padding-block:19px 16px; }
+  .campus-login__intro { margin-bottom:16px; }
+  .campus-login__privacy { margin-top:12px; }
+}
+@media (max-width:340px) { .campus-login__body { padding-inline:12px; } .campus-login__sheet { padding-inline:15px; } .campus-login__captcha { width:69px; } }
+.campus-login__recipient { display:flex; align-items:flex-start; gap:8px; font-size:13px; margin:0 0 12px; color:var(--text-muted); overflow-wrap:anywhere; }
+.campus-login__recipient svg {flex:none;margin-top:1px}.campus-login__recipient b{color:var(--accent-ink);font-weight:550}
+
+/* Effects are painted inside existing hit boxes; neither credentials nor buttons are cloned. */
+.campus-login__stage{display:grid;gap:12px;min-width:0}
+.campus-login__command,.campus-login__code-action{position:relative;min-width:0;isolation:isolate}
+.campus-login__trace-clip{position:absolute;inset:0;border-radius:var(--radius-md);overflow:hidden;pointer-events:none}
+.campus-login__command-trace{position:absolute;z-index:1;bottom:3px;left:0;width:35%;height:4px;
+ opacity:0;background:#e2efff;box-shadow:0 -1px 0 #afcbe8;border-radius:0 2px 2px 0;pointer-events:none}
+.campus-login__code-action :deep(.btn){min-height:34px}
+.campus-login__code-trace{position:absolute;right:1px;bottom:0;display:grid;place-items:center;width:17px;height:17px;
+ color:var(--brand-navy);opacity:0;pointer-events:none;background:var(--surface);border-radius:4px}

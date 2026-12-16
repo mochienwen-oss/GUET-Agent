@@ -1,0 +1,220 @@
+.campus-desktop-app,.campus-desktop-content{height:100dvh;min-height:0;min-width:0}
+/* Let Chromium paint and warm the live layers before moving the opening panels.
+   The covering scene stays essentially opaque (.999); the live shell stays inert
+   and hidden to accessibility until the final handoff. */
+.campus-desktop-content[aria-hidden="true"]{pointer-events:none}
+
+.campus-startup {
+  --intro-assemble: 840ms;
+  --intro-transfer: 695ms;
+  --intro-paper: #f3f6fa;
+  --intro-ink: #173662;
+  --intro-rule: #94adc5;
+  --intro-glass: #dce8f3;
+  --intro-ease: cubic-bezier(.21,.73,.25,1);
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  pointer-events: none;
+  overflow: hidden;
+  isolation: isolate;
+  opacity: .999;
+}
+.intro-field,.intro-page,.intro-scene{position:absolute;inset:0;overflow:hidden}
+.intro-field{z-index:0}
+.intro-page{background:var(--intro-paper)}
+.intro-page--left{inset-inline-end:49.75%;border-inline-end:1px solid #e2e9f2}
+.intro-page--right{inset-inline-start:49.75%}
+.intro-scene{z-index:1}
+.intro-map {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: min(610px, 90vw, 154dvh);
+  height: auto;
+  overflow: visible;
+  transform: translate(-50%,-50%);
+  opacity: 0;
+}
+.intro-map__paper{fill:#f8fafc;stroke:#d2ddeb}
+.intro-map__grid{fill:url(#campus-intro-blueprint);opacity:.68}
+.intro-map__axes{fill:none;stroke:#a2b9cf;stroke-width:1;opacity:.68}
+.intro-map__fine{fill:none;stroke:#7697b9;stroke-width:1.15;stroke-linejoin:round;opacity:.79}
+.intro-map__edge{fill:none;stroke:#295386;stroke-width:2.3}
+.intro-map__ribbon,.intro-map__signal{transform-box:fill-box;transform-origin:center}
+.intro-map__signal{fill:#35679c}
+.intro-map__paper,.intro-map__grid,.intro-map__axes,.intro-map__fine,.intro-map__edge{vector-effect:non-scaling-stroke}
+.campus-startup__mark {
+  position:absolute;
+  z-index:2;
+  left:50%;
+  top:50%;
+  display:grid;
+  width:86px;
+  height:86px;
+  place-items:center;
+  transform:translate(-50%,-50%);
+}
+.intro-seal{position:absolute;inset:0;overflow:hidden;border-radius:22px;background:var(--intro-ink);border:1px solid #264875}
+.intro-seal::before {
+  content:"";
+  position:absolute;
+  inset:0;
+  background:linear-gradient(137deg,#305b89 0 35%,#244c79 35% 61%,transparent 61% 100%);
+  opacity:.64;
+}
+.intro-seal::after {
+  content:"";
+  position:absolute;
+  inset:5px;
+  border:1px solid #819dbb;
+  border-radius:16px;
+  opacity:.55;
+}
+.intro-mark-light,.intro-mark-ink{position:absolute;inset:0;display:grid;place-items:center}
+.intro-mark-ink{opacity:0}
+.intro-word {
+  position:absolute; left:50%; top:calc(50% + 68px);
+  width:max-content; max-width:calc(100% - 44px);
+  transform:translateX(-50%); display:flex; align-items:center; gap:9px;
+  color:var(--intro-ink); white-space:nowrap; opacity:0;
+}
+.intro-word strong{font-size:clamp(15px,2.45vw,20px);font-weight:640;line-height:1.25}
+.intro-word small{font-size:12px;font-weight:610;letter-spacing:.12em;color:#4f6b8d}
+.intro-word span{width:12px;height:1px;background:#7394b5;flex:none}
+.intro-skip{
+  z-index:3;position:absolute;inset-inline-end:clamp(12px,3vw,30px);
+  inset-block-end:max(clamp(12px,3vw,30px),env(safe-area-inset-bottom));
+  min-height:40px;padding:0 12px;border-radius:8px;background:#f9fbff;
+  border:1px solid #c3d0e0;font:inherit;font-size:13px;color:#2b4a73;pointer-events:auto;cursor:pointer;
+}
+.intro-skip:focus-visible{outline:2px solid #275a9b;outline-offset:2px}
+.intro-skip:hover{background:#eaf2fb}
+.campus-startup[data-startup-phase="pending"] .campus-startup__mark{transform:translate(-50%,-50%) scale(.78);opacity:.81}
+
+.campus-startup[data-startup-phase="playing"]{animation:campus-startup-build var(--intro-assemble) linear both}
+.campus-startup[data-startup-phase="playing"] .intro-map{animation:intro-map-open var(--intro-assemble) var(--intro-ease) both}
+.campus-startup[data-startup-phase="playing"] .intro-map__ribbon--west{animation:intro-west var(--intro-assemble) var(--intro-ease) both}
+.campus-startup[data-startup-phase="playing"] .intro-map__ribbon--east{animation:intro-east var(--intro-assemble) var(--intro-ease) both}
+.campus-startup[data-startup-phase="playing"] .intro-map__signal{animation:intro-trace var(--intro-assemble) var(--intro-ease) both}
+.campus-startup[data-startup-phase="playing"] .campus-startup__mark{animation:intro-stamp var(--intro-assemble) var(--intro-ease) both}
+.campus-startup[data-startup-phase="playing"] .intro-word{animation:intro-title var(--intro-assemble) var(--intro-ease) both}
+@keyframes campus-startup-build{from,to{opacity:.999}}
+@keyframes intro-map-open{
+  0%{opacity:0;transform:translate(-50%,-50%) scale(.86,.83)}
+  25%{opacity:.86}
+  76%,100%{opacity:1;transform:translate(-50%,-50%) scale(1)}
+}
+@keyframes intro-west{0%{opacity:.08;transform:translateX(-52px)}68%,100%{opacity:1;transform:none}}
+@keyframes intro-east{0%,6%{opacity:.05;transform:translateX(52px)}74%,100%{opacity:1;transform:none}}
+@keyframes intro-trace{0%,26%{opacity:0;transform:translateX(-19px)}76%,100%{opacity:1;transform:none}}
+@keyframes intro-stamp{
+  0%{opacity:.81;transform:translate(-50%,-50%) scale(.78)}
+  49%,100%{opacity:1;transform:translate(-50%,-50%) scale(1)}
+}
+@keyframes intro-title{
+  0%,30%{opacity:0;transform:translate(-50%,7px)}
+  72%,100%{opacity:1;transform:translate(-50%,0)}
+}
+
+.campus-startup[data-startup-phase="transition"]{animation:campus-startup-scene var(--intro-transfer) linear both}
+.campus-startup[data-startup-phase="transition"] .intro-page--left{animation:intro-expose-west var(--intro-transfer) var(--intro-ease) both}
+.campus-startup[data-startup-phase="transition"] .intro-page--right{animation:intro-expose-east var(--intro-transfer) var(--intro-ease) both}
+.campus-startup[data-startup-phase="transition"] .intro-map{animation:intro-map-fold var(--intro-transfer) var(--intro-ease) both}
+.campus-startup[data-startup-phase="transition"] .intro-word{animation:intro-title-leave var(--intro-transfer) var(--intro-ease) both}
+.campus-startup[data-startup-phase="transition"] .campus-startup__mark{animation:intro-dock var(--intro-transfer) var(--intro-ease) both}
+.campus-startup[data-startup-phase="transition"][data-anchor]:not([data-anchor="none"]) .intro-seal,
+.campus-startup[data-startup-phase="transition"][data-anchor]:not([data-anchor="none"]) .intro-mark-light{animation:intro-seal-lift var(--intro-transfer) ease both}
+.campus-startup[data-startup-phase="transition"][data-anchor]:not([data-anchor="none"]) .intro-mark-ink{animation:intro-ink-set var(--intro-transfer) ease both}
+.campus-startup[data-startup-phase="transition"] .intro-skip{animation:intro-title-leave 300ms ease both}
+@keyframes campus-startup-scene{from,to{opacity:1}}
+@keyframes intro-expose-west{0%,7%{transform:translateX(0)}100%{transform:translateX(-101%)}}
+@keyframes intro-expose-east{0%,12%{transform:translateX(0)}100%{transform:translateX(101%)}}
+@keyframes intro-map-fold{0%{opacity:1;transform:translate(-50%,-50%) scale(1)}68%,100%{opacity:0;transform:translate(-50%,-50%) scale(.91,.82)}}
+@keyframes intro-title-leave{0%{opacity:1}38%,100%{opacity:0;transform:translateY(5px)}}
+.campus-startup[data-startup-phase="transition"] .intro-word{animation-name:intro-type-away}
+@keyframes intro-type-away{0%{opacity:1;transform:translate(-50%,0)}43%,100%{opacity:0;transform:translate(-50%,5px)}}
+@keyframes intro-dock{
+  0%,7%{opacity:1;transform:translate(-50%,-50%) scale(1)}
+  89%{opacity:1;transform:translate(calc(-50% + var(--intro-dx,0px)),calc(-50% + var(--intro-dy,0px))) scale(var(--intro-scale,.84))}
+  100%{opacity:0;transform:translate(calc(-50% + var(--intro-dx,0px)),calc(-50% + var(--intro-dy,0px))) scale(var(--intro-scale,.84))}
+}
+@keyframes intro-seal-lift{0%,38%{opacity:1}79%,100%{opacity:0}}
+@keyframes intro-ink-set{0%,35%{opacity:0}79%,100%{opacity:1}}
+.campus-desktop-content[data-startup-phase="transition"] :deep(.campus-chat-sidebar) {
+  animation:intro-live-rail 660ms var(--intro-ease,cubic-bezier(.21,.73,.25,1)) both
+}
+.campus-desktop-content[data-startup-phase="transition"] :deep(.campus-chat-header) {
+  animation:intro-live-title 420ms cubic-bezier(.21,.73,.25,1) 100ms both
+}
+/* Let the mark clear the heading's line before the lettering arrives. */
+.campus-desktop-content[data-startup-phase="transition"] :deep(.campus-chat-welcome h2) {
+  animation:intro-live-word 258ms cubic-bezier(.21,.73,.25,1) 334ms both
+}
+.campus-desktop-content[data-startup-phase="transition"] :deep(.campus-chat-dock),
+.campus-desktop-content[data-startup-phase="transition"] :deep(.campus-login__sheet) {
+  animation:intro-live-surface 470ms cubic-bezier(.21,.73,.25,1) 135ms both
+}
+.campus-desktop-content[data-startup-phase="transition"][data-startup-anchor="home"] :deep(.campus-chat-welcome .logo),
+.campus-desktop-content[data-startup-phase="transition"][data-startup-anchor="rail"] :deep(.campus-chat-brand .logo) {
+  animation:intro-live-mark 175ms linear 515ms both
+}
+@keyframes intro-live-rail{from{opacity:.7;transform:translateX(-12px)}to{opacity:1;transform:none}}
+@keyframes intro-live-title{from{opacity:.5;transform:translateY(-5px)}to{opacity:1;transform:none}}
+@keyframes intro-live-word{from{opacity:0;transform:translateX(7px)}to{opacity:1;transform:none}}
+@keyframes intro-live-surface{from{opacity:.15;transform:translateY(12px)}to{opacity:1;transform:none}}
+@keyframes intro-live-mark{from{opacity:0}to{opacity:1}}
+.campus-startup[data-startup-phase="static"] .intro-word{opacity:1}
+@media(max-width:520px){
+  .intro-map{width:min(94vw,510px,168dvh)}
+  .campus-startup__mark{width:76px;height:76px}
+  .intro-seal{border-radius:18px}
+  .intro-seal::after{border-radius:13px}
+  .intro-word{top:calc(50% + 58px)}
+  .intro-skip{min-height:44px}
+}
+@media(max-height:450px) and (orientation:landscape){
+  .intro-map{width:min(83vw,130dvh)}
+  .intro-word{top:calc(50% + 55px)}
+}
+@media(prefers-reduced-motion:reduce){
+  .campus-startup,.campus-startup *,.campus-desktop-content[data-startup-phase="transition"] :deep(*){animation:none!important}
+  .campus-startup .intro-map{display:none}
+  .campus-startup[data-startup-phase="pending"] .campus-startup__mark{opacity:1;transform:translate(-50%,-50%)}
+  .campus-startup[data-startup-phase="transition"]{opacity:0}
+}
+.campus-startup-route-fallback{min-height:100%;display:grid;align-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--surface);color:var(--text)}
+.campus-startup-route-fallback h1,.campus-startup-route-fallback p{margin:0}.campus-startup-route-fallback h1{font-size:22px}.campus-startup-route-fallback p{font-size:13px;color:var(--text-muted)}
+.campus-startup-route-fallback button{min-height:36px;padding:0 12px;border:1px solid var(--border);border-radius:8px;color:var(--brand-navy);background:var(--surface-2);cursor:pointer}
+.campus-startup-route-fallback button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Let the scene warm the live surfaces before the feed; hold interaction until the two light paths settle. */
+.campus-startup[data-startup-phase="transition"][data-composer-handoff="live"] {
+  --intro-transfer:1010ms;
+}
+.campus-startup[data-composer-handoff="live"] .intro-skip{animation:refraction-skip var(--intro-transfer) linear both}
+@keyframes refraction-skip{0%,90%{opacity:1}100%{opacity:0}}
+/* The same spatial pass reveals these actual surfaces; do not animate them
+   independently underneath the mask or move their measured geometry. */
+.campus-desktop-content[data-composer-handoff="live"] :deep(.campus-chat-sidebar),
+.campus-desktop-content[data-composer-handoff="live"] :deep(.campus-chat-header),
+.campus-desktop-content[data-composer-handoff="live"] :deep(.campus-chat-welcome h2),
+.campus-desktop-content[data-composer-handoff="live"] :deep(.campus-chat-welcome .logo) {
+  animation:none;
+}
+/* In the light handoff the real dock only fades; its border never moves away
+   from the measured traces. The icon is the actual send control. */
+.campus-desktop-content[data-composer-handoff="live"] :deep(.campus-chat-dock){
+  animation:intro-live-composer-surface 400ms ease-out 85ms both
+}
+.campus-desktop-content[data-composer-handoff="live"] :deep(#campus-chat-send-motion){
+  animation:intro-live-composer-icon 94ms ease-out 751ms both
+}
+@keyframes intro-live-composer-surface{from{opacity:.33}to{opacity:1}}
+@keyframes intro-live-composer-icon{
+  0%,100%{filter:none;scale:1}
+  38%{filter:drop-shadow(0 0 3px #62b3df);scale:1.095}
+}
+@media(forced-colors:active){
+  .campus-desktop-content[data-composer-handoff="live"] :deep(#campus-chat-send-motion){animation:none}
+}

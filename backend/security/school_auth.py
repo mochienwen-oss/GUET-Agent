@@ -42,6 +42,14 @@ class SchoolAuthError(Exception):
     pass
 
 
+class ReauthChallengeExpired(SchoolAuthError):
+    pass
+
+
+class ReauthCodeRejected(SchoolAuthError):
+    pass
+
+
 def _allowed(url):
     parsed = urlparse(str(url))
     return parsed.scheme == 'https' and not parsed.username and not parsed.password and (parsed.hostname == 'guet.edu.cn' or
@@ -72,7 +80,7 @@ def _request(client, method, url, **kwargs):
 def _purge():
     now = time.monotonic()
     for key, value in list(_challenges.items()):
-        if value['expires'] <= now:
+        if value['expires'] <= now and not value.get('busy'):
             _challenges.pop(key)['client'].close()
 
 
@@ -198,7 +206,7 @@ def _reauth_params(html):
     return values
 
 
-def _submit_reauth(client, params, password='', code='', service=None, trust_device=False):
+def _submit_reauth(client, params, password='', code='', service=None, trust_device=False, *, retry_code=False):
     """完成 CAS 二次验证并换票。
 
     service 缺省仍是教务（保持登录链原样）；门户等其它系统显式传入页面里的
@@ -230,6 +238,10 @@ def _submit_reauth(client, params, password='', code='', service=None, trust_dev
         raise SchoolAuthError('学校二次验证返回格式异常') from exc
     if not isinstance(result, dict) or 'code' not in result:
         raise SchoolAuthError('学校二次验证返回格式异常')
+    # Only an explicit school rejection of a dynamic/TOTP code is retryable.
+    # Expired authorisation, ambiguous replies and transport errors are not.
+    if retry_code and result['code'] == 'reAuth_failed' and (kind in _DYNAMIC_TYPES or kind == '10'):
+        raise ReauthCodeRejected('学校二次验证码未通过，请重新输入')
     if result['code'] in ('reAuth_failed', 'reAuth_unauthorized'):
         raise SchoolAuthError('学校二次验证未通过，请检查验证信息并重新登录')
     # Like the school page, continue to CAS; only the final teaching-system
@@ -263,7 +275,7 @@ def send_reauth_code(challenge_id, username):
         _purge()
         item = _challenges.get(challenge_id)
         if not item or item.get('stage') != 'reauth' or item['username'] != username.strip():
-            raise SchoolAuthError('验证请求已失效，请重新登录')
+            raise ReauthChallengeExpired('验证请求已失效，请重新登录')
         if item.get('busy'):
             raise SchoolAuthError('验证请求正在处理中，请稍候')
         params = item['reauth']
@@ -364,23 +376,60 @@ def begin(username):
 
 
 def finish(challenge_id, username, password, captcha, reauth_code=''):
+    # Keep the legacy Web route's one-shot credential contract.
+    return _finish(challenge_id, username, password, captcha, reauth_code)
+
+
+def continue_reauth(challenge_id, username, code):
+    # Complete only the CAS session that already passed primary authentication.
+    return _finish(challenge_id, username, None, '', code, continuation=True)
+
+
+def cancel_challenge(challenge_id, username):
     with _lock:
         _purge()
-        current = _challenges.get(challenge_id)
-        if current and current.get('busy'):
+        item = _challenges.get(challenge_id)
+        if not item or item['username'] != username.strip() or item.get('busy'):
+            return
+        _challenges.pop(challenge_id)
+    item['client'].close()
+
+
+def clear_challenges():
+    # Used only by the isolated desktop host as it shuts down.
+    with _lock:
+        items = tuple(_challenges.values())
+        _challenges.clear()
+    for item in items:
+        item['client'].close()
+
+
+def _finish(challenge_id, username, password, captcha, reauth_code, *, continuation=False):
+    with _lock:
+        _purge()
+        item = _challenges.get(challenge_id)
+        if continuation and (not item or item['username'] != username.strip()
+                or item.get('stage') != 'reauth'
+                or not (item['reauth']['reAuthType'] in _DYNAMIC_TYPES or item['reauth']['reAuthType'] == '10')):
+            raise ReauthChallengeExpired('验证请求已失效，请重新登录')
+        if item and item.get('busy'):
             raise SchoolAuthError('验证请求正在处理中，请稍候')
-        item = _challenges.pop(challenge_id, None)
-    if not item:
-        raise SchoolAuthError('登录请求已失效，请重新获取验证码')
+        if not item:
+            raise SchoolAuthError('登录请求已失效，请重新获取验证码')
+        if continuation:
+            item['busy'] = True
+        else:
+            _challenges.pop(challenge_id)
     client = item['client']
     keep_client = False
+    retryable = False
     try:
-        if username.strip() != item['username'] or not password:
+        if username.strip() != item['username'] or (not continuation and not password):
             raise SchoolAuthError('登录信息已变更，请重新开始')
         if item.get('stage') == 'reauth':
             if not reauth_code.strip():
                 raise SchoolAuthError('请输入学校动态验证码')
-            login = _submit_reauth(client, item['reauth'], code=reauth_code)
+            login = _submit_reauth(client, item['reauth'], code=reauth_code, retry_code=continuation)
         else:
             if item['needed'] and not captcha.strip():
                 raise SchoolAuthError('请输入学校验证码')
@@ -447,7 +496,20 @@ def finish(challenge_id, username, password, captcha, reauth_code=''):
         except OSError:
             logger.warning('school_session_store_failed user=%s', item['username'])
         return item['username'], cookies
+    except ReauthCodeRejected:
+        if continuation and item['expires'] > time.monotonic():
+            retryable = True
+            raise
+        raise ReauthChallengeExpired('验证请求已失效，请重新登录') from None
     finally:
+        if continuation:
+            with _lock:
+                if _challenges.get(challenge_id) is item:
+                    if retryable:
+                        item['busy'] = False
+                        keep_client = True
+                    else:
+                        _challenges.pop(challenge_id)
         if not keep_client:
             client.close()
 

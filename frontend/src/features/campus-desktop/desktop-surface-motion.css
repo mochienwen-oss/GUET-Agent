@@ -1,0 +1,37 @@
+/* Desktop-only: shared Web dialogs keep their own transitions. */
+body[data-campus-desktop] .dlg-enter-active{transition:opacity 350ms linear}
+body[data-campus-desktop] .dlg-leave-active{transition:opacity 270ms linear;pointer-events:none;interactivity:inert}
+body[data-campus-desktop] .dlg-enter-active .dlg{
+  transition:none;animation:campus-dialog-rise 350ms cubic-bezier(.22,.65,.25,1) both;
+}
+body[data-campus-desktop] .dlg-leave-active .dlg{
+  transition:none;animation:campus-dialog-fold 270ms cubic-bezier(.33,0,.65,1) both;
+}
+@keyframes campus-dialog-rise {
+  0%{transform:translateY(27px) scale(.945);opacity:.52}
+  70%{transform:translateY(-3px) scale(1.008);opacity:1}
+  100%{transform:none;opacity:1}
+}
+@keyframes campus-dialog-fold {
+  from{transform:none;opacity:1}
+  to{transform:translateY(24px) scale(.953);opacity:.38}
+}
+/* The glyph responds at press; Electron still delivers the native action immediately. */
+body[data-campus-desktop] .window-button:not(:disabled):active > svg{transition-duration:80ms}
+body[data-campus-desktop] #desktop-window-minimize:active > svg{translate:0 3px}
+body[data-campus-desktop] #desktop-window-close:active > svg{rotate:13deg}
+body[data-campus-desktop] #desktop-window-maximize[data-maximized=true] > svg{
+  animation:campus-window-confirm 300ms cubic-bezier(.22,.65,.25,1) both;
+}
+@keyframes campus-window-confirm{
+  from{transform:translate(3px,2px) scale(.64)}
+  64%{transform:translate(-1px,-1px) scale(1.13)}
+  to{transform:none}
+}
+@media (prefers-reduced-motion:reduce),(forced-colors:active){
+  body[data-campus-desktop] :is(.dlg-enter-active,.dlg-leave-active,.dlg-enter-active .dlg,.dlg-leave-active .dlg){
+    animation:none;transition:none;transform:none
+  }
+  body[data-campus-desktop] .window-button:active>svg{rotate:none;translate:none;transition:none}
+  body[data-campus-desktop] #desktop-window-maximize[data-maximized=true]>svg{animation:none}
+}
