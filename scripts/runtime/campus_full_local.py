@@ -53,6 +53,11 @@ def isolated_app(origin, args):
         marks = connection.execute("SELECT nonce FROM public.desktop_runtime_stamp LIMIT 2").fetchall()
         if marks != [(conf["nonce"],)]:
             raise RuntimeError("desktop_database_not_verified")
+        if args.dashscope_probe:
+            tables = connection.execute(
+                "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='public' ORDER BY tablename").fetchall()
+            if tables != [("desktop_runtime_stamp",)]:
+                raise RuntimeError("dashscope_probe_requires_fresh_database")
     db = URL.create("postgresql+psycopg", username=conf["user"], password=conf["password"], host="127.0.0.1",
                     port=conf["port"], database=conf["database"], query={"sslmode": "disable"})
     local_url = db.render_as_string(hide_password=False)
@@ -72,8 +77,14 @@ def isolated_app(origin, args):
         from security import auth
         auth.SCHOOL_SESSION_SECONDS = args.session_seconds
     from application import desktop_full
+    probe = None
+    if args.dashscope_probe:
+        from llm.dashscope_probe import from_config
+        probe = from_config(_ROOT/"deploy/llm-api.json", args.dashscope_process_key, args.dashscope_key_file)
+        args.dashscope_process_key = None
     desktop_full.activate(origin, args.state_path,
-                          synthetic=args.synthetic_test, challenge_seconds=args.challenge_seconds, audit=args.audit)
+                          synthetic=args.synthetic_test, challenge_seconds=args.challenge_seconds,
+                          audit=args.audit, dashscope_probe=probe)
 
     from application.app import app
     if not getattr(app.state, "desktop_full", None):
@@ -90,6 +101,8 @@ def main():
     parser.add_argument("--minutes", type=int, default=60)
     parser.add_argument("--synthetic-test", action="store_true")
     parser.add_argument("--audit", action="store_true")
+    parser.add_argument("--dashscope-probe", action="store_true")
+    parser.add_argument("--dashscope-key-file", type=Path)
     parser.add_argument("--challenge-seconds", type=int, default=120)
     parser.add_argument("--session-seconds", type=int, default=259200)
     args = parser.parse_args()
@@ -103,7 +116,11 @@ def main():
     if (not args.synthetic_test and (args.audit or args.challenge_seconds != 120 or args.session_seconds != 259200)) or (
             not 1 <= args.challenge_seconds <= 600 or not 1 <= args.session_seconds <= 259200):
         parser.error("expiry overrides require synthetic mode")
-    # Never read a project .env or inherit a provider or outbound proxy credential.
+    if (args.dashscope_probe and not args.synthetic_test) or (args.dashscope_key_file and not args.dashscope_probe):
+        parser.error("one-shot DashScope probe requires synthetic school")
+    # Only the one named variable may be inherited, and only by the opted-in API process.
+    args.dashscope_process_key = os.environ.get("DASHSCOPE_API_KEY") if args.dashscope_probe else None
+    # The process never inherits a complete environment, any proxy, or other provider credentials.
     for name in tuple(os.environ):
         if name.upper() not in {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "PATH"}:
             del os.environ[name]
@@ -125,7 +142,8 @@ def main():
                 asyncio.run(base.serve(args.state_path, listener, args))
     except Exception as error:
         name = "" if not isinstance(error, ModuleNotFoundError) else " " + str(error.name or "")
-        print("GUET_FULL_LOCAL_STARTUP_FAILED " + type(error).__name__ + name, file=sys.stderr, flush=True)
+        safe = str(error) if type(error) is RuntimeError and re.fullmatch(r"dashscope_[a-z_]{1,48}",str(error)) else type(error).__name__
+        print("GUET_FULL_LOCAL_STARTUP_FAILED " + safe + name, file=sys.stderr, flush=True)
         raise SystemExit(1) from None
 
 

@@ -203,11 +203,12 @@ const {createFullChat,readChatStream}=require("./full-chat.cjs");
 
 function createCampusClient({
   fullBackend=process.env.GUET_CAMPUS_FULL_BACKEND==="1",
+  dashscopeProbe=process.env.GUET_CAMPUS_DASHSCOPE_PROBE==="1",
   serviceOrigin = process.env.GUET_CAMPUS_SERVICE_ORIGIN,
   expectedMode = process.env.GUET_CAMPUS_EXPECT_MODE ?? "real-school",
   fetchImpl = globalThis.fetch, timeoutMs = 15000, now = Date.now,
 } = {}) {
-  const origin=MODES.has(expectedMode)?parseOrigin(serviceOrigin):null;
+  const origin=MODES.has(expectedMode)&&(!dashscopeProbe||(fullBackend&&expectedMode==="synthetic-school"))?parseOrigin(serviceOrigin):null;
   const privateOps=new Set(),services=createServices(fail);
   const network=new Set();
   let login=null, pending=null, authGeneration=0, authOp=null, dead=false, offline=false, expired=false;
@@ -215,7 +216,7 @@ function createCampusClient({
   let serviceMode,healthProbe,portalMfaUntil=0,portalMfaBusy=false,mailPreview=null,mailVerification=null,emailVerificationBusy=false,currentTermScope=null;
 
   let chatAvailable=false;
-  const full=createFullChat({enabled:fullBackend,fail,services,withSession});
+  const full=createFullChat({enabled:fullBackend,dashscopeProbe,fail,services,withSession});
   async function withSession(fn, controller=new AbortController()){
     ensureLive();expireIfNeeded();
     const bound=login, generation=authGeneration;
@@ -239,7 +240,7 @@ function createCampusClient({
     expireIfNeeded();
     return {configured:!!origin,authAvailable:!!serviceMode,
       ...(origin?{authOrigin:origin}:{}),...(serviceMode?{serviceMode}:{}),
-      ...(fullBackend?{fullBackend:true,chatAvailable:!!serviceMode&&chatAvailable}:{}),
+      ...(fullBackend?{fullBackend:true,chatAvailable:!!serviceMode&&chatAvailable,...(dashscopeProbe&&serviceMode?{dashscopeProbe:true}:{})}:{}),
       authenticated:!!login&&!!serviceMode,state:!origin?"unconfigured":!serviceMode||offline?"offline":login?"authenticated":expired?"expired":"guest",
       ...(login?.name?{name:login.name}:{})};
   }
@@ -412,8 +413,8 @@ function createCampusClient({
         try {
           const {payload}=await send(origin+(fullBackend?"/api/desktop/health":PATHS.health),{method:"GET",wait:Math.min(timeoutMs,5000)});
           ensureLive();
-          if(Object.keys(payload).sort().join(",")!==(fullBackend?"mode,model,rag,schedule,school_auth,service,status":HEALTH_KEYS) ||
-              (fullBackend&&typeof payload.model!=="boolean") || payload.status!=="ok"
+          if(Object.keys(payload).sort().join(",")!==(fullBackend?(dashscopeProbe?"dashscope_probe,mode,model,rag,schedule,school_auth,service,status":"mode,model,rag,schedule,school_auth,service,status"):HEALTH_KEYS) ||
+              (fullBackend&&typeof payload.model!=="boolean") || (dashscopeProbe&&(payload.dashscope_probe!==true||payload.model!==true)) || payload.status!=="ok"
               || payload.service!==(fullBackend?"guet-full-desktop-v1":"guet-campus-mfa-086-preview") || payload.mode!==expectedMode
               || payload.rag!==false || payload.school_auth!==true || payload.schedule!==true)
             fail("service_mode_mismatch");

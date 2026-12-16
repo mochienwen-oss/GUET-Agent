@@ -7,12 +7,12 @@ const {readChatStream}=require("../src/full-chat.cjs");
 const origin="https://127.0.0.1:18443";
 const account="fixture-test";
 const token="2".repeat(64);
-function setup({model=true,hold=false,frames='data: {"content":"reply"}\r\n\r\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'}={}){
+function setup({model=true,hold=false,probe=false,advertisedProbe=false,expectedMode="synthetic-school",frames='data: {"content":"reply"}\r\n\r\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'}={}){
   const calls=[];
-  const client=createCampusClient({serviceOrigin:origin,fullBackend:true,expectedMode:"synthetic-school",fetchImpl:async(url,init)=>{
+  const client=createCampusClient({serviceOrigin:origin,fullBackend:true,dashscopeProbe:probe,expectedMode,fetchImpl:async(url,init)=>{
     const path=new URL(url).pathname;
     calls.push({path,init});
-    if(path==="/api/desktop/health")return Response.json({status:"ok",service:"guet-full-desktop-v1",mode:"synthetic-school",rag:false,school_auth:true,schedule:true,model});
+    if(path==="/api/desktop/health")return Response.json({status:"ok",service:"guet-full-desktop-v1",mode:"synthetic-school",rag:false,school_auth:true,schedule:true,model,...(advertisedProbe?{dashscope_probe:true}:{})});
     if(path==="/api/auth/school/challenge")return Response.json({challenge_id:"start",captcha_required:false,expires_in:120});
     if(path==="/api/auth/school/login")return Response.json({user:{role:"user",name:"Fixture",username:account},csrf_token:"a".repeat(64)},
       {headers:{"set-cookie":"sai_session="+token+"; Secure; HttpOnly; Path=/; Max-Age=259200"}});
@@ -99,4 +99,32 @@ test("first send creates history within the same invocation, then supports cance
   await result;
   assert.equal(events.length,2);
   assert.deepEqual(f.calls.filter(c=>["/api/conversations","/api/chat"].includes(c.path)).map(c=>c.path),["/api/conversations","/api/chat"]);
+});
+
+test("opt-in DashScope marker requires both expected synthetic mode and an exact handshake",async()=>{
+  const unauthorized=setup({advertisedProbe:true});
+  await assert.rejects(unauthorized.login(),{code:"service_mode_mismatch"});
+  const mismatch=setup({probe:true,expectedMode:"real-school",advertisedProbe:true});
+  assert.equal((await mismatch.client.status()).configured,false);
+  assert.equal(mismatch.calls.length,0);
+  for(const options of [{probe:true},{probe:true,advertisedProbe:true,model:false}]){
+    const f=setup(options);
+    await assert.rejects(f.login(),{code:"service_mode_mismatch"});
+    assert.equal(f.calls.some(c=>c.path.startsWith("/api/auth/")),false);
+  }
+});
+test("one-shot probe refuses non-exact prompts and retry before network, including after reset",async()=>{
+  const f=setup({probe:true,advertisedProbe:true});await f.login();
+  assert.equal((await f.client.status()).dashscopeProbe,true);
+  const [row]=await f.client.conversationList({});
+  const streamId="abcdefghijklmnop", fixed="\u8bf7\u53ea\u56de\u7b54\uff1a\u8fde\u63a5\u6210\u529f";
+  for(const args of [{text:fixed+" "},{text:"other"},{retryId:"untrusted"}]){
+    await assert.rejects(f.client.request("chatStream",{...args,id:row.id,streamId},()=>{}),{code:"request_rejected"});
+  }
+  await f.client.request("chatStream",{id:row.id,streamId,text:fixed},()=>{});
+  f.client.abandonRenderer();
+  await assert.rejects(f.client.request("chatStream",{streamId,text:fixed},()=>{}),{code:"request_rejected"});
+  const paths=f.calls.filter(c=>c.path==="/api/chat");
+  assert.equal(paths.length,1);
+  assert.equal(JSON.parse(paths[0].init.body).message,fixed);
 });

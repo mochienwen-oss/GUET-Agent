@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import shutil
@@ -33,10 +34,12 @@ PRIVATE_PARTS = {
     "document_assets", "tool_results", "dist-desktop", "release", ".stage", "__pycache__",
 }
 PRIVATE_EXT = {".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db", ".log"}
+PUBLIC_CA_PATH = "backend/llm/resources/certifi-2026.11.20.pem"
+PUBLIC_CA_SHA256 = "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1"
 
 
 def source(root: Path, dest: Path, version: str, commit: str, tree: str) -> None:
-    name = f"GUET-Campus-Full-{version}-source.zip"
+    name = f"GUET-Campus-DashScope-{version}-source.zip"
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         existing = Path(tmp) / "tree.zip"
         candidate = Path(tmp) / "source.zip"
@@ -48,7 +51,10 @@ def source(root: Path, dest: Path, version: str, commit: str, tree: str) -> None
                 if p.parts and p.parts[0] == "model":
                     omitted.append(entry.filename)
                     continue
-                if (set(p.parts) & PRIVATE_PARTS or p.suffix.lower() in PRIVATE_EXT
+                public_ca = p.as_posix() == PUBLIC_CA_PATH
+                if public_ca and sha256(src.read(entry)).hexdigest() != PUBLIC_CA_SHA256:
+                    raise RuntimeError("Public root CA bundle failed the upstream checksum")
+                if (set(p.parts) & PRIVATE_PARTS or (p.suffix.lower() in PRIVATE_EXT and not public_ca)
                         or (p.name.startswith(".env") and not p.name.endswith(".example"))
                         or p.name == "SOURCE-METADATA.json"):
                     raise RuntimeError(f"Do not distribute protected path {p}")
@@ -68,6 +74,9 @@ def source(root: Path, dest: Path, version: str, commit: str, tree: str) -> None
                     "backend/application/campus_mail_preview.py", "backend/application/campus_desktop_auth.py", "backend/application/campus_chat_tool.py", "backend/application/_campus_smtp_capture.py",
                     "scripts/runtime/campus_real_local.py", "scripts/runtime/start-campus-real.ps1", "backend/application/campus_real_local.py",
                     "desktop/src/full-chat.cjs", "backend/application/desktop_full.py", "scripts/runtime/campus_full_local.py",
+                    PUBLIC_CA_PATH, "backend/llm/resources/certifi-2026.11.20-LICENSE.txt",
+                    "backend/llm/dashscope_probe.py", "scripts/evaluation/verify_dashscope_windows.cjs",
+                    "packaging/windows/Start-CampusDashScope-091.cmd",
                     "packaging/requirements-campus-local.txt", "backend/knowledge/fixtures/campus_catalog.synthetic.json"}
         with zipfile.ZipFile(candidate) as validated:
             if required - set(validated.namelist()) or validated.testzip() is not None:

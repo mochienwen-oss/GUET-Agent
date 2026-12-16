@@ -109,3 +109,6 @@ conftest.py
 /frontend/dist-desktop/
 /packaging/.stage/
 /release/
+
+# One public upstream CA file, hash-checked again by the source exporter.
+!/backend/llm/resources/certifi-2026.11.20.pem

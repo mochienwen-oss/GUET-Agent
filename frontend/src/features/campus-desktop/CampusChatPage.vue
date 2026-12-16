@@ -70,6 +70,9 @@ const chatSession=computed(()=>sessions.value.find(item=>item.id===selected.valu
 const chatLayout=computed(()=>chatSession.value?.turns.length?'active':'empty')
 const composer=ref<HTMLTextAreaElement>(), log=ref<HTMLElement>()
 const activeTurn=ref<number>()
+const dashscopeProbe=computed(()=>campusStatus.value.dashscopeProbe===true)
+const probeSentence='请只回答：连接成功'
+const probeSent=ref(false)
 const usesFull=computed(()=>campusStatus.value.fullBackend===true)
 const canChat=computed(()=>access.value==='authenticated'&&connection.value==='ready'&&
   (usesFull.value?campusStatus.value.chatAvailable===true:serviceMode.value==='synthetic-school'))
@@ -114,8 +117,8 @@ async function loadSaved(owner:number, serverId:string) {
     if(!previous||previous.reply)continue
     previous.retryId=msg.id
     previous.reply=msg.campusResult
-      ?{kind:'tool',tool:'empty_classroom',text:msg.content,simulation:serviceMode.value==='synthetic-school',result:msg.campusResult}
-      :{kind:'message',text:msg.content,simulation:serviceMode.value==='synthetic-school'}
+      ?{kind:'tool',tool:'empty_classroom',text:msg.content,simulation:serviceMode.value==='synthetic-school'&&!dashscopeProbe.value,result:msg.campusResult}
+      :{kind:'message',text:msg.content,simulation:serviceMode.value==='synthetic-school'&&!dashscopeProbe.value}
   }
   for(const turn of turns.slice(0,-1))turn.retryable=false
   session.turns=turns
@@ -135,6 +138,7 @@ const prompt=computed({
   set:(value:string)=>{if(chatSession.value)chatSession.value.draft=value.slice(0,400)},
 })
 const composerHint=computed(()=>{
+  if(dashscopeProbe.value)return probeSent.value?'已提交单次测试，不会重试。':('仅可发送「'+probeSentence+'」，将调用百炼一次。')
   if(canChat.value)return ''
   if(connection.value==='expired')return '请重新登录'
   if(connection.value==='unconfigured')return '未配置校园服务'
@@ -233,6 +237,8 @@ function scrollToReply() {
 async function sendTurn() {
   const session=chatSession.value, text=prompt.value.trim()
   if(!mounted||!chatOpen.value||!canChat.value||activeTurn.value||!session||!text)return
+  if(dashscopeProbe.value&&(probeSent.value||prompt.value!==probeSentence))return
+  if(dashscopeProbe.value)probeSent.value=true
   if(historyBusy.value)return
   historyError.value=''
   const owner=session.id, id=nextTurn++, epoch=campusEpoch.value
@@ -307,7 +313,7 @@ async function runFull(owner:number, turnId:number, serverId:string|undefined, r
 
 async function retryTurn(turn:ChatTurn) {
   const session=chatSession.value
-  if(!session?.serverId||!turn.retryId||!turn.retryable||!canChat.value||activeTurn.value!==undefined||historyBusy.value)return
+  if(dashscopeProbe.value||!session?.serverId||!turn.retryId||!turn.retryable||!canChat.value||activeTurn.value!==undefined||historyBusy.value)return
   activeTurn.value=turn.id;historyError.value='';turn.error=undefined
   try {await runFull(session.id,turn.id,session.serverId,{retryId:turn.retryId})}
   finally {if(activeTurn.value===turn.id)activeTurn.value=undefined}
@@ -423,7 +429,7 @@ onMounted(()=>{
     const turn=session.turns.find(item=>item.id===run.turn)
     if(!turn)return
     if(!run.received&&event.kind!=='error'){run.received=true;turn.reply=undefined}
-    const simulation=serviceMode.value==='synthetic-school'
+    const simulation=serviceMode.value==='synthetic-school'&&!dashscopeProbe.value
     if(event.kind==='campus_result') {
       turn.reply={kind:'tool',tool:'empty_classroom',text:turn.reply?.text??'',simulation,result:event.campusResult}
     } else if(event.kind!=='error'&&typeof event.text==='string') {
@@ -542,7 +548,7 @@ onBeforeUnmount(()=>{
         <div class="campus-chat-title"><Icon :name="routeIcon" :size="17" /><h1 v-if="!loginOpen">{{pageTitle}}</h1><span v-else>{{pageTitle}}</span></div>
         <div class="campus-chat-header-right">
           <span v-if="!loginOpen && serviceMode==='synthetic-school'" id="campus-chat-local-mode" class="campus-chat-connect"
-            :data-service-mode="serviceMode" title="仅使用合成数据，不访问真实学校">模拟环境</span>
+            :data-service-mode="serviceMode" title="仅使用合成数据，不访问真实学校">{{dashscopeProbe?'百炼连接测试':'模拟环境'}}</span>
           <span v-else-if="!loginOpen && connectionNotice" id="campus-chat-connection" class="campus-chat-connect"
             :data-connection="connection" role="status">{{connectionNotice}}</span>
           <button v-if="!loginOpen" id="campus-header-schedule" type="button" class="campus-header-schedule"
@@ -572,7 +578,7 @@ onBeforeUnmount(()=>{
             <article v-for="turn in chatSession?.turns" :key="turn.id" class="campus-chat-turn">
               <p class="campus-chat-question" :data-desktop-motion-message="turn.id">{{turn.question}}</p>
               <div v-if="turn.reply" class="campus-chat-reply">
-                <span class="sr-only">{{turn.reply.simulation?'模拟回复':'校园回复'}}</span>
+                <span class="sr-only">{{dashscopeProbe?'百炼测试回复':turn.reply.simulation?'模拟回复':'校园回复'}}</span>
                 <p class="campus-chat-answer">{{turn.reply.text}}</p>
                 <div v-if="turn.reply.kind==='tool'" data-tool="empty_classroom">
                   <MessageCampusResult :result="turn.reply.result" />
@@ -580,7 +586,7 @@ onBeforeUnmount(()=>{
               </div>
               <p v-else-if="turn.error" class="campus-chat-response-error" role="alert">{{turn.error}}</p>
               <p v-else-if="activeTurn===turn.id" class="campus-chat-response-note" role="status">正在回复…</p>
-              <button v-if="turn.retryable&&canChat" type="button" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
+              <button v-if="turn.retryable&&canChat&&!dashscopeProbe" type="button" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
             </article>
           </div>
         </div>
@@ -596,7 +602,7 @@ onBeforeUnmount(()=>{
               <span v-if="prompt.length">{{prompt.length}} / 400</span>
               <button v-if="runRef&&activeTurn!==undefined" type="button" :disabled="stopPending" @click="stopChat">停止</button>
               <button id="campus-chat-send" data-desktop-motion="off" type="submit" class="campus-chat-action" aria-label="发送消息"
-                :disabled="!canChat||activeTurn!==undefined||historyBusy>0||!prompt.trim()"><span id="campus-chat-send-motion" aria-hidden="true" class="campus-chat-send-motion"><Icon name="send" :size="19" /></span></button>
+                :disabled="!canChat||activeTurn!==undefined||historyBusy>0||!prompt.trim()||(dashscopeProbe&&(probeSent||prompt!==probeSentence))"><span id="campus-chat-send-motion" aria-hidden="true" class="campus-chat-send-motion"><Icon name="send" :size="19" /></span></button>
             </div>
           </form>
           <div id="campus-chat-scope" class="campus-chat-scope" :data-access="access">

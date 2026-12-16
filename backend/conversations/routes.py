@@ -91,6 +91,11 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
             raise ApiError(503, 'campus_model_unavailable')
         if body.attachments or body.skill or len(body.message) > 400:
             raise ApiError(422, 'invalid_request')
+    probe = desktop.dashscope_probe if desktop is not None else None
+    if probe:
+        from llm.dashscope_probe import FIXTURE, QUESTION
+        if user.username != FIXTURE or body.message != QUESTION or body.retry_message_id is not None:
+            raise ApiError(422, 'dashscope_probe_fixed_question')
     if body.retry_message_id is not None and not body.conversation_id:
         raise ApiError(400, "重新生成需要指定会话")
     if body.retry_message_id is None and not (body.message or "").strip():
@@ -105,17 +110,19 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
     _get_conv(db, user, body.conversation_id)
     lease = ConversationLease(body.conversation_id)
     try:
+        if probe:
+            probe.reserve()
         # 鉴权中间件会写入学校会话令牌；单元测试直接调用时按无会话处理。
         return _chat(body, user, db, lease,
                      session_token=getattr(request.state, 'sai_session_token', ''),
-                     desktop_local=desktop is not None)
+                     desktop_local=desktop is not None, dashscope_probe=probe is not None)
     except BaseException:
         if lease:
             lease.close()
         raise
 
 
-def _chat(body, user, db, lease, *, session_token='', desktop_local=False):
+def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashscope_probe=False):
     conv = _get_conv(db, user, body.conversation_id)
     conversation_id, owner_id = conv.id, user.id
     file_ids = body.attachments or []
@@ -160,7 +167,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False):
     direct_intent = chat_skills.match_intent(question, has_table=has_table)
     follow_up = None if direct_intent else chat_skills.follow_up_intent(question, previous_intent)
     format_reply = chat_skills.requested_format(question) if previous_intent == 'clarify' else None
-    intent = retry_intent or direct_intent or format_reply or follow_up or selected_skill
+    intent = 'conversation' if dashscope_probe else (retry_intent or direct_intent or format_reply or follow_up or selected_skill)
     if intent == 'test_email' and body.retry_message_id is not None:
         raise ApiError(409, "重新生成不会再次发送测试邮件，请发送一条新的测试指令")
     if intent == 'campus_email' and body.retry_message_id is not None:

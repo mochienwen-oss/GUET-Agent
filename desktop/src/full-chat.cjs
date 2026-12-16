@@ -49,8 +49,9 @@ async function readChatStream(response,controller,onFrame,fail){
   }
 }
 
-function createFullChat({enabled,fail,services,withSession}){
+function createFullChat({enabled,dashscopeProbe=false,fail,services,withSession}){
   const conversations=new Map(), byServer=new Map(), streams=new Map();
+  let probeDispatched=false;
   const opaque=()=>randomBytes(20).toString("hex");
   const validId=n=>Number.isSafeInteger(n)&&n>0;
   const check=(value,keys)=>{
@@ -142,6 +143,7 @@ function createFullChat({enabled,fail,services,withSession}){
       if(!/^[a-zA-Z0-9_-]{16,80}$/.test(typeof args.streamId==="string"?args.streamId:"")
         || streams.has(args.streamId)||streams.size>=1||typeof emit!=="function"
         || (Object.hasOwn(args,"text")===Object.hasOwn(args,"retryId")))fail("invalid_input");
+      if(dashscopeProbe&&(probeDispatched||args.text!=="请只回答：连接成功"||Object.hasOwn(args,"retryId")))fail("request_rejected");
       const controller=new AbortController(), entry={id:args.id,controller};
       streams.set(args.streamId,entry);
       try{
@@ -168,6 +170,7 @@ function createFullChat({enabled,fail,services,withSession}){
             body.message=text;
           }
           let saved=false,failed=false, total=0;
+          if(dashscopeProbe)probeDispatched=true;
           await send("/api/chat",{body,stream:frame=>{
             live();
             if(known(entry.id)!==item||streams.get(args.streamId)!==entry)fail("cancelled");

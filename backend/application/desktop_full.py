@@ -1,5 +1,5 @@
 """Explicit embedded profile of application.app; never selected by an HTTP request."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -21,6 +21,7 @@ class LocalDesktop:
     synthetic: bool
     challenge_seconds: int = 120
     audit: bool = False
+    dashscope_probe: object = field(default=None, repr=False)
 
     def record_request(self, method, path, status):
         print(json.dumps({'kind':'request', 'method':method, 'path':path, 'status':status}), flush=True)
@@ -28,7 +29,8 @@ class LocalDesktop:
     def health(self):
         return {"status": "ok", "service": VERSION,
                 "mode": "synthetic-school" if self.synthetic else "real-school",
-                "rag": False, "school_auth": True, "schedule": True, "model": self.synthetic}
+                "rag": False, "school_auth": True, "schedule": True, "model": self.synthetic,
+                **({"dashscope_probe": True} if self.dashscope_probe else {})}
 
     def allows(self, method, path):
         if (method, path) in {("POST", "/api/chat"), ("GET", "/api/desktop/health"),
@@ -59,6 +61,12 @@ class LocalDesktop:
 
         # All Agent/router/SQL code stays real; only this provider is synthetic.
         current = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        if self.dashscope_probe:
+            from llm.dashscope_probe import QUESTION
+            if task == "planning" and purpose in (None, "chat") and current == QUESTION:
+                return self.dashscope_probe.complete(on_delta)
+            if task != "title":
+                raise ApiError(403, "dashscope_probe_fixed_question")
         if purpose == "classroom_slots":
             when = (datetime.now(BEIJING).date() + timedelta(days=1)).isoformat()
             text = json.dumps({"query": {"start_date": when, "units": ["1", "2", "3", "4"]}})
@@ -81,14 +89,17 @@ class LocalDesktop:
                 "message": {"role": "assistant", "content": text}}
 
 
-def activate(origin, state_dir, *, synthetic, challenge_seconds=120, audit=False):
+def activate(origin, state_dir, *, synthetic, challenge_seconds=120, audit=False, dashscope_probe=None):
     global _preview
     if _preview is not None or not re.fullmatch(r"https://127\.0\.0\.1:[1-9][0-9]{3,4}", origin):
         raise RuntimeError("desktop_profile_requires_fresh_loopback_process")
     state_dir = Path(state_dir).resolve(strict=True)
     if not state_dir.is_dir():
         raise RuntimeError("desktop_profile_requires_isolated_state")
-    _preview = LocalDesktop(origin, state_dir, synthetic, challenge_seconds, bool(audit and synthetic))
+    if dashscope_probe is not None and not synthetic:
+        raise RuntimeError("dashscope_probe_requires_synthetic_school")
+    _preview = LocalDesktop(origin, state_dir, synthetic, challenge_seconds, bool(audit and synthetic),
+                            dashscope_probe=dashscope_probe)
 
 
 def current():

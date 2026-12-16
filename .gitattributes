@@ -1,0 +1,2 @@
+# Exact bytes of the upstream public Mozilla root bundle.
+backend/llm/resources/certifi-2026.11.20.pem -text
