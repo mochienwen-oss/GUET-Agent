@@ -2,8 +2,14 @@
 const {contextBridge,ipcRenderer}=require('electron');
 
 contextBridge.exposeInMainWorld('guetCampus',{
+  onChatEvent(listener){
+    if(typeof listener!=='function')throw new TypeError('Missing chat listener');
+    const handler=(_event,payload)=>listener(payload);
+    ipcRenderer.on('guet:campus:chat-event',handler);
+    return ()=>ipcRenderer.removeListener('guet:campus:chat-event',handler);
+  },
   request:(operation,args={})=>{
-    if((operation==='openPortalItem'||operation==='chatTurn'||operation==='requestCode')&&globalThis.navigator?.userActivation?.isActive!==true)
+    if((operation==='openPortalItem'||operation==='chatTurn'||operation==='chatStream'||operation==='requestCode')&&globalThis.navigator?.userActivation?.isActive!==true)
       return Promise.resolve({ok:false,error:{code:'user_activation_required'}});
     return ipcRenderer.invoke('guet:campus:request',operation,args);
   },

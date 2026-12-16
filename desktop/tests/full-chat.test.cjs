@@ -1,0 +1,102 @@
+"use strict";
+const assert=require("node:assert/strict");
+const test=require("node:test");
+const {createCampusClient}=require("../src/campus-client.cjs");
+const {readChatStream}=require("../src/full-chat.cjs");
+
+const origin="https://127.0.0.1:18443";
+const account="fixture-test";
+const token="2".repeat(64);
+function setup({model=true,hold=false,frames='data: {"content":"reply"}\r\n\r\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'}={}){
+  const calls=[];
+  const client=createCampusClient({serviceOrigin:origin,fullBackend:true,expectedMode:"synthetic-school",fetchImpl:async(url,init)=>{
+    const path=new URL(url).pathname;
+    calls.push({path,init});
+    if(path==="/api/desktop/health")return Response.json({status:"ok",service:"guet-full-desktop-v1",mode:"synthetic-school",rag:false,school_auth:true,schedule:true,model});
+    if(path==="/api/auth/school/challenge")return Response.json({challenge_id:"start",captcha_required:false,expires_in:120});
+    if(path==="/api/auth/school/login")return Response.json({user:{role:"user",name:"Fixture",username:account},csrf_token:"a".repeat(64)},
+      {headers:{"set-cookie":"sai_session="+token+"; Secure; HttpOnly; Path=/; Max-Age=259200"}});
+    assert.equal(init.headers.cookie,"sai_session="+token);
+    if(path==="/api/conversations"&&init.method==="POST")return Response.json({id:101,title:JSON.parse(init.body).title,updated_at:"2026-01-01T00:00:00"});
+    if(path==="/api/conversations")return Response.json([{id:101,title:"Fixture",updated_at:"2026-01-01T00:00:00"}]);
+    if(path==="/api/conversations/101/messages")return Response.json([{id:51,role:"assistant",content:"reply",files:["ignored"]}]);
+    if(path==="/api/auth/logout")return Response.json({ok:true});
+    if(path==="/api/chat"){
+      if(hold)return new Response(new ReadableStream({start(c){
+        c.enqueue(Buffer.from('data: {"content":"partial"}\n\n'));
+        init.signal.addEventListener("abort",()=>c.error(Error("aborted")),{once:true});
+      }}),{headers:{"content-type":"text/event-stream"}});
+
+      const stream=new ReadableStream({start(c){for(const byte of Buffer.from(frames))c.enqueue(Uint8Array.of(byte));c.close();}});
+      return new Response(stream,{headers:{"content-type":"text/event-stream; charset=utf-8"}});
+    }
+    assert.fail("Unexpected endpoint: "+path);
+  }});
+  const login=async()=>{
+    const c=await client.challenge({username:account});
+    await client.signIn({username:account,password:"synthetic-test-password",challenge_id:c.challenge_id});
+  };
+  return {client,calls,login};
+}
+test("full backend uses original endpoints, private credentials and ephemeral renderer handles",async()=>{
+  const f=setup(); await assert.rejects(f.client.conversationList({}),{code:"sign_in_required"});
+  await f.login();
+  assert.equal((await f.client.status()).chatAvailable,true);
+  const [row]=await f.client.conversationList({});
+  assert.match(row.id,/^[a-f0-9]{40}$/);
+  const [msg]=await f.client.conversationMessages({id:row.id});
+  assert.deepEqual(Object.keys(msg),["id","role","content"]);
+  const streamId="abcdefghijklmnop", seen=[];
+  assert.deepEqual(await f.client.request("chatStream",{id:row.id,retryId:msg.id,streamId},v=>seen.push(v)),{saved:true});
+  assert.deepEqual(seen,[{streamId,kind:"delta",text:"reply"}]);
+  const stream=f.calls.find(c=>c.path==="/api/chat");
+  assert.deepEqual(JSON.parse(stream.init.body),{conversation_id:101,retry_message_id:51,message:""});
+  assert.equal(stream.init.headers.accept,"text/event-stream");
+  assert.equal(stream.init.headers["x-csrf-token"],"a".repeat(64));
+  await assert.rejects(f.client.conversationMessages({id:101}),{code:"access_denied"});
+  f.client.abandonRenderer();
+  await assert.rejects(f.client.conversationMessages({id:row.id}),{code:"access_denied"});
+  const [reminted]=await f.client.conversationList({});
+  assert.notEqual(reminted.id,row.id);
+  await f.client.signOut();
+  await assert.rejects(f.client.conversationMessages({id:reminted.id}),{code:"sign_in_required"});
+  assert.equal(f.calls.some(c=>c.path==="/api/campus/chat"),false);
+});
+test("does not start unconfigured model or count a stream without commit receipt",async()=>{
+  for(const opts of [{model:false},{frames:"data: [DONE]\n\n"}]){
+    const f=setup(opts);
+    await f.login();
+    const [row]=await f.client.conversationList({});
+    await assert.rejects(f.client.request("chatStream",{id:row.id,text:"fixture",streamId:"abcdefghijklmnop"},()=>{}),
+      {code:opts.model===false?"campus_model_unavailable":"invalid_service_response"});
+    assert.equal(f.calls.some(c=>c.path==="/api/chat"),opts.model!==false);
+  }
+});
+test("incremental UTF-8 and multiline SSE decode without concatenating distinct events",async()=>{
+  const source=':keep\r\ndata: {\r\ndata: "content":"\u6d4b\u8bd5\ud83c\udf0a"}\r\n\r\ndata: [DONE]\r\n\r\n';
+  const stream=new ReadableStream({start(c){for(const b of Buffer.from(source))c.enqueue(Uint8Array.of(b));c.close();}});
+  const events=[];
+  await readChatStream(new Response(stream,{headers:{"content-type":"text/event-stream"}}),
+    new AbortController(),v=>events.push(v),code=>{throw Error(code);});
+  assert.deepEqual(events,[{content:"\u6d4b\u8bd5\ud83c\udf0a"}]);
+});
+
+test("first send creates history within the same invocation, then supports cancelling the scoped stream",async()=>{
+  const f=setup({hold:true});await f.login();
+  const streamId="abcdefghijklmnop", events=[];
+  let emitted;
+  const partial=new Promise(resolve=>emitted=resolve);
+  const running=f.client.request("chatStream",{text:"fixture",streamId,title:"First"},event=>{
+    events.push(event);
+    if(event.kind==="delta")emitted();
+  });
+  const result=assert.rejects(running,{code:"cancelled"});
+  await partial;
+  assert.deepEqual(events.map(e=>e.kind),["conversation","delta"]);
+  assert.match(events[0].conversation.id,/^[a-f0-9]{40}$/);
+  assert.equal(events[0].conversation.title,"First");
+  assert.deepEqual(await f.client.cancelChatStream({streamId}),{cancelled:true});
+  await result;
+  assert.equal(events.length,2);
+  assert.deepEqual(f.calls.filter(c=>["/api/conversations","/api/chat"].includes(c.path)).map(c=>c.path),["/api/conversations","/api/chat"]);
+});

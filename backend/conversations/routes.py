@@ -32,6 +32,13 @@ from conversations.source_references import prepare_references, read_reference
 
 router = APIRouter()
 
+
+def _conversation_user(request: Request, user: User = Depends(require_auth)):
+    """The portable profile permits only an existing authorized school user."""
+    if getattr(request.app.state, 'desktop_full', None) is not None:
+        request.app.state.desktop_school_token(request, user)
+    return user
+
 logger = logging.getLogger(__name__)
 
 
@@ -77,7 +84,13 @@ async def _auto_title(conversation_id: int, question: str, placeholder: str,
 
 
 @router.post("/chat")
-def chat(body: ChatBody, request: Request, user: User = Depends(require_auth), db: Session = Depends(get_db)):
+def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
+    desktop = getattr(request.app.state, 'desktop_full', None)
+    if desktop is not None:
+        if not desktop.synthetic:
+            raise ApiError(503, 'campus_model_unavailable')
+        if body.attachments or body.skill or len(body.message) > 400:
+            raise ApiError(422, 'invalid_request')
     if body.retry_message_id is not None and not body.conversation_id:
         raise ApiError(400, "重新生成需要指定会话")
     if body.retry_message_id is None and not (body.message or "").strip():
@@ -94,14 +107,15 @@ def chat(body: ChatBody, request: Request, user: User = Depends(require_auth), d
     try:
         # 鉴权中间件会写入学校会话令牌；单元测试直接调用时按无会话处理。
         return _chat(body, user, db, lease,
-                     session_token=getattr(request.state, 'sai_session_token', ''))
+                     session_token=getattr(request.state, 'sai_session_token', ''),
+                     desktop_local=desktop is not None)
     except BaseException:
         if lease:
             lease.close()
         raise
 
 
-def _chat(body, user, db, lease, *, session_token=''):
+def _chat(body, user, db, lease, *, session_token='', desktop_local=False):
     conv = _get_conv(db, user, body.conversation_id)
     conversation_id, owner_id = conv.id, user.id
     file_ids = body.attachments or []
@@ -188,9 +202,10 @@ def _chat(body, user, db, lease, *, session_token=''):
         attachment_refs.append(chat_files.public(row))
 
     from database.db import MemoryControl
-    control = db.get(MemoryControl, 1) if settings.database_url else None
+    persistent_memory = bool(settings.database_url and not desktop_local)
+    control = db.get(MemoryControl, 1) if persistent_memory else None
     after_id = control.cutoff_message_id if control else 0
-    if settings.database_url:
+    if persistent_memory:
         try:
             from memory.history import covered_id
             # 已进入摘要的消息不再载入，避免每轮全量读取后再过滤。
@@ -199,7 +214,7 @@ def _chat(body, user, db, lease, *, session_token=''):
             pass
     history = context_store.recent_history(db, conversation_id, after_id=after_id,
                                            before_id=user_message_id)
-    if settings.database_url:
+    if persistent_memory:
         from memory.history import history as prepare_history, _tokens
         from agent.orchestration.tools.catalog import schemas
         from llm.llm_api_config import get_api_config
@@ -243,6 +258,12 @@ def _chat(body, user, db, lease, *, session_token=''):
             if current_intent is None:
                 current_intent, clarifying_question = await run_sync(
                     chat_skills.infer_intent, question, route_history, previous_intent)
+            if desktop_local and current_intent not in {'conversation', 'classroom', 'clarify'}:
+                text = '本机联调只开放普通对话和空教室查询。知识检索、邮件及其他工具未启用。'
+                agent_done = terminal_reply = True
+                agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
+                yield ('delta', text)
+                return
             visible_skill = current_intent if current_intent in chat_skills.VISIBLE_SKILLS else None
             yield ('skill', {'skill': visible_skill})
             from database.db import SessionLocal
@@ -338,7 +359,7 @@ def _chat(body, user, db, lease, *, session_token=''):
                     attachment_refs=tuple(attachment_refs), session_token=session_token, intent=current_intent,
                     search_query=search_query, previous_file_id=previous_file_id,
                     continue_classroom=classroom_follow_up,
-                    previous_classroom_request=previous_classroom_request):
+                    previous_classroom_request=previous_classroom_request, memory_enabled=persistent_memory):
                 if ev == "delta":
                     yield ("delta", payload)
                 elif ev == 'replace':
@@ -439,7 +460,7 @@ def _chat(body, user, db, lease, *, session_token=''):
                     if c:
                         c.updated_at = datetime.utcnow()
                     check_cancelled()
-                    if replacement_id is None and settings.database_url and not any(
+                    if replacement_id is None and persistent_memory and not any(
                             call.get('name') == 'forget_memories' and call.get('status') == 'success'
                             for call in agent_calls):
                         from memory.user_memory import enqueue
@@ -478,7 +499,7 @@ def _chat(body, user, db, lease, *, session_token=''):
 
 
 @router.get("/conversations")
-def list_conversations(user: User = Depends(require_auth), db: Session = Depends(get_db)):
+def list_conversations(user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
     convs = (db.query(Conversation)
              .filter(Conversation.user_id == user.id)
              .order_by(Conversation.updated_at.desc())
@@ -487,7 +508,7 @@ def list_conversations(user: User = Depends(require_auth), db: Session = Depends
 
 
 @router.post("/conversations")
-def create_conversation(body: ConversationCreate, user: User = Depends(require_auth), db: Session = Depends(get_db)):
+def create_conversation(body: ConversationCreate, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
     conv = Conversation(user_id=user.id,
                         title=titles.placeholder_title(body.title or "") or "新对话")
     db.add(conv)
@@ -497,7 +518,7 @@ def create_conversation(body: ConversationCreate, user: User = Depends(require_a
 
 
 @router.get("/conversations/{conversation_id}/messages")
-def get_messages(conversation_id: int, user: User = Depends(require_auth), db: Session = Depends(get_db)):
+def get_messages(conversation_id: int, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
     _get_conv(db, user, conversation_id)
     msgs = (db.query(Message)
             .filter(Message.conversation_id == conversation_id)
@@ -518,7 +539,7 @@ def get_messages(conversation_id: int, user: User = Depends(require_auth), db: S
 
 @router.get("/conversations/{conversation_id}/messages/{message_id}/sources/{citation_id}")
 def message_source(conversation_id: int, message_id: int, citation_id: str,
-                   full: bool = False, user: User = Depends(require_auth), db: Session = Depends(get_db)):
+                   full: bool = False, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
     _get_conv(db, user, conversation_id)
     message = db.query(Message).filter(Message.id == message_id,
                                       Message.conversation_id == conversation_id,
@@ -538,7 +559,7 @@ def message_source(conversation_id: int, message_id: int, citation_id: str,
 
 
 @router.patch("/conversations/{conversation_id}")
-def rename_conversation(conversation_id: int, body: ConversationRename, user: User = Depends(require_auth), db: Session = Depends(get_db)):
+def rename_conversation(conversation_id: int, body: ConversationRename, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
     conv = _get_conv(db, user, conversation_id)
     conv.title = (body.title or "").strip() or "新对话"
     db.commit()
@@ -546,17 +567,19 @@ def rename_conversation(conversation_id: int, body: ConversationRename, user: Us
 
 
 @router.delete("/conversations/{conversation_id}")
-def delete_conversation(conversation_id: int, user: User = Depends(require_auth), db: Session = Depends(get_db)):
+def delete_conversation(conversation_id: int, request: Request, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
     conv = _get_conv(db, user, conversation_id)
     lease = ConversationLease(conversation_id)
     try:
-        if settings.database_url:
+        desktop_local = getattr(request.app.state, 'desktop_full', None) is not None
+        if settings.database_url and not desktop_local:
             from memory.history import delete as delete_summary
             delete_summary(user.id, conversation_id)
         db.delete(conv)  # messages / chat_files 由外键 CASCADE 连带删除
         db.commit()
-        chat_files.drop_conversation_folder(conversation_id)  # 会话自己的文件目录，失败不影响删除结果
-        tool_results.drop_conversation(conversation_id, user.id)
+        if not desktop_local:
+            chat_files.drop_conversation_folder(conversation_id)  # Only this conversation's artifacts.
+            tool_results.drop_conversation(conversation_id, user.id)
     finally:
         lease.close()
     return {"ok": True}

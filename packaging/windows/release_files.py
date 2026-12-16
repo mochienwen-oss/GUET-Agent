@@ -36,7 +36,7 @@ PRIVATE_EXT = {".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db", ".l
 
 
 def source(root: Path, dest: Path, version: str, commit: str, tree: str) -> None:
-    name = f"GUET-Campus-Breath-{version}-source.zip"
+    name = f"GUET-Campus-Full-{version}-source.zip"
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         existing = Path(tmp) / "tree.zip"
         candidate = Path(tmp) / "source.zip"
@@ -67,6 +67,7 @@ def source(root: Path, dest: Path, version: str, commit: str, tree: str) -> None
                     "backend/application/campus_parity.py", "backend/application/campus_desktop_profile.py",
                     "backend/application/campus_mail_preview.py", "backend/application/campus_desktop_auth.py", "backend/application/campus_chat_tool.py", "backend/application/_campus_smtp_capture.py",
                     "scripts/runtime/campus_real_local.py", "scripts/runtime/start-campus-real.ps1", "backend/application/campus_real_local.py",
+                    "desktop/src/full-chat.cjs", "backend/application/desktop_full.py", "scripts/runtime/campus_full_local.py",
                     "packaging/requirements-campus-local.txt", "backend/knowledge/fixtures/campus_catalog.synthetic.json"}
         with zipfile.ZipFile(candidate) as validated:
             if required - set(validated.namelist()) or validated.testzip() is not None:

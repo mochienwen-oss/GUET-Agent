@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { campusStatus, campusScope, campusEpoch, campusLoginReason, campusRequest, CampusRequestError, leaveCampus, refreshCampusStatus } from './runtime'
+import { campusStatus, campusScope, campusEpoch, campusLoginReason, campusRequest, CampusRequestError, leaveCampus, refreshCampusStatus, subscribeCampusChat } from './runtime'
 import BrandLogo from '@/components/common/BrandLogo.vue'
 import Icon from '@/components/common/Icon.vue'
 import DesktopWindowChrome from '@/components/layout/DesktopWindowChrome.vue'
@@ -16,10 +16,12 @@ import { desktopAvatar } from './desktop-avatar'
 import { playDesktopMotion } from './desktop-motion'
 import './campus-chat.css'
 
-type ChatReply = { kind:'message'; text:string; simulation:true }
-  | { kind:'tool'; tool:'empty_classroom'; text:string; simulation:true; result:CampusResult }
-type ChatTurn = { id:number; question:string; reply?:ChatReply; error?:string }
-type Session = { id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[] }
+type ChatReply = { kind:'message'; text:string; simulation:boolean }
+  | { kind:'tool'; tool:'empty_classroom'; text:string; simulation:boolean; result:CampusResult }
+type ChatTurn = { id:number; question:string; reply?:ChatReply; error?:string; retryId?:string; retryable?:boolean }
+type SavedConversation = { id:string; title:string; updatedAt:string }
+type SavedMessage = { id:string; role:'user'|'assistant'; content:string; campusResult?:CampusResult }
+type Session = { serverId?:string; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[] }
 
 const router=useRouter(), route=useRoute()
 const loginOpen=computed(()=>route.name==='campus-login')
@@ -68,7 +70,66 @@ const chatSession=computed(()=>sessions.value.find(item=>item.id===selected.valu
 const chatLayout=computed(()=>chatSession.value?.turns.length?'active':'empty')
 const composer=ref<HTMLTextAreaElement>(), log=ref<HTMLElement>()
 const activeTurn=ref<number>()
-const canChat=computed(()=>access.value==='authenticated'&&serviceMode.value==='synthetic-school'&&connection.value==='ready')
+const usesFull=computed(()=>campusStatus.value.fullBackend===true)
+const canChat=computed(()=>access.value==='authenticated'&&connection.value==='ready'&&
+  (usesFull.value?campusStatus.value.chatAvailable===true:serviceMode.value==='synthetic-school'))
+const historyError=ref('')
+const historyBusy=ref(0)
+const stopPending=ref(false)
+let loadedEpoch=-1
+const runRef=shallowRef<{streamId:string; epoch:number; owner:number; turn:number;received:boolean}>()
+let unsubscribeChat:(()=>void)|undefined
+
+async function loadList() {
+  const epoch=campusEpoch.value
+  if(!mounted||!usesFull.value||access.value!=='authenticated'||loadedEpoch===epoch)return
+  loadedEpoch=epoch
+  try {
+    const rows=await campusRequest<SavedConversation[]>('conversationList')
+    if(!mounted||epoch!==campusEpoch.value)return
+    const seen=new Set(sessions.value.map(item=>item.serverId))
+    for(const row of rows) {
+      if(!seen.has(row.id))sessions.value.push({...create(),serverId:row.id,title:row.title})
+      seen.add(row.id)
+    }
+    historyError.value=''
+  } catch {
+    if(mounted&&epoch===campusEpoch.value){loadedEpoch=-1;historyError.value='暂时无法读取会话记录。'}
+  }
+}
+
+async function loadSaved(owner:number, serverId:string) {
+  const epoch=campusEpoch.value
+  const messages=await campusRequest<SavedMessage[]>('conversationMessages',{id:serverId})
+  if(!mounted||epoch!==campusEpoch.value)return
+  const session=sessions.value.find(item=>item.id===owner&&item.serverId===serverId)
+  if(!session)return
+  const turns:ChatTurn[]=[]
+  for(const msg of messages) {
+    if(msg.role==='user') {
+      turns.push({id:nextTurn++,question:msg.content,retryId:msg.id,retryable:true})
+      continue
+    }
+    const previous=turns[turns.length-1]
+    if(!previous||previous.reply)continue
+    previous.retryId=msg.id
+    previous.reply=msg.campusResult
+      ?{kind:'tool',tool:'empty_classroom',text:msg.content,simulation:serviceMode.value==='synthetic-school',result:msg.campusResult}
+      :{kind:'message',text:msg.content,simulation:serviceMode.value==='synthetic-school'}
+  }
+  for(const turn of turns.slice(0,-1))turn.retryable=false
+  session.turns=turns
+  scrollToReply()
+}
+
+async function stopChat() {
+  const run=runRef.value
+  if(!run||stopPending.value)return
+  stopPending.value=true
+  try {await campusRequest('cancelChatStream',{streamId:run.streamId})}
+  catch {if(runRef.value===run)historyError.value='暂时无法停止，请稍后重试。'}
+  finally {if(runRef.value===run)stopPending.value=false}
+}
 const prompt=computed({
   get:()=>chatSession.value?.draft??'',
   set:(value:string)=>{if(chatSession.value)chatSession.value.draft=value.slice(0,400)},
@@ -78,6 +139,7 @@ const composerHint=computed(()=>{
   if(connection.value==='expired')return '请重新登录'
   if(connection.value==='unconfigured')return '未配置校园服务'
   if(connection.value==='offline')return '校园服务暂不可用'
+  if(usesFull.value)return access.value==='guest'?'登录后使用校园问答':'模型未启用'
   return serviceMode.value==='synthetic-school'?'登录后试用模拟问答':'模型未启用'
 })
 const connectionNotice=computed(()=>chatOpen.value?'':({
@@ -142,6 +204,13 @@ async function selectChat(item: Session) {
   closeMobileSidebar(false)
   if(!chatOpen.value)await router.push({name:'campus-chat'})
   await focusMainContent()
+  if(item.serverId&&runRef.value?.owner!==item.id) {
+    historyBusy.value++
+    const epoch=campusEpoch.value
+    try {await loadSaved(item.id,item.serverId);if(epoch===campusEpoch.value)historyError.value=''}
+    catch {if(epoch===campusEpoch.value)historyError.value='暂时无法读取会话记录。'}
+    finally {if(epoch===campusEpoch.value)historyBusy.value--}
+  }
 }
 function resetSessionScope() {
   const item=create()
@@ -149,6 +218,7 @@ function resetSessionScope() {
   selected.value=item.id
   showAll.value=false;renameItem.value=undefined;renameDraft.value='';removeItem.value=undefined
   activeTurn.value=undefined;inboxReauth.value=undefined
+  runRef.value=undefined;stopPending.value=false;historyBusy.value=0;historyError.value='';loadedEpoch=-1
 }
 function chatError(error:unknown) {
   const code=error instanceof CampusRequestError?error.code:'client_unavailable'
@@ -163,6 +233,8 @@ function scrollToReply() {
 async function sendTurn() {
   const session=chatSession.value, text=prompt.value.trim()
   if(!mounted||!chatOpen.value||!canChat.value||activeTurn.value||!session||!text)return
+  if(historyBusy.value)return
+  historyError.value=''
   const owner=session.id, id=nextTurn++, epoch=campusEpoch.value
   playDesktopMotion(document.getElementById('campus-chat-send-motion'),[
     {translate:'0 0',scale:'1',opacity:1},
@@ -186,6 +258,10 @@ async function sendTurn() {
   })
   const current=()=>mounted&&epoch===campusEpoch.value?sessions.value.find(item=>item.id===owner)?.turns.find(turn=>turn.id===id):undefined
   try {
+    if(usesFull.value) {
+      await runFull(owner,id,session.serverId,{text,title:session.title})
+      return
+    }
     const reply=await campusRequest<ChatReply>('chatTurn',{text})
     const recent=current()
     if(recent)recent.reply=reply
@@ -197,6 +273,46 @@ async function sendTurn() {
     if(selected.value===owner)scrollToReply()
   }
 }
+async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string}|{retryId:string}) {
+  const run={streamId:crypto.randomUUID(),epoch:campusEpoch.value,owner,turn:turnId,received:false}
+  runRef.value=run
+  let failure:unknown
+  const body='retryId' in request?{id:serverId,retryId:request.retryId}
+    :serverId?{id:serverId,text:request.text}:{text:request.text,title:request.title}
+  try {await campusRequest('chatStream',{streamId:run.streamId,...body})}
+  catch(error) {failure=error}
+  finally {
+    if(runRef.value===run){runRef.value=undefined;stopPending.value=false}
+    if(mounted&&run.epoch===campusEpoch.value) {
+      const session=sessions.value.find(item=>item.id===owner)
+      if(session) {
+        const optimistic=session.turns.find(turn=>turn.id===turnId)
+        try {
+          const serverConversation=session.serverId
+          const submittedOrdinal=session.turns.findIndex(turn=>turn.id===turnId)
+          if(serverConversation)await loadSaved(owner,serverConversation)
+          else if(failure)session.turns=session.turns.filter(turn=>turn.id!==turnId)
+          if(failure&&run.epoch===campusEpoch.value) {
+            historyError.value=failure instanceof CampusRequestError&&failure.code==='cancelled'?'已停止回复。':chatError(failure)
+            if(optimistic&&(!serverConversation||session.turns.length<=submittedOrdinal)&&'text' in request&&!session.draft)
+              session.draft=request.text
+          }
+        } catch {
+          if(run.epoch===campusEpoch.value)historyError.value='暂时无法同步会话记录。'
+        }
+      }
+    }
+  }
+}
+
+async function retryTurn(turn:ChatTurn) {
+  const session=chatSession.value
+  if(!session?.serverId||!turn.retryId||!turn.retryable||!canChat.value||activeTurn.value!==undefined||historyBusy.value)return
+  activeTurn.value=turn.id;historyError.value='';turn.error=undefined
+  try {await runFull(session.id,turn.id,session.serverId,{retryId:turn.retryId})}
+  finally {if(activeTurn.value===turn.id)activeTurn.value=undefined}
+}
+
 function composerKey(event:KeyboardEvent){
   if(event.key==='Enter'&&!event.shiftKey&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.isComposing){
     event.preventDefault();void sendTurn()
@@ -206,15 +322,26 @@ watch(selected,scrollToReply)
 function togglePin(item: Session) { item.pinned=!item.pinned }
 function startRename(item:Session) {renameItem.value=item.id;renameDraft.value=item.title}
 function cancelRename() {renameItem.value=undefined;renameDraft.value=''}
-function confirmRename() {
+async function confirmRename() {
   const item=sessions.value.find(session=>session.id===renameItem.value)
   const title=renameDraft.value.trim()
   if(!item||!title)return
-  item.title=title.slice(0,80);cancelRename()
+  const epoch=campusEpoch.value
+  try {
+    if(item.serverId)await campusRequest('conversationRename',{id:item.serverId,title:title.slice(0,80)})
+    if(epoch===campusEpoch.value){item.title=title.slice(0,80);cancelRename();historyError.value=''}
+  } catch {if(epoch===campusEpoch.value)historyError.value='暂时无法重命名会话。'}
 }
-function confirmRemove() {
+async function confirmRemove() {
   const id=removeItem.value
-  if(id===undefined)return
+  if(id===undefined||activeTurn.value!==undefined)return
+  const epoch=campusEpoch.value
+  const saved=sessions.value.find(item=>item.id===id)?.serverId
+  try {
+    if(saved)await campusRequest('conversationDelete',{id:saved})
+  } catch {if(epoch===campusEpoch.value)historyError.value='暂时无法删除会话。';return}
+  if(epoch!==campusEpoch.value)return
+  historyError.value=''
   sessions.value=sessions.value.filter(item=>item.id!==id)
   if(!sessions.value.length)sessions.value=[create()]
   if(selected.value===id)selected.value=sessions.value[0]!.id
@@ -282,7 +409,30 @@ function checkActiveCampus(){
   if(document.visibilityState==='visible'&&hasScopedEndpoint.value)void refreshCampusStatus().catch(()=>{})
 }
 watch(campusEpoch,()=>resetSessionScope(),{flush:'sync'})
+watch([campusEpoch,usesFull,access],()=>{void loadList()})
 onMounted(()=>{
+  unsubscribeChat=subscribeCampusChat(event=>{
+    const run=runRef.value
+    if(!run||run.streamId!==event.streamId||run.epoch!==campusEpoch.value||!mounted)return
+    const session=sessions.value.find(item=>item.id===run.owner)
+    if(!session)return
+    if(event.kind==='conversation') {
+      if(!session.serverId){session.serverId=event.conversation.id;session.title=event.conversation.title}
+      return
+    }
+    const turn=session.turns.find(item=>item.id===run.turn)
+    if(!turn)return
+    if(!run.received&&event.kind!=='error'){run.received=true;turn.reply=undefined}
+    const simulation=serviceMode.value==='synthetic-school'
+    if(event.kind==='campus_result') {
+      turn.reply={kind:'tool',tool:'empty_classroom',text:turn.reply?.text??'',simulation,result:event.campusResult}
+    } else if(event.kind!=='error'&&typeof event.text==='string') {
+      const text=event.kind==='replace'?event.text:(turn.reply?.text??'')+event.text
+      turn.reply=turn.reply?.kind==='tool'?{...turn.reply,text}:{kind:'message',text,simulation}
+    }
+    if(run.owner===selected.value)scrollToReply()
+  })
+  void loadList()
   media=window.matchMedia('(max-width: 820px)')
   syncLayout()
   media.addEventListener('change',syncLayout)
@@ -295,6 +445,8 @@ onMounted(()=>{
 })
 onBeforeUnmount(()=>{
   mounted=false
+  unsubscribeChat?.()
+  if(runRef.value)void stopChat()
   media?.removeEventListener('change',syncLayout)
   window.removeEventListener('keydown',onKey)
   window.removeEventListener('focus',checkActiveCampus)
@@ -333,7 +485,7 @@ onBeforeUnmount(()=>{
         :inert="sidebarState==='rail'" :aria-hidden="sidebarState==='rail'?'true':undefined">
         <header>
           <button class="campus-chat-history-toggle" type="button" :aria-expanded="historyOpen"
-            title="会话仅保留在当前窗口" @click="historyOpen=!historyOpen">
+            :title="usesFull?'当前账号的会话':'会话仅保留在当前窗口'" @click="historyOpen=!historyOpen; void loadList()">
             <Icon :name="historyOpen?'chevronDown':'chevronRight'" :size="13" />会话
           </button>
           <span v-if="sessions.length>1">{{sessions.length}}</span>
@@ -404,8 +556,9 @@ onBeforeUnmount(()=>{
 
       <div ref="mainContent" id="campus-live-main" class="campus-live-main" tabindex="-1" :aria-label="pageTitle">
       <div v-show="chatOpen" class="campus-chat-route-body" :inert="!chatOpen" :aria-hidden="!chatOpen?'true':undefined">
-      <div v-if="accountNotice||accountError" class="campus-chat-alerts">
+      <div v-if="accountNotice||accountError||historyError" class="campus-chat-alerts">
         <p v-if="accountNotice" id="campus-chat-account-notice" :data-reason="campusLoginReason" role="status">{{accountNotice}}</p>
+        <p v-if="historyError" class="campus-chat-response-error" role="alert">{{historyError}}</p>
         <p v-if="accountError" class="campus-chat-response-error" role="alert">{{accountError}}</p>
       </div>
 
@@ -419,14 +572,15 @@ onBeforeUnmount(()=>{
             <article v-for="turn in chatSession?.turns" :key="turn.id" class="campus-chat-turn">
               <p class="campus-chat-question" :data-desktop-motion-message="turn.id">{{turn.question}}</p>
               <div v-if="turn.reply" class="campus-chat-reply">
-                <span class="sr-only">{{turn.reply.kind==='tool'?'空教室工具 · 模拟':'模拟回复'}}</span>
+                <span class="sr-only">{{turn.reply.simulation?'模拟回复':'校园回复'}}</span>
                 <p class="campus-chat-answer">{{turn.reply.text}}</p>
                 <div v-if="turn.reply.kind==='tool'" data-tool="empty_classroom">
                   <MessageCampusResult :result="turn.reply.result" />
                 </div>
               </div>
               <p v-else-if="turn.error" class="campus-chat-response-error" role="alert">{{turn.error}}</p>
-              <p v-else class="campus-chat-response-note" role="status">正在回复…</p>
+              <p v-else-if="activeTurn===turn.id" class="campus-chat-response-note" role="status">正在回复…</p>
+              <button v-if="turn.retryable&&canChat" type="button" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
             </article>
           </div>
         </div>
@@ -440,8 +594,9 @@ onBeforeUnmount(()=>{
             </div>
             <div class="campus-chat-composer-actions">
               <span v-if="prompt.length">{{prompt.length}} / 400</span>
+              <button v-if="runRef&&activeTurn!==undefined" type="button" :disabled="stopPending" @click="stopChat">停止</button>
               <button id="campus-chat-send" data-desktop-motion="off" type="submit" class="campus-chat-action" aria-label="发送消息"
-                :disabled="!canChat||activeTurn!==undefined||!prompt.trim()"><span id="campus-chat-send-motion" aria-hidden="true" class="campus-chat-send-motion"><Icon name="send" :size="19" /></span></button>
+                :disabled="!canChat||activeTurn!==undefined||historyBusy>0||!prompt.trim()"><span id="campus-chat-send-motion" aria-hidden="true" class="campus-chat-send-motion"><Icon name="send" :size="19" /></span></button>
             </div>
           </form>
           <div id="campus-chat-scope" class="campus-chat-scope" :data-access="access">

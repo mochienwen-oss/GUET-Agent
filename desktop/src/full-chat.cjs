@@ -1,0 +1,211 @@
+"use strict";
+const {randomBytes}=require("node:crypto");
+
+async function readChatStream(response,controller,onFrame,fail){
+  if(response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="text/event-stream"||!response.body) fail("invalid_service_response");
+  const reader=response.body.getReader(), decoder=new TextDecoder("utf-8",{fatal:true});
+  let total=0, buffer="", data=[], size=0, done=false, ended=false;
+  function line(value){
+    if(value.endsWith("\r"))value=value.slice(0,-1);
+    if(value.length>65536) fail("response_too_large");
+    if(value===""){
+      if(!data.length)return;
+      const text=data.join("\n"); data=[]; size=0;
+      if(done) fail("invalid_service_response");
+      if(text==="[DONE]"){done=true;return;}
+      let item;
+      try{item=JSON.parse(text);}catch{fail("invalid_service_response");}
+      if(!item||typeof item!=="object"||Array.isArray(item))fail("invalid_service_response");
+      onFrame(item);
+    }else if(value==="data"||value.startsWith("data:")){
+      const item=value.slice(5).replace(/^ /,"");
+      size+=item.length+1;
+      if(size>262144)fail("response_too_large");
+      data.push(item);
+    }
+  }
+  try{
+    for(;;){
+      const part=await reader.read();
+      if(controller.signal.aborted)fail("cancelled");
+      if(part.done){buffer+=decoder.decode();ended=true;}
+      else{
+        total+=part.value.byteLength;
+        if(total>2*1024*1024)fail("response_too_large");
+        try{buffer+=decoder.decode(part.value,{stream:true});}catch{fail("invalid_service_response");}
+      }
+      let pos;
+      while((pos=buffer.indexOf("\n"))!==-1){
+        line(buffer.slice(0,pos));
+        buffer=buffer.slice(pos+1);
+      }
+      if(buffer.length>65536)fail("response_too_large");
+      if(ended)break;
+    }
+    if(!done||buffer||data.length)fail("invalid_service_response");
+  }finally{
+    if(!ended)void reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+
+function createFullChat({enabled,fail,services,withSession}){
+  const conversations=new Map(), byServer=new Map(), streams=new Map();
+  const opaque=()=>randomBytes(20).toString("hex");
+  const validId=n=>Number.isSafeInteger(n)&&n>0;
+  const check=(value,keys)=>{
+    if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(k=>!keys.includes(k)))fail("invalid_input");
+  };
+  function safeText(value,max,code="invalid_service_response"){
+    if(typeof value!=="string"||value.length>max||!value.isWellFormed()||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value))fail(code);
+    return value;
+  }
+  function requireFull(){if(!enabled)fail("service_unavailable");}
+  function known(id){const item=conversations.get(id);if(!item)fail("access_denied");return item;}
+  function conversation(row){
+    if(!row||!validId(row.id))fail("invalid_service_response");
+    const title=safeText(row.title,200);
+    const updatedAt=safeText(row.updated_at??"",80);
+    let id=byServer.get(row.id);
+    if(!id){
+      if(conversations.size>=2000)fail("response_too_large");
+      id=opaque();
+      byServer.set(row.id,id);
+      conversations.set(id,{id,server:row.id,messages:new Map()});
+    }
+    return {id,title,updatedAt};
+  }
+  function projection(source){
+    if(!source)return undefined;
+    return services.projectFullClassroom(source);
+  }
+  function messages(rows,item){
+    if(!Array.isArray(rows)||rows.length>2000)fail("response_too_large");
+    const old=new Map([...item.messages].map(([k,v])=>[v,k]));
+    const next=new Map();
+    const projected=rows.map(row=>{
+      if(!row||!validId(row.id)||!["user","assistant"].includes(row.role))fail("invalid_service_response");
+      const id=old.get(row.id)||opaque();
+      if(next.has(id))fail("invalid_service_response");
+      next.set(id,row.id);
+      const campusResult=projection(row.role==="assistant"?row.campus_result:null);
+      return {id,role:row.role,content:safeText(row.content,65000),...(campusResult?{campusResult}:{})};
+    });
+    item.messages=next;
+    return projected;
+  }
+  const route=item=>"/api/conversations/"+item.server;
+  const methods={
+    conversationList(args){
+      requireFull();check(args,[]);
+      return withSession(async(send,live)=>{
+        const rows=await send("/api/conversations",{method:"GET",array:true});live();
+        if(rows.length>2000||new Set(rows.map(r=>r?.id)).size!==rows.length)fail("invalid_service_response");
+        return rows.map(conversation);
+      });
+    },
+    conversationCreate(args){
+      requireFull();check(args,["title"]);
+      const body=args.title===undefined?{}:{title:safeText(args.title,80,"invalid_input")};
+      return withSession(async(send,live)=>{const row=await send("/api/conversations",{body});live();return conversation(row);});
+    },
+    conversationMessages(args){
+      requireFull();check(args,["id"]);
+      return withSession(async(send,live)=>{
+        const item=known(args.id), rows=await send(route(item)+"/messages",{method:"GET",array:true});live();
+        if(known(args.id)!==item)fail("cancelled");
+        return messages(rows,item);
+      });
+    },
+    conversationRename(args){
+      requireFull();check(args,["id","title"]);
+      const title=safeText(args.title,80,"invalid_input").trim();
+      if(!title)fail("invalid_input");
+      return withSession(async(send,live)=>{
+        const item=known(args.id),row=await send(route(item),{method:"PATCH",body:{title}});live();
+        if(row.id!==item.server||known(args.id)!==item)fail("invalid_service_response");
+        return conversation(row);
+      });
+    },
+    conversationDelete(args){
+      requireFull();check(args,["id"]);
+      return withSession(async(send,live)=>{
+        const item=known(args.id),value=await send(route(item),{method:"DELETE"});live();
+        if(value.ok!==true)fail("invalid_service_response");
+        for(const stream of streams.values())if(stream.id===args.id)stream.controller.abort();
+        conversations.delete(args.id);byServer.delete(item.server);
+        return {ok:true};
+      });
+    },
+    async chatStream(args, emit){
+      requireFull();check(args,["id","text","retryId","streamId","title"]);
+      if(!/^[a-zA-Z0-9_-]{16,80}$/.test(typeof args.streamId==="string"?args.streamId:"")
+        || streams.has(args.streamId)||streams.size>=1||typeof emit!=="function"
+        || (Object.hasOwn(args,"text")===Object.hasOwn(args,"retryId")))fail("invalid_input");
+      const controller=new AbortController(), entry={id:args.id,controller};
+      streams.set(args.streamId,entry);
+      try{
+        return await withSession(async(send,live,available)=>{
+          if(!available)fail("campus_model_unavailable");
+          const draft=!Object.hasOwn(args,"id");
+          if((draft&&Object.hasOwn(args,"retryId"))||(!draft&&Object.hasOwn(args,"title")))fail("invalid_input");
+          const text=Object.hasOwn(args,"text")?safeText(args.text,400,"invalid_input").trim():null;
+          if(text==="")fail("invalid_input");
+          const publish=(kind,data)=>emit({streamId:args.streamId,kind,...data});
+          if(draft){
+            const title=Object.hasOwn(args,"title")?safeText(args.title,80,"invalid_input"):text.slice(0,30);
+            const created=await send("/api/conversations",{body:{title}});live();
+            const handle=conversation(created);
+            entry.id=handle.id;
+            publish("conversation",{conversation:handle});
+          }
+          const item=known(entry.id),body={conversation_id:item.server};
+          if(Object.hasOwn(args,"retryId")){
+            body.retry_message_id=item.messages.get(args.retryId);
+            if(!validId(body.retry_message_id))fail("access_denied");
+            body.message="";
+          }else{
+            body.message=text;
+          }
+          let saved=false,failed=false, total=0;
+          await send("/api/chat",{body,stream:frame=>{
+            live();
+            if(known(entry.id)!==item||streams.get(args.streamId)!==entry)fail("cancelled");
+            if(Object.hasOwn(frame,"error")||Object.hasOwn(frame,"ppt_error")){
+              failed=true;
+              publish("error",{text:"本轮回复未完成。"});
+              return;
+            }
+            if(failed)return;
+            if(Object.hasOwn(frame,"message_id")){
+              if(saved||!validId(frame.message_id))fail("invalid_service_response");
+              saved=true;
+            }
+            for(const [key,kind] of [["content","delta"],["replace","replace"]])if(Object.hasOwn(frame,key)){
+              const text=safeText(frame[key],65000);
+              total=kind==="replace"?text.length:total+text.length;
+              if(total>65000)fail("response_too_large");
+              publish(kind,{text});
+            }
+            if(Object.hasOwn(frame,"campus_result"))publish("campus_result",{campusResult:projection(frame.campus_result)});
+          }});
+          if(failed)fail("request_rejected");
+          if(!saved)fail("invalid_service_response");
+          return {saved:true};
+        },controller);
+      }finally{if(streams.get(args.streamId)===entry)streams.delete(args.streamId);}
+    },
+    cancelChatStream(args){
+      requireFull();check(args,["streamId"]);
+      const entry=streams.get(args.streamId);
+      if(entry)entry.controller.abort();
+      return {cancelled:!!entry};
+    }
+  };
+  return {methods,reset(){
+    for(const entry of streams.values())entry.controller.abort();
+    streams.clear();conversations.clear();byServer.clear();
+  }};
+}
+
+module.exports={createFullChat,readChatStream};

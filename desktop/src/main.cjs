@@ -12,13 +12,13 @@ const renderer=app.isPackaged?path.join(process.resourcesPath,'renderer'):path.j
 // The genuine preview cannot share profiles or instance locks with fixture releases.
 const syntheticQA=process.env.GUET_CAMPUS_EXPECT_MODE==='synthetic-school';
 const backgroundQA=syntheticQA&&process.env.GUET_CAMPUS_QA_BACKGROUND==='1';
-const productName=syntheticQA?'GUET-Campus-Breath-0811-SyntheticQA':'GUET-Campus-Breath-0811';
+const productName=syntheticQA?'GUET-Campus-Full-090-SyntheticQA':'GUET-Campus-Full-090';
 app.setName(productName);
-const dataRoot=backgroundQA?mkdtempSync(path.join(app.getPath('temp'),'guet-breath-0811-qa-')):path.join(app.getPath('appData'),productName);
+const dataRoot=backgroundQA?mkdtempSync(path.join(app.getPath('temp'),'guet-full-090-qa-')):path.join(app.getPath('appData'),productName);
 mkdirSync(dataRoot,{recursive:true});
 app.setPath('userData',dataRoot);
 app.setPath('sessionData',dataRoot);
-if(process.platform==='win32')app.setAppUserModelId(syntheticQA?'com.mochienwen.guetagent.campusui.breath0811.syntheticqa':'com.mochienwen.guetagent.campusui.breath0811');
+if(process.platform==='win32')app.setAppUserModelId(syntheticQA?'com.mochienwen.guetagent.campusui.full090.syntheticqa':'com.mochienwen.guetagent.campusui.full090');
 
 protocol.registerSchemesAsPrivileged([{scheme:'guet',privileges:{standard:true,secure:true,supportFetchAPI:true,codeCache:true}}]);
 const csp="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
@@ -87,6 +87,13 @@ const campusOps=Object.freeze({
   openPortalItem:a=>{checkKeys(a,['id','source']);return {id:a.id,source:a.source};},
   portalMfaStart:noArgs,
   portalMfaVerify:a=>{checkKeys(a,['code']);return {code:a.code};},
+  conversationList:noArgs,
+  conversationCreate:a=>{checkKeys(a,['title']);return a;},
+  conversationMessages:a=>{checkKeys(a,['id']);return a;},
+  conversationRename:a=>{checkKeys(a,['id','title']);return a;},
+  conversationDelete:a=>{checkKeys(a,['id']);return a;},
+  chatStream:a=>{checkKeys(a,['id','streamId','text','retryId','title']);return a;},
+  cancelChatStream:a=>{checkKeys(a,['streamId']);return a;},
   chatTurn:a=>{checkKeys(a,["text"]);return {text:a.text};},
   emailSettings:noArgs,
   saveEmailSettings:a=>a,
@@ -131,7 +138,9 @@ ipcMain.handle('guet:campus:request',async(event,operation,args)=>{
       try {await shell.openExternal(intent.target);} catch {throw new Error('portal_open_failed');}
       return {ok:true,value:{opened:true,simulated:false}};
     }
-    const value=await client.request(operation,data);
+    const value=await client.request(operation,data,operation==='chatStream'?payload=>{
+      if(epoch===rendererEpoch&&trusted(event))event.senderFrame.send('guet:campus:chat-event',payload);
+    }:undefined);
     if(epoch!==rendererEpoch)throw new Error('cancelled');
     return {ok:true,value};
   }catch(error){return publicCampusError(error);}
