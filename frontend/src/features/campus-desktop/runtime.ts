@@ -14,6 +14,7 @@ export interface CampusStatus {
   fullBackend?: true
   dashscopeProbe?: true
   dashscopeLive?: true
+  dashscopeDirectSend?: true
   chatAvailable?: boolean
   configured: boolean
   authAvailable: boolean
@@ -29,7 +30,7 @@ export type CampusLoginReason = 'first' | 'logout' | 'expired' | 'relogin'
 type PublicOperation = 'status' | 'challenge' | 'signIn' | 'requestCode' | 'verifyCode' | 'cancelChallenge' | 'signOut'
 export type Operation = PublicOperation | 'courseTable' | 'syncCourseTable' | 'capabilities' | 'chatTurn'
   | 'conversationList' | 'conversationCreate' | 'conversationMessages' | 'conversationRename' | 'conversationDelete'
-  | 'chatStream' | 'cancelChatStream'
+  | 'chatStream' | 'chatIntentionalSend' | 'cancelChatStream'
   | 'portalOverview' | 'portalTodos' | 'portalBulletins' | 'portalNotifications' | 'portalMfaStart' | 'portalMfaVerify'
   | 'emailSettings' | 'saveEmailSettings' | 'emailDeliveries' | 'previewEmail' | 'simulateEmail'
   | 'openPortalItem' | 'requestEmailVerification' | 'verifyEmail' | 'profileIdentity' | 'updateProfileName'
@@ -106,7 +107,7 @@ export async function refreshCampusStatus() {
   status.value = {
     configured: Boolean(serviceMode&&source?.configured===true),
     ...(serviceMode?{serviceMode}:{}),
-    ...(source?.dashscopeLive===true&&source.fullBackend===true&&serviceMode?{dashscopeLive:true as const}:{}),
+    ...(source?.dashscopeLive===true&&source.fullBackend===true&&serviceMode?{dashscopeLive:true as const,...(source.dashscopeDirectSend===true?{dashscopeDirectSend:true as const}:{})}:{}),
     ...(source?.dashscopeProbe===true&&source.fullBackend===true&&serviceMode==='synthetic-school'?{dashscopeProbe:true as const}:{}),
     ...(source?.fullBackend===true?{fullBackend:true as const,chatAvailable:source.chatAvailable===true}:{}),
     authAvailable: Boolean(serviceMode&&source?.authAvailable===true),

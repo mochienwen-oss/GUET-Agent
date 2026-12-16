@@ -92,6 +92,7 @@ const campusOps=Object.freeze({
   conversationMessages:a=>{checkKeys(a,['id']);return a;},
   conversationRename:a=>{checkKeys(a,['id','title']);return a;},
   conversationDelete:a=>{checkKeys(a,['id']);return a;},
+  chatIntentionalSend:a=>{checkKeys(a,['id','streamId','text','title']);return a;},
   chatStream:a=>{checkKeys(a,['id','streamId','text','retryId','title','outboundConsent']);return a;},
   cancelChatStream:a=>{checkKeys(a,['streamId']);return a;},
   chatTurn:a=>{checkKeys(a,["text"]);return {text:a.text};},
@@ -138,7 +139,7 @@ ipcMain.handle('guet:campus:request',async(event,operation,args)=>{
       try {await shell.openExternal(intent.target);} catch {throw new Error('portal_open_failed');}
       return {ok:true,value:{opened:true,simulated:false}};
     }
-    const value=await client.request(operation,data,operation==='chatStream'?payload=>{
+    const value=await client.request(operation,data,(operation==='chatStream'||operation==='chatIntentionalSend')?payload=>{
       if(epoch===rendererEpoch&&trusted(event))event.senderFrame.send('guet:campus:chat-event',payload);
     }:undefined);
     if(epoch!==rendererEpoch)throw new Error('cancelled');

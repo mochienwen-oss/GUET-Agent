@@ -7,12 +7,12 @@ const {readChatStream}=require("../src/full-chat.cjs");
 const origin="https://127.0.0.1:18443";
 const account="fixture-test";
 const token="2".repeat(64);
-function setup({model=true,hold=false,probe=false,advertisedProbe=false,live=false,advertisedLive=false,liveProvider="dashscope",expectedMode="synthetic-school",frames='data: {"content":"reply"}\r\n\r\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'}={}){
+function setup({model=true,hold=false,probe=false,advertisedProbe=false,live=false,advertisedLive=false,directSend=false,advertisedDirect=false,liveProvider="dashscope",expectedMode="synthetic-school",frames='data: {"content":"reply"}\r\n\r\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'}={}){
   const calls=[];
-  const client=createCampusClient({serviceOrigin:origin,fullBackend:true,dashscopeProbe:probe,dashscopeLive:live,expectedMode,fetchImpl:async(url,init)=>{
+  const client=createCampusClient({serviceOrigin:origin,fullBackend:true,dashscopeProbe:probe,dashscopeLive:live,directSend,expectedMode,fetchImpl:async(url,init)=>{
     const path=new URL(url).pathname;
     calls.push({path,init});
-    if(path==="/api/desktop/health")return Response.json({status:"ok",service:"guet-full-desktop-v1",mode:expectedMode,rag:false,school_auth:true,schedule:true,model,...(advertisedProbe?{dashscope_probe:true}:{}),...(advertisedLive?{dashscope_live:true,model_live:true,model_provider:liveProvider}:{})});
+    if(path==="/api/desktop/health")return Response.json({status:"ok",service:"guet-full-desktop-v1",mode:expectedMode,rag:false,school_auth:true,schedule:true,model,...(advertisedProbe?{dashscope_probe:true}:{}),...(advertisedLive?{dashscope_live:true,model_live:true,model_provider:liveProvider}:{}),...(advertisedDirect?{dashscope_direct_send:true}:{})});
     if(path==="/api/auth/school/challenge")return Response.json({challenge_id:"start",captcha_required:false,expires_in:120});
     if(path==="/api/auth/school/login")return Response.json({user:{role:"user",name:"Fixture",username:account},csrf_token:"a".repeat(64)},
       {headers:{"set-cookie":"sai_session="+token+"; Secure; HttpOnly; Path=/; Max-Age=259200"}});
@@ -162,4 +162,47 @@ test("ordinary mode cannot project a forged live consent field",async()=>{
   const f=setup();await f.login();const [row]=await f.client.conversationList({});
   await assert.rejects(f.client.request("chatStream",{id:row.id,streamId:"abcdefghijklmnop",text:"ordinary",outboundConsent:true},()=>{}),{code:"invalid_input"});
   assert.equal(f.calls.filter(x=>x.path==="/api/chat").length,0);
+});
+
+test("direct send requires an exact opted-in handshake and only main inserts its marker",async()=>{
+  for(const opts of [{advertisedDirect:true},{directSend:true}]){
+    const f=setup({live:true,advertisedLive:true,...opts});
+    await assert.rejects(f.login(),{code:"service_mode_mismatch"});
+  }
+  const f=setup({live:true,advertisedLive:true,directSend:true,advertisedDirect:true});
+  await f.login();assert.equal((await f.client.status()).dashscopeDirectSend,true);
+  const [row]=await f.client.conversationList({});
+  const args={id:row.id,streamId:"abcdefghijklmnop",text:"current draft"};
+  await assert.rejects(f.client.request("chatStream",{...args,outboundConsent:true},()=>{}),{code:"request_rejected"});
+  await assert.rejects(f.client.request("chatIntentionalSend",{...args,intentional_desktop_send:true},()=>{}),{code:"invalid_input"});
+  await assert.rejects(f.client.request("chatIntentionalSend",{...args,outboundConsent:true},()=>{}),{code:"request_rejected"});
+  await f.client.request("chatIntentionalSend",args,()=>{});
+  assert.deepEqual(f.calls.filter(x=>x.path==="/api/chat").map(x=>JSON.parse(x.init.body)),[
+    {conversation_id:101,message:"current draft",intentional_desktop_send:true}
+  ]);
+});
+
+test("isolated preload only spends trusted pinned composer gestures once",async()=>{
+  const vm=require("node:vm"),fs=require("node:fs");
+  const listeners={},calls=[],apis={},timers=[];
+  const field={value:"  current draft  "},button={contains:node=>node===button};
+  vm.runInNewContext(fs.readFileSync(require.resolve("../src/preload.cjs"),"utf8"),{
+    require:()=>({contextBridge:{exposeInMainWorld:(k,v)=>apis[k]=v},
+      ipcRenderer:{invoke:(...args)=>{calls.push(args);return {ok:true};}}}),
+    addEventListener:(type,fn)=>listeners[type]=fn,setTimeout:fn=>timers.push(fn),
+    navigator:{userActivation:{isActive:true}},
+    document:{getElementById:id=>id==="campus-chat-question"?field:button}
+  });
+  const send=(text="current draft")=>apis.guetCampus.request("chatIntentionalSend",{text});
+  const click=(trusted=true)=>listeners.click({isTrusted:trusted,type:"click",button:0,target:button});
+  assert.equal((await send()).ok,false);
+  click(false);assert.equal((await send()).ok,false);
+  click();assert.equal((await send("substitute")).ok,false);assert.equal((await send()).ok,false);
+  click();assert.equal((await send()).ok,true);assert.equal((await send()).ok,false);
+  listeners.keydown({isTrusted:true,type:"keydown",key:"Enter",target:field,isComposing:true});
+  assert.equal((await send()).ok,false);
+  listeners.keydown({isTrusted:true,type:"keydown",key:"Enter",target:field});
+  assert.equal((await send()).ok,true);
+  click();timers.at(-1)();assert.equal((await send()).ok,false);
+  assert.equal(calls.length,2);
 });

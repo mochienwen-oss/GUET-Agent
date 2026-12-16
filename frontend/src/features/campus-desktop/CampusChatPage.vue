@@ -72,6 +72,7 @@ const composer=ref<HTMLTextAreaElement>(), log=ref<HTMLElement>()
 const activeTurn=ref<number>()
 const dashscopeProbe=computed(()=>campusStatus.value.dashscopeProbe===true)
 const dashscopeLive=computed(()=>campusStatus.value.dashscopeLive===true)
+const dashscopeDirect=computed(()=>dashscopeLive.value&&campusStatus.value.dashscopeDirectSend===true)
 const consentDialog=ref<HTMLDialogElement>()
 const pendingConsent=shallowRef<{owner:number;epoch:number;text:string}>()
 let priorConsentFocus:HTMLElement|null=null
@@ -267,12 +268,14 @@ function chatError(error:unknown) {
 function scrollToReply() {
   void nextTick(()=>{if(chatOpen.value&&log.value)log.value.scrollTop=log.value.scrollHeight})
 }
-async function sendTurn(approved?:{owner:number;epoch:number;text:string}) {
+async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event?:Event) {
   const session=chatSession.value, text=prompt.value.trim()
   if(!mounted||!chatOpen.value||!canChat.value||activeTurn.value||!session||!text)return
   if(dashscopeProbe.value&&(probeSent.value||prompt.value!==probeSentence))return
   if(historyBusy.value)return
-  if(dashscopeLive.value) {
+  if(dashscopeDirect.value) {
+    if(!event?.isTrusted||approved)return
+  } else if(dashscopeLive.value) {
     if(!approved) {
       if(pendingConsent.value)return
       const dialog=consentDialog.value
@@ -311,7 +314,7 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}) {
   const current=()=>mounted&&epoch===campusEpoch.value?sessions.value.find(item=>item.id===owner)?.turns.find(turn=>turn.id===id):undefined
   try {
     if(usesFull.value) {
-      await runFull(owner,id,session.serverId,{text,title:session.title,outboundConsent:approved?true:undefined})
+      await runFull(owner,id,session.serverId,{text,title:session.title,outboundConsent:approved?true:undefined,intentional:dashscopeDirect.value})
       return
     }
     const reply=await campusRequest<ChatReply>('chatTurn',{text})
@@ -325,13 +328,13 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}) {
     if(selected.value===owner)scrollToReply()
   }
 }
-async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string;outboundConsent?:true}|{retryId:string}) {
+async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string;outboundConsent?:true;intentional?:boolean}|{retryId:string}) {
   const run={streamId:crypto.randomUUID(),epoch:campusEpoch.value,owner,turn:turnId,received:false}
   runRef.value=run
   let failure:unknown
   const body='retryId' in request?{id:serverId,retryId:request.retryId}
     :serverId?{id:serverId,text:request.text}:{text:request.text,title:request.title}
-  try {await campusRequest('chatStream',{streamId:run.streamId,...body,
+  try {await campusRequest('intentional' in request&&request.intentional?'chatIntentionalSend':'chatStream',{streamId:run.streamId,...body,
     ...('outboundConsent' in request&&request.outboundConsent===true?{outboundConsent:true}:{})})}
   catch(error) {failure=error}
   finally {
@@ -370,7 +373,7 @@ async function retryTurn(turn:ChatTurn) {
 
 function composerKey(event:KeyboardEvent){
   if(event.key==='Enter'&&!event.shiftKey&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.isComposing){
-    event.preventDefault();void sendTurn()
+    event.preventDefault();if(!event.repeat)void sendTurn(undefined,event)
   }
 }
 watch(selected,scrollToReply)
@@ -598,7 +601,7 @@ onBeforeUnmount(()=>{
         </button>
         <div class="campus-chat-title"><Icon :name="routeIcon" :size="17" /><h1 v-if="!loginOpen">{{pageTitle}}</h1><span v-else>{{pageTitle}}</span></div>
         <div class="campus-chat-header-right">
-          <span v-if="!loginOpen&&dashscopeLive" class="campus-chat-connect" title="发送前需要确认；校园资料检索未启用">百炼已启用</span>
+          <span v-if="!loginOpen&&dashscopeLive" class="campus-chat-connect" :title="dashscopeDirect?'仅发送当前消息':'发送前需要确认；校园资料检索未启用'">百炼已启用</span>
           <span v-else-if="!loginOpen && serviceMode==='synthetic-school'" id="campus-chat-local-mode" class="campus-chat-connect"
             :data-service-mode="serviceMode" title="仅使用合成数据，不访问真实学校">{{dashscopeProbe?'百炼连接测试':'模拟环境'}}</span>
           <span v-else-if="!loginOpen && connectionNotice" id="campus-chat-connection" class="campus-chat-connect"
@@ -644,10 +647,10 @@ onBeforeUnmount(()=>{
         </div>
 
         <footer class="campus-chat-dock">
-          <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="sendTurn()">
+          <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="sendTurn(undefined,$event)">
             <div class="campus-chat-field">
               <textarea id="campus-chat-question" ref="composer" v-model="prompt" maxlength="400" rows="2"
-                placeholder=" " :disabled="!canChat" :aria-describedby="composerHint?'campus-chat-composer-hint':undefined" @keydown="composerKey" />
+                placeholder=" " :disabled="!canChat" :aria-describedby="dashscopeDirect?'campus-direct-send-note':composerHint?'campus-chat-composer-hint':undefined" @keydown="composerKey" />
               <label for="campus-chat-question" class="campus-chat-field-label">输入问题</label>
             </div>
             <div class="campus-chat-composer-actions">
@@ -658,6 +661,7 @@ onBeforeUnmount(()=>{
             </div>
           </form>
           <div id="campus-chat-scope" class="campus-chat-scope" :data-access="access">
+            <span v-if="dashscopeDirect" id="campus-direct-send-note">当前消息发送至阿里云百炼</span>
             <span v-if="composerHint" id="campus-chat-composer-hint" role="status">{{composerHint}}</span>
             <button v-if="access==='guest'" id="campus-chat-guest-login" type="button" :disabled="accountBusy"
               @click="account">{{connection==='expired'?'重新登录':'校园登录'}}</button>
@@ -674,7 +678,7 @@ onBeforeUnmount(()=>{
     </main>
 
     <Teleport to="body">
-      <dialog ref="consentDialog" class="campus-consent" aria-labelledby="campus-consent-title"
+      <dialog v-if="!dashscopeDirect" ref="consentDialog" class="campus-consent" aria-labelledby="campus-consent-title"
         aria-describedby="campus-consent-description" @cancel.prevent="editConsent">
         <h2 id="campus-consent-title">确认发送到阿里云百炼</h2>
         <p id="campus-consent-description">只发送下方这条问题，不发送历史、附件或校园账户资料。每条问题独立回答，校园资料检索未启用。请不要填写账号、验证码或其他个人信息。</p>

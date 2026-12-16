@@ -49,7 +49,7 @@ async function readChatStream(response,controller,onFrame,fail){
   }
 }
 
-function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,fail,services,withSession}){
+function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,directSend=false,fail,services,withSession}){
   const conversations=new Map(), byServer=new Map(), streams=new Map();
   let probeDispatched=false;
   const opaque=()=>randomBytes(20).toString("hex");
@@ -96,6 +96,73 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,fail,s
     return projected;
   }
   const route=item=>"/api/conversations/"+item.server;
+  async function sendStream(args, emit, intentional){
+      requireFull();check(args,["id","text","retryId","streamId","title","outboundConsent"]);
+      if(!/^[a-zA-Z0-9_-]{16,80}$/.test(typeof args.streamId==="string"?args.streamId:"")
+        || streams.has(args.streamId)||streams.size>=1||typeof emit!=="function"
+        || (Object.hasOwn(args,"text")===Object.hasOwn(args,"retryId")))fail("invalid_input");
+      if(intentional!==directSend||intentional&&(!dashscopeLive||Object.hasOwn(args,"outboundConsent")||Object.hasOwn(args,"retryId")))fail("request_rejected");
+      if(dashscopeLive&&!intentional){
+        if(args.outboundConsent!==true||Object.hasOwn(args,"retryId"))fail("request_rejected");
+      }else if(Object.hasOwn(args,"outboundConsent"))fail("invalid_input");
+      if(dashscopeProbe&&(probeDispatched||args.text!=="请只回答：连接成功"||Object.hasOwn(args,"retryId")))fail("request_rejected");
+      const controller=new AbortController(), entry={id:args.id,controller};
+      streams.set(args.streamId,entry);
+      try{
+        return await withSession(async(send,live,available)=>{
+          if(!available)fail("campus_model_unavailable");
+          const draft=!Object.hasOwn(args,"id");
+          if((draft&&Object.hasOwn(args,"retryId"))||(!draft&&Object.hasOwn(args,"title")))fail("invalid_input");
+          const text=Object.hasOwn(args,"text")?safeText(args.text,400,"invalid_input").trim():null;
+          if(text==="")fail("invalid_input");
+          const publish=(kind,data)=>emit({streamId:args.streamId,kind,...data});
+          if(draft){
+            const title=dashscopeLive?"新建会话":Object.hasOwn(args,"title")?safeText(args.title,80,"invalid_input"):text.slice(0,30);
+            const created=await send("/api/conversations",{body:{title}});live();
+            const handle=conversation(created);
+            entry.id=handle.id;
+            publish("conversation",{conversation:handle});
+          }
+          const item=known(entry.id),body={conversation_id:item.server};
+          if(Object.hasOwn(args,"retryId")){
+            body.retry_message_id=item.messages.get(args.retryId);
+            if(!validId(body.retry_message_id))fail("access_denied");
+            body.message="";
+          }else{
+            body.message=text;
+          }
+          let saved=false,failed=false, total=0;
+          if(intentional)body.intentional_desktop_send=true;
+          else if(dashscopeLive)body.outbound_consent=true;
+          if(dashscopeProbe)probeDispatched=true;
+          await send("/api/chat",{body,stream:frame=>{
+            live();
+            if(known(entry.id)!==item||streams.get(args.streamId)!==entry)fail("cancelled");
+            if(Object.hasOwn(frame,"error")||Object.hasOwn(frame,"ppt_error")){
+              failed=true;
+              publish("error",{text:"本轮回复未完成。"});
+              return;
+            }
+            if(failed)return;
+            if(Object.hasOwn(frame,"message_id")){
+              if(saved||!validId(frame.message_id))fail("invalid_service_response");
+              saved=true;
+            }
+            for(const [key,kind] of [["content","delta"],["replace","replace"]])if(Object.hasOwn(frame,key)){
+              const text=safeText(frame[key],65000);
+              total=kind==="replace"?text.length:total+text.length;
+              if(total>65000)fail("response_too_large");
+              publish(kind,{text});
+            }
+            if(Object.hasOwn(frame,"campus_result"))publish("campus_result",{campusResult:projection(frame.campus_result)});
+          }});
+          if(failed)fail("request_rejected");
+          if(!saved)fail("invalid_service_response");
+          return {saved:true};
+        },controller);
+      }finally{if(streams.get(args.streamId)===entry)streams.delete(args.streamId);}
+  }
+
   const methods={
     conversationList(args){
       requireFull();check(args,[]);
@@ -138,70 +205,8 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,fail,s
         return {ok:true};
       });
     },
-    async chatStream(args, emit){
-      requireFull();check(args,["id","text","retryId","streamId","title","outboundConsent"]);
-      if(!/^[a-zA-Z0-9_-]{16,80}$/.test(typeof args.streamId==="string"?args.streamId:"")
-        || streams.has(args.streamId)||streams.size>=1||typeof emit!=="function"
-        || (Object.hasOwn(args,"text")===Object.hasOwn(args,"retryId")))fail("invalid_input");
-      if(dashscopeLive){
-        if(args.outboundConsent!==true||Object.hasOwn(args,"retryId"))fail("request_rejected");
-      }else if(Object.hasOwn(args,"outboundConsent"))fail("invalid_input");
-      if(dashscopeProbe&&(probeDispatched||args.text!=="请只回答：连接成功"||Object.hasOwn(args,"retryId")))fail("request_rejected");
-      const controller=new AbortController(), entry={id:args.id,controller};
-      streams.set(args.streamId,entry);
-      try{
-        return await withSession(async(send,live,available)=>{
-          if(!available)fail("campus_model_unavailable");
-          const draft=!Object.hasOwn(args,"id");
-          if((draft&&Object.hasOwn(args,"retryId"))||(!draft&&Object.hasOwn(args,"title")))fail("invalid_input");
-          const text=Object.hasOwn(args,"text")?safeText(args.text,400,"invalid_input").trim():null;
-          if(text==="")fail("invalid_input");
-          const publish=(kind,data)=>emit({streamId:args.streamId,kind,...data});
-          if(draft){
-            const title=dashscopeLive?"新建会话":Object.hasOwn(args,"title")?safeText(args.title,80,"invalid_input"):text.slice(0,30);
-            const created=await send("/api/conversations",{body:{title}});live();
-            const handle=conversation(created);
-            entry.id=handle.id;
-            publish("conversation",{conversation:handle});
-          }
-          const item=known(entry.id),body={conversation_id:item.server};
-          if(Object.hasOwn(args,"retryId")){
-            body.retry_message_id=item.messages.get(args.retryId);
-            if(!validId(body.retry_message_id))fail("access_denied");
-            body.message="";
-          }else{
-            body.message=text;
-          }
-          let saved=false,failed=false, total=0;
-          if(dashscopeLive)body.outbound_consent=true;
-          if(dashscopeProbe)probeDispatched=true;
-          await send("/api/chat",{body,stream:frame=>{
-            live();
-            if(known(entry.id)!==item||streams.get(args.streamId)!==entry)fail("cancelled");
-            if(Object.hasOwn(frame,"error")||Object.hasOwn(frame,"ppt_error")){
-              failed=true;
-              publish("error",{text:"本轮回复未完成。"});
-              return;
-            }
-            if(failed)return;
-            if(Object.hasOwn(frame,"message_id")){
-              if(saved||!validId(frame.message_id))fail("invalid_service_response");
-              saved=true;
-            }
-            for(const [key,kind] of [["content","delta"],["replace","replace"]])if(Object.hasOwn(frame,key)){
-              const text=safeText(frame[key],65000);
-              total=kind==="replace"?text.length:total+text.length;
-              if(total>65000)fail("response_too_large");
-              publish(kind,{text});
-            }
-            if(Object.hasOwn(frame,"campus_result"))publish("campus_result",{campusResult:projection(frame.campus_result)});
-          }});
-          if(failed)fail("request_rejected");
-          if(!saved)fail("invalid_service_response");
-          return {saved:true};
-        },controller);
-      }finally{if(streams.get(args.streamId)===entry)streams.delete(args.streamId);}
-    },
+    chatStream:(args,emit)=>sendStream(args,emit,false),
+    chatIntentionalSend:(args,emit)=>sendStream(args,emit,true),
     cancelChatStream(args){
       requireFull();check(args,["streamId"]);
       const entry=streams.get(args.streamId);
