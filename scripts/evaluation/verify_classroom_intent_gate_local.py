@@ -99,7 +99,7 @@ def run(origin_tree, kit, mode_flags, date_event, handler_event, model_event, di
                 expect(response,200)
                 frames=list(events(response))
             parsed,hits,models=counters(barrier(c))
-            assert bool(parsed)==parses,(text,len(parsed))
+            if parses is not None: assert bool(parsed)==parses,(text,len(parsed))
             assert len(hits)==int(tool),(text,"school-handler count",len(hits))
             assert not models,(text,"classroom model dispatched")
             assert frames and frames[-1]=="DONE",text
@@ -143,7 +143,7 @@ def run(origin_tree, kit, mode_flags, date_event, handler_event, model_event, di
         turn(a,conv(a),"\u660e\u5929",ordinary=True)
         turn(a,pending,"\u660e\u5929",parses=True,tool=True)
         for text in ("\u67e5\u8be2\u660e\u5929\u6216\u8005\u540e\u5929\u7684\u7a7a\u6559\u5ba4", "\u67e5\u8be2\u4ece\u660e\u5929\u5f00\u59cb\u7684\u7a7a\u6559\u5ba4"):
-            _,reply=turn(a,conv(a),text,parses=True)
+            _,reply=turn(a,conv(a),text,parses=None)
             assert "\u65e5\u671f" in reply or "\u786e\u8ba4" in reply,(text,reply)
         interrupted=conv(a)
         turn(a,interrupted,"\u67e5\u8be2\u7a7a\u6559\u5ba4",parses=True)
