@@ -140,10 +140,6 @@ export function weekdayHasCourses(table: CourseTableData | null, week: number, w
   return dayActivities(table, week, weekday).length > 0
 }
 
-export function hasWeekendCourses(table: CourseTableData | null, week: number): boolean {
-  return weekdayHasCourses(table, week, 6) || weekdayHasCourses(table, week, 7)
-}
-
 export type TimelineState = 'past' | 'ongoing' | 'next' | 'upcoming'
 
 export interface TimelineItem {

@@ -58,7 +58,6 @@ export default {
     remark: '备注',
     remarkLine: '{name}：{text}',
     weekSuffix: '周',
-    weekend: '周末',
     tapHint: '点按课程格查看完整时间与教师',
   },
   desk: {

@@ -38,9 +38,9 @@ const weeks=computed(()=>{
   const max=Math.max(calendar.value?.total??0, ...known, 0)
   return Array.from({length:max},(_,i)=>i+1)
 })
-const showWeekend=ref(false), viewDay=ref<number|null>(null), selectedCourse=ref<string|null>(null)
+const viewDay=ref<number|null>(null), selectedCourse=ref<string|null>(null)
 const filtered=computed(()=>(payload.value?.table?.activities??[]).filter(row=>!week.value||row.weekIndexes.includes(week.value)).sort(compareCourses))
-const visibleWeekdays=computed(()=>showWeekend.value?[1,2,3,4,5,6,7]:[1,2,3,4,5])
+const weekdays=[1,2,3,4,5,6,7]
 const previewDay=computed(()=>viewDay.value??now.value.weekday)
 const dayCourses=computed(()=>filtered.value.filter(course=>course.weekday===previewDay.value))
 const days=computed(()=>dayNames.map((name,i)=>({name,day:i+1,courses:filtered.value.filter(course=>course.weekday===i+1)})).filter(day=>day.courses.length))
@@ -77,7 +77,6 @@ function navigateWeek(value:number,home=false){
 }
 function shiftWeek(delta:number){navigateWeek(Math.max(1,Math.min(weeks.value.length,week.value+delta)))}
 function setWeekFromEvent(event:Event){navigateWeek(Number((event.currentTarget as HTMLSelectElement).value))}
-watch(filtered, rows=>{showWeekend.value=rows.some(row=>row.weekday>5)},{immediate:true})
 watch(currentWeek,(next,previous)=>{
   if(previous>0&&week.value===previous&&viewDay.value===null)setWeek(next)
 })
@@ -159,7 +158,7 @@ function sanitize(value:unknown):Schedule{
 function clear(){
   serial++
   payload.value=undefined;issue.value='';week.value=0;busy.value=undefined
-  selectedCourse.value=null; viewDay.value=null; showWeekend.value=false
+  selectedCourse.value=null; viewDay.value=null
 }
 function errorCode(value:unknown){
   if(value&&typeof value==='object'&&'code' in value&&typeof value.code==='string')return value.code
@@ -246,8 +245,8 @@ onBeforeUnmount(()=>{
       <template v-else>
         <div class="campus-schedule-controls">
           <CourseTableToolbar v-if="payload?.table" :week="week" :max-week="weeks.length"
-            :current-week="currentWeek" :semester-id="payload.table.semesterId" :semesters="payload.table.semesters" semester-select-id="campus-schedule-semester-select" :show-weekend="showWeekend" :syncing="!!busy" sync-id="campus-schedule-sync"
-            @shift="shiftWeek" @reset="navigateWeek(currentWeek,true)" @toggle-weekend="showWeekend=!showWeekend" @sync="load('syncing',payload.table.semesterId)" @change-semester="load('syncing',$event)">
+            :current-week="currentWeek" :semester-id="payload.table.semesterId" :semesters="payload.table.semesters" semester-select-id="campus-schedule-semester-select" :syncing="!!busy" sync-id="campus-schedule-sync"
+            @shift="shiftWeek" @reset="navigateWeek(currentWeek,true)" @sync="load('syncing',payload.table.semesterId)" @change-semester="load('syncing',$event)">
             <template #week>
               <label class="campus-schedule-week-label"><span class="week-text">显示周次</span>
                 <select id="campus-schedule-week" :value="week" @change="setWeekFromEvent">
@@ -306,11 +305,11 @@ onBeforeUnmount(()=>{
           </aside>
           <button v-if="narrow&&rows.length" type="button" class="text-button grid-toggle" :aria-expanded="gridExpanded" aria-controls="campus-period-grid" @click="gridExpanded=!gridExpanded">{{gridExpanded?'收起节次表':'展开节次表'}}</button>
           <section v-if="rows.length" v-show="!narrow||gridExpanded" id="campus-period-grid" class="desktop-grid" aria-label="课程节次表" tabindex="0">
-            <CourseTableGrid :rows="rows" :days="visibleWeekdays" :grid="grid" :selected-key="selectedKey"
+            <CourseTableGrid :rows="rows" :days="weekdays" :grid="grid" :selected-key="selectedKey"
               :campus-weekday="todayMeaningful?now.weekday:0" :helpers="gridHelpers" @select="selectCourse($event.courseCode)" />
           </section>
           <div v-if="days.length" class="campus-schedule-grid">
-            <section v-for="day in days.filter(d=>showWeekend||d.day<=5)" :key="day.day" :data-course-group="day.day" class="campus-schedule-day">
+            <section v-for="day in days" :key="day.day" :data-course-group="day.day" class="campus-schedule-day">
               <h3>{{day.name}}</h3>
               <article v-for="item in day.courses" :key="item.courseCode" data-course-item class="campus-course">
                 <h4 class="campus-course-name"><button type="button" class="text-button" :aria-pressed="selectedCourse===item.courseCode" @click="selectCourse(item.courseCode)">{{item.courseName}}</button> <small v-if="item.isExam" class="campus-course-exam">考试</small></h4>

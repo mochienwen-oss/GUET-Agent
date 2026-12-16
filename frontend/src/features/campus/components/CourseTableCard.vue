@@ -7,13 +7,11 @@
         :week="viewWeek"
         :max-week="maxWeek"
         :current-week="currentWeek"
-        :show-weekend="showWeekend"
         :syncing="campus.tableSyncing"
         :semester-id="table.semester?.id"
         :semesters="table.semesters"
         @shift="shiftWeek"
         @reset="backToThis"
-        @toggle-weekend="showWeekend = !showWeekend"
         @sync="campus.syncTable(table.semester?.id)"
         @change-semester="changeSemester"
       />
@@ -103,7 +101,6 @@ import {
   courseColor,
   courseLocation,
   courseTimeInfo,
-  hasWeekendCourses,
   isActivityInWeek,
   resolveRows,
   shortCourseLocation,
@@ -118,17 +115,15 @@ const maxWeek = computed(() => computeMaxWeek(table.value?.semester?.startDate, 
 const currentWeek = computed(() => computeCurrentWeek(table.value?.semester?.startDate, table.value?.semester?.endDate))
 
 const viewWeek = ref(1)
-const showWeekend = ref(false)
 const selectedAct = ref<CourseActivity | null>(null)
 
 watch(currentWeek, (week) => { if (week) viewWeek.value = week }, { immediate: true })
 watch(() => table.value?.semester?.id, () => { viewWeek.value = currentWeek.value || 1; selectedAct.value = null })
 watch([viewWeek, table], () => {
-  showWeekend.value = hasWeekendCourses(table.value, viewWeek.value)
   selectedAct.value = null
 }, { immediate: true })
 
-const days = computed(() => (showWeekend.value ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5]))
+const days = [1, 2, 3, 4, 5, 6, 7]
 function shiftWeek(delta: number) {
   viewWeek.value = Math.min(maxWeek.value, Math.max(1, viewWeek.value + delta))
 }
