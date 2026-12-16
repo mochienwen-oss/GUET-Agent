@@ -7,12 +7,12 @@ const {readChatStream}=require("../src/full-chat.cjs");
 const origin="https://127.0.0.1:18443";
 const account="fixture-test";
 const token="2".repeat(64);
-function setup({model=true,hold=false,probe=false,advertisedProbe=false,expectedMode="synthetic-school",frames='data: {"content":"reply"}\r\n\r\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'}={}){
+function setup({model=true,hold=false,probe=false,advertisedProbe=false,live=false,advertisedLive=false,liveProvider="dashscope",expectedMode="synthetic-school",frames='data: {"content":"reply"}\r\n\r\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'}={}){
   const calls=[];
-  const client=createCampusClient({serviceOrigin:origin,fullBackend:true,dashscopeProbe:probe,expectedMode,fetchImpl:async(url,init)=>{
+  const client=createCampusClient({serviceOrigin:origin,fullBackend:true,dashscopeProbe:probe,dashscopeLive:live,expectedMode,fetchImpl:async(url,init)=>{
     const path=new URL(url).pathname;
     calls.push({path,init});
-    if(path==="/api/desktop/health")return Response.json({status:"ok",service:"guet-full-desktop-v1",mode:"synthetic-school",rag:false,school_auth:true,schedule:true,model,...(advertisedProbe?{dashscope_probe:true}:{})});
+    if(path==="/api/desktop/health")return Response.json({status:"ok",service:"guet-full-desktop-v1",mode:expectedMode,rag:false,school_auth:true,schedule:true,model,...(advertisedProbe?{dashscope_probe:true}:{}),...(advertisedLive?{dashscope_live:true,model_live:true,model_provider:liveProvider}:{})});
     if(path==="/api/auth/school/challenge")return Response.json({challenge_id:"start",captcha_required:false,expires_in:120});
     if(path==="/api/auth/school/login")return Response.json({user:{role:"user",name:"Fixture",username:account},csrf_token:"a".repeat(64)},
       {headers:{"set-cookie":"sai_session="+token+"; Secure; HttpOnly; Path=/; Max-Age=259200"}});
@@ -127,4 +127,39 @@ test("one-shot probe refuses non-exact prompts and retry before network, includi
   const paths=f.calls.filter(c=>c.path==="/api/chat");
   assert.equal(paths.length,1);
   assert.equal(JSON.parse(paths[0].init.body).message,fixed);
+});
+
+test("live mode fails closed on unsolicited, wrong, or missing provider capabilities",async()=>{
+  for(const options of [{advertisedLive:true},{live:true},{live:true,advertisedLive:true,liveProvider:"other"},{live:true,advertisedLive:true,model:false}]){
+    const f=setup(options);
+    await assert.rejects(f.login(),{code:"service_mode_mismatch"});
+    assert.equal(f.calls.some(x=>x.path.includes("/api/auth/")),false);
+  }
+  const mixed=setup({probe:true,live:true,advertisedLive:true});
+  assert.equal((await mixed.client.status()).configured,false);
+  assert.deepEqual(mixed.calls,[]);
+});
+test("live dispatch requires boolean consent and only forwards exact text, scoped ID and consent",async()=>{
+  const f=setup({live:true,advertisedLive:true,expectedMode:"real-school"});await f.login();
+  assert.equal((await f.client.status()).dashscopeLive,true);
+  const [row]=await f.client.conversationList({});
+  const streamId="abcdefghijklmnop";
+  const make=(fields)=>f.client.request("chatStream",{id:row.id,streamId,...fields},()=>{});
+  for(const args of [{text:"first"},{text:"first",outboundConsent:1},{text:"first",outboundConsent:"true"},{text:"first",outboundConsent:false},{retryId:"known",outboundConsent:true}]){
+    await assert.rejects(make(args),{code:"request_rejected"});
+  }
+  for(const entry of [{provider:"other"},{history:["private synthetic history"]},{outbound_consent:true}]){
+    await assert.rejects(make({text:"first",outboundConsent:true,...entry}),{code:"invalid_input"});
+  }
+  assert.equal(f.calls.filter(x=>x.path==="/api/chat").length,0);
+  for(const text of ["first approved draft","second separately approved draft"])await make({text,outboundConsent:true});
+  assert.deepEqual(f.calls.filter(x=>x.path==="/api/chat").map(x=>JSON.parse(x.init.body)),[
+    {conversation_id:101,message:"first approved draft",outbound_consent:true},
+    {conversation_id:101,message:"second separately approved draft",outbound_consent:true}
+  ]);
+});
+test("ordinary mode cannot project a forged live consent field",async()=>{
+  const f=setup();await f.login();const [row]=await f.client.conversationList({});
+  await assert.rejects(f.client.request("chatStream",{id:row.id,streamId:"abcdefghijklmnop",text:"ordinary",outboundConsent:true},()=>{}),{code:"invalid_input"});
+  assert.equal(f.calls.filter(x=>x.path==="/api/chat").length,0);
 });

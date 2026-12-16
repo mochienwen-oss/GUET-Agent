@@ -12,9 +12,9 @@ const renderer=app.isPackaged?path.join(process.resourcesPath,'renderer'):path.j
 // The genuine preview cannot share profiles or instance locks with fixture releases.
 const syntheticQA=process.env.GUET_CAMPUS_EXPECT_MODE==='synthetic-school';
 const backgroundQA=syntheticQA&&process.env.GUET_CAMPUS_QA_BACKGROUND==='1';
-const productName=syntheticQA?'GUET-Campus-DashScope-091-SyntheticQA':'GUET-Campus-DashScope-091';
+const productName=syntheticQA?'GUET-Campus-DashScope-092-SyntheticQA':'GUET-Campus-DashScope-092';
 app.setName(productName);
-const dataRoot=backgroundQA?mkdtempSync(path.join(app.getPath('temp'),'guet-dashscope-091-qa-')):path.join(app.getPath('appData'),productName);
+const dataRoot=backgroundQA?mkdtempSync(path.join(app.getPath('temp'),'guet-dashscope-092-qa-')):path.join(app.getPath('appData'),productName);
 mkdirSync(dataRoot,{recursive:true});
 app.setPath('userData',dataRoot);
 app.setPath('sessionData',dataRoot);
@@ -92,7 +92,7 @@ const campusOps=Object.freeze({
   conversationMessages:a=>{checkKeys(a,['id']);return a;},
   conversationRename:a=>{checkKeys(a,['id','title']);return a;},
   conversationDelete:a=>{checkKeys(a,['id']);return a;},
-  chatStream:a=>{checkKeys(a,['id','streamId','text','retryId','title']);return a;},
+  chatStream:a=>{checkKeys(a,['id','streamId','text','retryId','title','outboundConsent']);return a;},
   cancelChatStream:a=>{checkKeys(a,['streamId']);return a;},
   chatTurn:a=>{checkKeys(a,["text"]);return {text:a.text};},
   emailSettings:noArgs,

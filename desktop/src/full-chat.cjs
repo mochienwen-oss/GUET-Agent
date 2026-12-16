@@ -49,7 +49,7 @@ async function readChatStream(response,controller,onFrame,fail){
   }
 }
 
-function createFullChat({enabled,dashscopeProbe=false,fail,services,withSession}){
+function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,fail,services,withSession}){
   const conversations=new Map(), byServer=new Map(), streams=new Map();
   let probeDispatched=false;
   const opaque=()=>randomBytes(20).toString("hex");
@@ -139,10 +139,13 @@ function createFullChat({enabled,dashscopeProbe=false,fail,services,withSession}
       });
     },
     async chatStream(args, emit){
-      requireFull();check(args,["id","text","retryId","streamId","title"]);
+      requireFull();check(args,["id","text","retryId","streamId","title","outboundConsent"]);
       if(!/^[a-zA-Z0-9_-]{16,80}$/.test(typeof args.streamId==="string"?args.streamId:"")
         || streams.has(args.streamId)||streams.size>=1||typeof emit!=="function"
         || (Object.hasOwn(args,"text")===Object.hasOwn(args,"retryId")))fail("invalid_input");
+      if(dashscopeLive){
+        if(args.outboundConsent!==true||Object.hasOwn(args,"retryId"))fail("request_rejected");
+      }else if(Object.hasOwn(args,"outboundConsent"))fail("invalid_input");
       if(dashscopeProbe&&(probeDispatched||args.text!=="请只回答：连接成功"||Object.hasOwn(args,"retryId")))fail("request_rejected");
       const controller=new AbortController(), entry={id:args.id,controller};
       streams.set(args.streamId,entry);
@@ -170,6 +173,7 @@ function createFullChat({enabled,dashscopeProbe=false,fail,services,withSession}
             body.message=text;
           }
           let saved=false,failed=false, total=0;
+          if(dashscopeLive)body.outbound_consent=true;
           if(dashscopeProbe)probeDispatched=true;
           await send("/api/chat",{body,stream:frame=>{
             live();
