@@ -8,12 +8,12 @@ from time import monotonic
 
 from langgraph.graph import END, START, StateGraph
 
-from agent.runtime import chat_skills
+from agent.orchestration import chat_skills
 from knowledge.answer import evidence as EA
 from knowledge.answer import verify as VF
 from agent.runtime import run_store
 from core.config import settings
-from llm.llm_api_client import complete_sync
+from agent.runtime.model_calls import complete_sync
 
 logger = logging.getLogger('uvicorn.error')
 
@@ -87,7 +87,29 @@ def _retrieve_node(state):
     import hashlib
     from knowledge.retrieval.recall.retrieval import retrieve_ranked
     from core import redis_cache
-    from knowledge.catalog.document_availability import require_ready, SourceUnavailable
+    from knowledge.catalog.document_availability import require_ready, require_source, SourceUnavailable
+
+    if state.get("scope_notice"):
+        return state
+    plan = state.get("plan")
+    if plan is not None:
+        require_ready(plan.revision)
+        state["source_revision"] = plan.revision
+        try:
+            require_source(plan.title, plan.source_sha256, document_id=plan.document_id)
+        except SourceUnavailable:
+            return state
+        result = retrieve_ranked(plan.query, document_id=plan.document_id, explicit_document_scope=True)
+        require_ready(plan.revision)
+        if result.get("source_revision") not in (None, plan.revision):
+            return state
+        state["children"] = [
+            child for child in result.get("contexts") or []
+            if str(child.get("document_id")) == str(plan.document_id)
+            and (child.get("source_sha256") or child.get("version_id")) == plan.source_sha256
+        ]
+        return state
+
     # 缓存键含 source_revision：入库/重建后 revision 变化自动失效，不会读到旧证据。
     try:
         rev = require_ready()
@@ -112,20 +134,42 @@ def _retrieve_node(state):
 
 
 def _assemble_node(state):
-    from database.db import SessionLocal
+    from database.db import Document, SessionLocal
+    from hashlib import sha256
+
+    if state.get("scope_notice") or not state["children"]:
+        return state
+    plan = state.get("plan")
     budget = settings.max_context_chars
     with SessionLocal() as db:
+        if plan is not None:
+            doc = db.get(Document, plan.document_id)
+            if (doc is None or doc.status != "ready" or doc.title != plan.title or not doc.content
+                    or sha256(doc.content.encode("utf-8")).hexdigest() != plan.source_sha256):
+                return state
         units = EA.assemble_evidence(state["children"], budget, db)
+    if plan is not None:
+        units = [u for u in units if u.document_id == plan.document_id and u.version_id == plan.source_sha256]
     state["units"] = units
     state["evidence"] = EA.evidence_message(units)
     return state
 
 
 def _answer_node(state):
+    plan = state.get("plan")
     if not state.get("evidence"):
         from knowledge.answer.replies import RETRIEVAL_REPLIES
 
-        state["answer"] = RETRIEVAL_REPLIES["no_evidence"]
+        state["answer"] = (state.get("scope_notice") or (plan.no_evidence if plan is not None
+                           else RETRIEVAL_REPLIES["no_evidence"]))
+        return state
+    if plan is not None and plan.fallback:
+        from knowledge.curriculum.chat_scope import reference_answer
+
+        # Direct, version-bound excerpts cannot turn the alternate plan into
+        # an unsupported model claim about this student's own requirements.
+        state["units"] = state["units"][:2]
+        state["answer"] = reference_answer(plan, state["units"])
         return state
     messages = list(state["messages"])
     messages.append({"role": "user", "content":
@@ -144,6 +188,9 @@ def _answer_node(state):
 
 
 def _verify_node(state):
+    plan = state.get("plan")
+    if plan is not None and plan.fallback:
+        return state  # The alternate answer contains only server-rendered excerpts.
     violations = VF.verify_answer(state["answer"], state["units"])
     state["violations"] = violations
     if violations and state["repair"] < 1:
@@ -181,7 +228,8 @@ _KNOWLEDGE = _knowledge_graph()
 
 def run_turn_graph(messages, *, task, tools, execute, max_steps, max_calls,
                    on_progress=None, requests_left=None, on_tool_result=None,
-                   on_output=None, on_usage=None, prepare=None, context=None, intent=None, search_query=None):
+                   on_output=None, on_usage=None, prepare=None, context=None, intent=None, search_query=None,
+                   scope_history=()):
     """Route once, run the selected workflow, and return the chat result."""
     question = _last_question(messages)
     route = intent or chat_skills.match_intent(
@@ -192,7 +240,12 @@ def run_turn_graph(messages, *, task, tools, execute, max_steps, max_calls,
                         prepare=prepare, route=route, max_calls=max_calls)
     if prepare is not None:
         prepare(0, messages, [])
+    from knowledge.curriculum.chat_scope import select_for_chat
+
+    selected = select_for_chat(question, search_query=search_query, history=scope_history)
     state = {"messages": list(messages), "question": search_query or question, "children": [],
+             "scope_notice": selected if isinstance(selected, str) else None,
+             "plan": None if isinstance(selected, str) else selected,
              "units": [], "evidence": "", "answer": "", "violations": [],
              "repair": 0, "repair_pending": False, "usage": [],
              "on_output": on_output, "source_revision": None}

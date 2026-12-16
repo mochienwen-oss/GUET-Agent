@@ -6,6 +6,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from campus.schemas import CampusContinueArgs, EmptyClassroomQuery
+from agent.orchestration.intent_schema import INTENT_JSON_SCHEMA, IntentResult
 
 _SKILLS = Path(__file__).resolve().parents[1] / "skills" / "chat"
 VISIBLE_SKILLS = frozenset({"ppt", "classroom"})
@@ -176,7 +177,7 @@ def follow_up_intent(question, previous):
             return previous
     if previous == "table_qa" and re.match(r"^(?:那|再|这次|改成|换成)?\s*(?:按|分|再算|同样)", text):
         return previous
-    if previous == "knowledge" and _RESUME.match(text) and re.search(r"20\d{2}级|(?:大|研)[一二三四]|年级|专业|校区", text):
+    if previous == "knowledge" and _RESUME.match(text) and re.search(r"(?<!\d)(?:20\d{2}|\d{2})\s*(?:级|(?:年)?版|年(?:呢|[?？。\s]*$))|(?:大|研)[一二三四]|年级|专业|校区", text):
         return previous
     return None
 
@@ -229,7 +230,7 @@ def infer_intent(question, turns, previous=None):
                      question, re.I):
         return "conversation", ""
     from httpx import RequestError
-    from llm.llm_api_client import ApiHttpError, ModelResponseError, complete_sync
+    from agent.runtime.model_calls import ApiHttpError, ModelResponseError, StructuredOutputUnsupported, complete_sync
 
     messages = [
         {"role": "system", "content":
@@ -246,24 +247,26 @@ def infer_intent(question, turns, previous=None):
         }, ensure_ascii=False)},
     ]
     try:
-        payload = complete_sync(messages, task="planning", purpose="chat_intent", json_object=True)
-        value = json.loads(payload.get("text") or "{}")
-        intent = value.get("intent") if isinstance(value, dict) else None
+        try:
+            payload = complete_sync(messages, task="planning", purpose="chat_intent", json_schema=INTENT_JSON_SCHEMA)
+        except StructuredOutputUnsupported:
+            payload = complete_sync(messages, task="planning", purpose="chat_intent", json_object=True)
+        value = IntentResult.model_validate_json(payload.get("text") or "{}")
     except (ApiHttpError, ModelResponseError, RequestError, TypeError, ValueError):
         return "conversation", ""
+    intent = value.intent
     if intent == "clarify":
-        clarify = value.get("question")
+        clarify = value.question
         if not isinstance(clarify, str) or not clarify.strip():
             return "clarify", "你希望我直接在聊天里给出内容，还是生成一个可下载的文件？"
         question_text = re.split(r"[？?\r\n]", clarify.strip(), maxsplit=1)[0]
         return "clarify", question_text[:139] + "？"
-    options = VISIBLE_SKILLS | DOCUMENT_INTENTS | {"schedule", "campus_alerts", "knowledge", "table_qa", "memory", "conversation"}
-    return (intent if isinstance(intent, str) and intent in options else "conversation"), ""
+    return intent, ""
 
 
 def execute(skill, messages, question, execute_tool, *, previous_query=None, previous_request=None,
             previous_document=None):
-    from llm.llm_api_client import complete_sync
+    from agent.runtime.model_calls import complete_sync
 
     if skill == "classroom":
         policy = (_SKILLS / "classroom.md").read_text(encoding="utf-8")

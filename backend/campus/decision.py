@@ -1,6 +1,6 @@
 """为桌面校园任务选择下一步；实际页面操作由桌面宿主负责。"""
 import json
-from llm.llm_api_client import complete_sync
+from agent.runtime.model_calls import complete_sync
 
 TOOLS = [{"type": "function", "function": {"name": "page_action",
     "description": "根据当前页面选择下一步操作，或说明已完成/需要用户协助。",

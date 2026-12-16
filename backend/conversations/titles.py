@@ -25,7 +25,7 @@
 #
 # 所以分工是：**模型负责读出主题，规则负责收尾**（去语气词、去标点、按自然停顿截断）。
 # 本模块只做规则那一半，因此保持纯函数 —— 可脱离 LLM 单测，正是把逻辑从
-# `routers/chat.py` 与 `llm_client.py` 里搬出来的原因。
+# `routers/chat.py` 与 `model_tasks.py` 里搬出来的原因。
 
 import re
 

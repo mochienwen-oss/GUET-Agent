@@ -9,7 +9,7 @@ import httpx
 
 from agent.core.request_control import check_cancelled
 from agent.runtime import run_store
-from llm.llm_api_client import ApiHttpError, ModelResponseError, complete_sync
+from agent.runtime.model_calls import ApiHttpError, ModelResponseError, complete_sync
 
 logger = logging.getLogger('uvicorn.error')
 

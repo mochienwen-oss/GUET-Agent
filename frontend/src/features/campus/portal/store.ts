@@ -45,7 +45,7 @@ export const usePortalStore = defineStore('portal', () => {
   const autoOpenRequest = ref(0)
   let autoOpened = false
   /** 上次看过面板的时间戳：比它新的条目算「新提醒」。 */
-  const seenAt = ref(Number(localStorage.getItem(SEEN_KEY) || 0))
+  const seenAt = ref(0)
 
   let source: EventSource | null = null
   let reloadTimer = 0
@@ -54,6 +54,7 @@ export const usePortalStore = defineStore('portal', () => {
   let unwatch: (() => void) | null = null
   let inFlight: Promise<void> | undefined
   let entry = 0
+  let requests = new AbortController()
 
   const todos = computed(() => overview.value?.todos ?? [])
   const bulletins = computed(() => overview.value?.bulletins ?? [])
@@ -88,25 +89,33 @@ export const usePortalStore = defineStore('portal', () => {
     autoOpenRequest.value += 1
   }
 
+  function seenKey() {
+    if (auth.sessionMarker === 'preview') return SEEN_KEY + ':preview'
+    return auth.sessionMarker && auth.user ? SEEN_KEY + ':' + auth.user.id : ''
+  }
+
   function markSeen() {
+    const key = seenKey()
+    if (!key) return
     // 用户已经看过了：把自动弹窗的闩重新挂上，
     // 下一次「有新公告」还能再弹一次（此时 freshBulletins 已清零，不会原地重弹）。
     autoOpened = false
     seenAt.value = Date.now()
-    try { localStorage.setItem(SEEN_KEY, String(seenAt.value)) } catch { /* 隐私模式写入失败不影响计数 */ }
+    try { localStorage.setItem(key, String(seenAt.value)) } catch { /* 隐私模式写入失败不影响计数 */ }
   }
 
   /** 重拉一次只读数据。并发时只记一个「待补拉」，避免同一刻打三次学校接口。 */
-  async function fetchData(refresh: boolean, marker: string) {
+  async function fetchData(refresh: boolean, requestEntry: number) {
     loading.value = true
     try {
-      const data = await (refresh ? refreshOverview() : fetchOverview())
-      if (auth.sessionMarker !== marker) return
+      const signal = requests.signal
+      const data = await (refresh ? refreshOverview(signal) : fetchOverview(signal))
+      if (requestEntry !== entry) return
       overview.value = data
       error.value = ''
       lastSync.value = Date.now()
     } catch (err) {
-      if (auth.sessionMarker !== marker) return
+      if (requestEntry !== entry) return
       const message = (err as Error)?.message || ''
       // 顺序有意义：二次认证的回包里也可能出现「登录」，必须先判 MFA。
       error.value = NEEDS_MFA.test(message) ? 'needMfa'
@@ -115,30 +124,35 @@ export const usePortalStore = defineStore('portal', () => {
       // 只有「学校会话真失效」才把通道标成过期；等验证码期间通道还是好的。
       if (error.value === 'needLogin') streamState.value = 'expired'
     } finally {
-      loading.value = false
-      inFlight = undefined
-      if (queued) {
-        queued = false
-        window.setTimeout(() => void reload(), 800)
+      if (requestEntry === entry) {
+        loading.value = false
+        inFlight = undefined
+        if (queued) {
+          queued = false
+          schedule(800)
+        }
       }
     }
   }
 
   async function reload(refresh = false) {
-    const marker = auth.sessionMarker
-    if (!marker) return
-    if (inFlight) {
+    if (!auth.sessionMarker) return
+    const requestEntry = entry
+    while (inFlight) {
       if (!refresh) { queued = true; return inFlight }
       await inFlight
-      if (auth.sessionMarker !== marker) return
+      if (requestEntry !== entry) return
     }
-    inFlight = fetchData(refresh, marker)
+    inFlight = fetchData(refresh, requestEntry)
     await inFlight
   }
 
   function schedule(delay = 400) {
+    const requestEntry = entry
     window.clearTimeout(reloadTimer)
-    reloadTimer = window.setTimeout(() => void reload(), delay)
+    reloadTimer = window.setTimeout(() => {
+      if (requestEntry === entry) void reload()
+    }, delay)
   }
 
   function connect() {
@@ -150,7 +164,7 @@ export const usePortalStore = defineStore('portal', () => {
     source = stream
 
     stream.addEventListener('open', () => {
-      failures = 0
+      if (source === stream) failures = 0
     })
 
     // 后端所有事件都挂在 portal 这一个事件名下，用 data.kind 区分类型。
@@ -205,9 +219,9 @@ export const usePortalStore = defineStore('portal', () => {
    *   成功才连通道；失败就把通道标成对应状态，把原因留给面板上的提示说。
    */
   async function sync(refresh = false) {
-    const marker = auth.sessionMarker
+    const requestEntry = entry
     await reload(refresh)
-    if (auth.sessionMarker !== marker || !unwatch) return
+    if (requestEntry !== entry || !unwatch) return
     if (!error.value) {
       connect()
       return
@@ -218,30 +232,43 @@ export const usePortalStore = defineStore('portal', () => {
   }
 
   /** 进入应用外壳时调用：有登录会话就同步一次（reload + connect）。 */
+  function invalidateRequests() {
+    entry += 1
+    requests.abort()
+    requests = new AbortController()
+    inFlight = undefined
+    loading.value = false
+    queued = false
+    disconnect()
+  }
+
+  watch(() => auth.sessionMarker, () => {
+    invalidateRequests()
+    overview.value = null
+    error.value = ''
+    lastSync.value = 0
+    streamState.value = 'idle'
+    autoOpened = false
+    const key = seenKey()
+    seenAt.value = 0
+    try { if (key) seenAt.value = Number(localStorage.getItem(key) || 0) } catch { /* Storage unavailable. */ }
+  }, { immediate: true, flush: 'sync' })
+
   function start(prepareEntry: () => Promise<void>) {
     if (unwatch) return
     unwatch = watch(() => auth.sessionMarker, async (marker) => {
-      const sequence = ++entry
-      disconnect()
-      if (streamState.value === 'expired') streamState.value = 'idle'
-      autoOpened = false
-      if (!marker) {
-        overview.value = null
-        error.value = ''
-        lastSync.value = 0
-        return
-      }
+      if (!marker) return
+      const requestEntry = entry
       const campusEntry = marker !== 'preview' && !auth.isAdmin
       if (campusEntry) await prepareEntry()
-      if (sequence === entry && marker === auth.sessionMarker) await sync(campusEntry)
+      if (requestEntry === entry) await sync(campusEntry)
     }, { immediate: true })
   }
 
   function stop() {
-    entry += 1
     unwatch?.()
     unwatch = null
-    disconnect()
+    invalidateRequests()
   }
 
   /**
@@ -250,15 +277,30 @@ export const usePortalStore = defineStore('portal', () => {
    * ★ 只在 needMfa 时由对话框调用：发码 → 用户回填 → 学校记住本设备，之后就和平常
    *   一样静默换票。验证码本身不经过 store，也不落任何本地存储。
    */
-  async function startMfa(): Promise<PortalMfaStart> {
-    return startPortalMfa()
+  async function currentMfa<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
+    if (!auth.sessionMarker) return null
+    const requestEntry = entry
+    try {
+      const result = await request(requests.signal)
+      return requestEntry === entry ? result : null
+    } catch (error) {
+      if (requestEntry === entry) throw error
+      return null
+    }
+  }
+
+  function startMfa(): Promise<PortalMfaStart | null> {
+    return currentMfa(startPortalMfa)
   }
 
   /** 回填验证码：通过后后端已经清掉旧换票结果，这里立刻重拉一次数据并重连通道。 */
   async function verifyMfa(code: string) {
-    const result = await verifyPortalMfa(code)
+    const requestEntry = entry
+    const result = await currentMfa(signal => verifyPortalMfa(code, signal))
+    if (requestEntry !== entry || !result) return null
     error.value = ''
     await reload()
+    if (requestEntry !== entry) return null
     if (!error.value) connect()
     return result
   }

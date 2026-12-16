@@ -9,11 +9,12 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from agent.runtime import graph as agent_graph
-from agent.runtime import chat_skills, context_builder, tool_results
+from agent.orchestration import chat_skills, model_tasks
+from agent.orchestration import graph as agent_graph
+from agent.runtime import context_builder, cost_budget
+from agent.runtime.tools import results as tool_results
 from knowledge.answer.replies import RETRIEVAL_REPLIES
 from conversations import conversation_context_store as context_store
-from llm import cost_budget, llm_client
 from conversations import titles
 from security.auth import require_auth
 from core.config import settings
@@ -62,7 +63,7 @@ async def _auto_title(conversation_id: int, question: str, placeholder: str,
         cur = s.query(Conversation).filter(Conversation.id == conversation_id).first()
         if not cur or cur.title != placeholder:
             return ""
-        new_title = await llm_client.generate_title(question, user_id=cur.user_id, conversation_id=conversation_id)
+        new_title = await model_tasks.generate_title(question, user_id=cur.user_id, conversation_id=conversation_id)
         if not new_title:
             return ""
         cur.title = new_title
@@ -200,9 +201,9 @@ def _chat(body, user, db, lease, *, session_token=''):
                                            before_id=user_message_id)
     if settings.database_url:
         from memory.history import history as prepare_history, _tokens
-        from agent.runtime.registry import schemas
+        from agent.orchestration.tools.catalog import schemas
         from llm.llm_api_config import get_api_config
-        from llm.llm_client import SYSTEM_PROMPT
+        from agent.orchestration.model_tasks import SYSTEM_PROMPT
         # Reserve room for trusted instructions, schemas, recalled memory and the response.
         reserve = (_tokens(SYSTEM_PROMPT) + _tokens(json.dumps(schemas(), ensure_ascii=False))
                    + settings.memory_recall_token_budget + get_api_config().tasks['planning'].max_output_tokens)

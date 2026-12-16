@@ -106,13 +106,14 @@ export interface CourseTableData {
 }
 
 /** 重新从教务系统拉一遍课表（需要学校会话；过期返回 428）。 */
-export async function syncCourseTable(semesterId?: number, notificationBatch?: boolean) {
+export async function syncCourseTable(semesterId?: number, notificationBatch?: boolean, signal?: AbortSignal) {
   return (await api.post<CourseTableData>('/campus/course-table/sync', null, {
     params: { semesterId, notificationBatch },
+    signal,
   })).data
 }
 
 /** 读取最近一次同步的课表；没同步过返回 table: null。 */
-export async function getCourseTable() {
-  return (await api.get<{ table: CourseTableData | null }>('/campus/course-table')).data
+export async function getCourseTable(signal?: AbortSignal) {
+  return (await api.get<{ table: CourseTableData | null }>('/campus/course-table', { signal })).data
 }

@@ -8,11 +8,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
 from agent.core.request_control import run_sync
-from agent.runtime import context_builder, registry, run_store, tool_results
-from agent.runtime.rag_graph import run_turn_graph
+from agent.runtime import context_builder, run_store
+from agent.runtime.tools import results as tool_results
+from agent.orchestration.tools import catalog as registry
+from agent.orchestration.rag_graph import run_turn_graph
 from knowledge.answer.replies import RETRIEVAL_REPLIES, terminal_retrieval_reply
 from core.config import settings
-from llm.llm_client import SYSTEM_PROMPT
+from agent.orchestration.model_tasks import SYSTEM_PROMPT
 
 
 def _chat_tool(name, arguments, context=None, *, source_question=None):
@@ -32,8 +34,8 @@ BUDGET_REPLY = '今日模型用量已达上限，本轮未能完成；已获得�
 
 def _wrap_up(messages, on_output):
     """额度用尽时用同一份历史收尾；预算再次拒绝就返回固定说明。"""
-    from llm import cost_budget
-    from llm.llm_api_client import complete_sync
+    from agent.runtime import cost_budget
+    from agent.runtime.model_calls import complete_sync
     streaming = {'on_delta': lambda text: on_output('delta', text)} if on_output else {}
     try:
         return complete_sync(messages, task="planning", **streaming)
@@ -62,7 +64,7 @@ class RequestContext:
 
 def _execute_turn(state, context=None):
     import json
-    from llm.llm_api_config import get_api_config
+    from llm.llm_api_config import PROVIDER, get_api_config
     api = get_api_config()
     on_output = context.on_output if context else state.get('on_output')
     # Stable instructions precede all user-specific and request-specific context.
@@ -75,7 +77,7 @@ def _execute_turn(state, context=None):
     messages.append({'role': 'system', 'content': '北京时间今天是 ' +
                      datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat() + '。' +
                      '本次API提供方配置为%s，模型标识为%s；该标识不能证明未公开的内部训练版本。' %
-                     (api.active_profile, api.active.model)})
+                     (PROVIDER, api.deepseek.model)})
     # 稳定前缀：系统规则 + 日期/模型 + 已发送历史。校园条件、记忆等每轮变化的内容
     # 放到历史之后，避免它们把可复用的前缀提前截断（prompt cache 的关键）。
     history_index = len(messages)
@@ -175,7 +177,7 @@ def _execute_turn(state, context=None):
         return terminal_retrieval_reply(name, output)
 
     if context and context.intent in {'classroom', 'word', 'markdown'}:
-        from agent.runtime import chat_skills
+        from agent.orchestration import chat_skills
         from time import monotonic
         started = monotonic()
         classroom_query = (chat_skills.classroom_before_document(state['question'])
@@ -282,14 +284,15 @@ def _execute_turn(state, context=None):
         check_request(current, schemas)
         context_builder.check(current, schemas, task='planning',
                               soft_budget=settings.agent_context_soft_budget_tokens or None)
-    from llm import cost_budget
+    from agent.runtime import cost_budget
     active_schemas = schemas
     try:
         result = run_turn_graph(messages, task="planning", tools=schemas, execute=execute,
                           max_steps=settings.agent_max_steps, max_calls=settings.agent_max_tool_calls,
                           on_tool_result=tool_result, on_output=on_output, prepare=check_budget,
                           context=context, intent=context.intent if context else None,
-                          search_query=context.search_query if context else None)
+                          search_query=context.search_query if context else None,
+                          scope_history=original_history)
     except cost_budget.BudgetExceeded:
         return {'final_answer': BUDGET_REPLY, 'contexts': [], 'calls': [], 'terminal': False,
                 'paused': True, 'memory_eligible': False, 'files': [], 'campus_actions': []}

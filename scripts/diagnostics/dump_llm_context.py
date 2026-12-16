@@ -69,7 +69,7 @@ def _write_txt(path: Path, question: str, steps, answer: str):
 
 
 async def _ask(question, conversation_id, owner_id):
-    from agent.runtime import graph as agent_graph
+    from agent.orchestration import graph as agent_graph
 
     _STEPS.clear()
     text, calls, error = "", [], None

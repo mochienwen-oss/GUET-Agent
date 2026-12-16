@@ -10,7 +10,7 @@ SYSTEM_PROMPT = Path(settings.system_prompt_path).read_text(encoding="utf-8").st
 
 
 async def generate_title(question, *, user_id=None, conversation_id=None):
-    from llm.llm_api_client import complete
+    from agent.runtime.model_calls import complete
     try:
         result = await run_store.call_in_run_async(
             task='title', purpose='title', user_id=user_id, conversation_id=conversation_id,

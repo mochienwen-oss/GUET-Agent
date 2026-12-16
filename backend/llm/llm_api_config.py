@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from core.config import settings
 from core.paths import PROJECT_ROOT
 
+PROVIDER = 'deepseek'
+PROTOCOL = 'chat_completions'
+
 _RESERVED = {'model', 'input', 'instructions', 'messages', 'tools', 'tool_choice', 'stream',
              'text', 'response_format', 'max_tokens', 'max_completion_tokens', 'max_output_tokens',
              'api_key', 'authorization', 'headers'}
@@ -31,9 +34,8 @@ class Parameters(BaseModel):
         return value
 
 
-class Profile(BaseModel):
+class DeepSeekConnection(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    protocol: Literal['responses', 'chat_completions']
     base_url: str
     model: str = Field(min_length=1)
     api_key_env: str = Field(pattern=r'^[A-Z_][A-Z0-9_]*$')
@@ -42,8 +44,6 @@ class Profile(BaseModel):
     timeout_seconds: float = Field(default=120, gt=0)
     connect_timeout_seconds: float = Field(default=10, gt=0)
     parameters: dict = Field(default_factory=dict)
-    structured_output: Literal['json_schema', 'json_object'] = 'json_schema'
-    chat_max_tokens_field: Literal['max_tokens', 'max_completion_tokens'] = 'max_tokens'
 
     @field_validator('parameters')
     @classmethod
@@ -70,25 +70,18 @@ class Profile(BaseModel):
 
 class APIConfig(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    version: Literal['llm-api/1']
-    active_profile: str
-    profiles: dict[str, Profile]
+    version: Literal['llm-api/2']
+    deepseek: DeepSeekConnection
     tasks: dict[str, Parameters]
 
     @model_validator(mode='after')
-    def active_and_tasks(self):
-        if self.active_profile not in self.profiles:
-            raise ValueError('active_profile不存在')
+    def validate_tasks(self):
         if set(self.tasks) != {'planning', 'title', 'grading', 'ppt'}:
             raise ValueError('tasks必须完整定义planning/title/grading/ppt')
-        parameters = {**self.active.parameters, **self.tasks['planning'].parameters}
+        parameters = {**self.deepseek.parameters, **self.tasks['planning'].parameters}
         if any(not isinstance(parameters.get(key, {}), dict) for key in ['reasoning', 'thinking']):
             raise ValueError('reasoning/thinking参数必须是对象')
         return self
-
-    @property
-    def active(self):
-        return self.profiles[self.active_profile]
 
     @property
     def fingerprint(self):

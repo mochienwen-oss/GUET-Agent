@@ -75,7 +75,7 @@ def prepare(messages, tools, *, task, profile=None, soft_budget=None, reserve=No
     _validate_trajectory(messages)
     from llm.llm_api_config import get_api_config
     config = get_api_config()
-    profile = profile or config.active
+    profile = profile or config.deepseek
     hard_limit = getattr(profile, 'context_window_tokens', None)
     if not hard_limit:
         raise ContextBudgetError('模型 profile 未配置 context_window_tokens，拒绝发送',

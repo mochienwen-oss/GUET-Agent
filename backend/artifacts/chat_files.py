@@ -140,7 +140,17 @@ def _decode_csv(data: bytes) -> tuple[str, str]:
     raise UnsupportedSheet("CSV 无法按 UTF-8 或 GB18030 解码，请另存为 UTF-8 后重试")
 
 
-def _formula_stats(path: Path, sheet: str | None) -> tuple[int, int]:
+def _select_sheet(names: list[str], sheet: str | None) -> str:
+    if not names:
+        raise UnsupportedSheet("这个 Excel 文件没有可读取的工作表。")
+    if sheet is None:
+        return names[0]
+    if sheet not in names:
+        raise UnsupportedSheet("指定的工作表不存在。可用工作表：%s" % "、".join(names))
+    return sheet
+
+
+def _formula_stats(path: Path, sheet: str) -> tuple[int, int]:
     """统计公式单元格数量，以及"有公式但没有缓存值"的数量。"""
     if path.suffix.lower() != ".xlsx":
         return 0, 0
@@ -149,19 +159,14 @@ def _formula_stats(path: Path, sheet: str | None) -> tuple[int, int]:
     try:
         formulas = openpyxl.load_workbook(path, data_only=False, read_only=True)
         cached = openpyxl.load_workbook(path, data_only=True, read_only=True)
-        names = [sheet] if sheet and sheet in formulas.sheetnames else formulas.sheetnames[:1]
+        fs, cs = formulas[sheet], cached[sheet]
         total = missing = 0
-        for name in names:
-            try:
-                fs, cs = formulas[name], cached[name]
-            except KeyError:
-                continue
-            for f_row, c_row in zip(fs.iter_rows(values_only=True), cs.iter_rows(values_only=True)):
-                for f_value, c_value in zip(f_row, c_row):
-                    if isinstance(f_value, str) and f_value.startswith("="):
-                        total += 1
-                        if c_value is None:
-                            missing += 1
+        for f_row, c_row in zip(fs.iter_rows(), cs.iter_rows(values_only=True)):
+            for f_cell, c_value in zip(f_row, c_row):
+                if f_cell.data_type == "f":
+                    total += 1
+                    if c_value is None:
+                        missing += 1
         return total, missing
     except Exception:
         return 0, 0
@@ -172,29 +177,30 @@ def _formula_stats(path: Path, sheet: str | None) -> tuple[int, int]:
             cached.close()
 
 
-def _frame(path: Path, sheet: str | None):
+def _frame(path: Path, sheet: str | None, *, csv_text_column: str | None = None):
     import pandas as pd
     if path.suffix.lower() == ".csv":
         text, encoding = _decode_csv(path.read_bytes())
-        return pd.read_csv(io.StringIO(text)), encoding
+        dtype = {csv_text_column: str} if csv_text_column is not None else None
+        return pd.read_csv(io.StringIO(text), dtype=dtype), encoding
     with pd.ExcelFile(path) as book:
-        name = sheet if sheet in book.sheet_names else book.sheet_names[0]
+        name = _select_sheet(book.sheet_names, sheet)
         return pd.read_excel(book, sheet_name=name), None
 
 
 def describe(row: ChatFile, sheet: str | None = None) -> TableInfo:
     import pandas as pd
     path = Path(row.path)
-    formula_total, formula_missing = _formula_stats(path, sheet)
     if path.suffix.lower() == ".xlsx":
         with pd.ExcelFile(path) as book:
             names = [str(name) for name in book.sheet_names]
-            active = sheet if sheet in names else names[0]
+            active = _select_sheet(names, sheet)
             frame, encoding = pd.read_excel(book, sheet_name=active), None
     else:
         names = ["(csv)"]
         active = names[0]
         frame, encoding = _frame(path, active)
+    formula_total, formula_missing = _formula_stats(path, active)
     columns = [str(column) for column in frame.columns]
     sample_rows = [{str(key): _plain(value) for key, value in record.items()}
                    for record in frame.head(SAMPLE_ROWS).to_dict(orient="records")]

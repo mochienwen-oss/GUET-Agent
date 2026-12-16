@@ -2,6 +2,8 @@
 
 # GUET-Agent
 
+[分层阅读地图](ARCHITECTURE.md)
+
 **校园资料问答 · 对话式文件生成 · 校园服务与邮件提醒**
 
 以校内文档为依据回答规章问题，支持回查引用，并在同一会话中办理查询和生成文件。
@@ -69,7 +71,7 @@ cd frontend && npm ci && cd ..
 cp .env.example .env
 ```
 
-至少填写 `DATABASE_URL`、`LLM_API_KEY`、`ADMIN_PASSWORD`。
+至少填写 `DATABASE_URL`、`ADMIN_PASSWORD` 和模型密钥（默认为 `DASHSCOPE_API_KEY`，以 `deepseek.api_key_env` 为准）。
 **`ADMIN_PASSWORD` 留空会拒绝创建管理员账号并启动失败**——这是刻意设计，避免默认弱口令。
 
 ### 3. 启动
@@ -156,7 +158,7 @@ python scripts/knowledge/ingest_regulations.py "./guet数据文件/规章制度"
 |---|---|
 | `DATABASE_URL` | PostgreSQL 连接串（`postgresql+psycopg://...`） |
 | `REDIS_URL` | 缓存与会话 |
-| `LLM_API_KEY` / `DEEPSEEK_API_KEY` / `DASHSCOPE_API_KEY` | 模型密钥，按 `deploy/llm-api.json` 的 profile 选用 |
+| `LLM_API_KEY` / `DEEPSEEK_API_KEY` / `DASHSCOPE_API_KEY` | 模型密钥，变量名由 `deploy/llm-api.json` 的 `deepseek.api_key_env` 指定 |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | 管理员种子账号，**口令必填** |
 | `QQ_SMTP_SENDER` / `QQ_SMTP_AUTH_CODE` | 可选，启用 QQ 邮箱提醒时填写发件邮箱和 SMTP 授权码 |
 | `VECTOR_BACKEND` | `pgvector`（默认，向量存业务库）或 `qdrant` |

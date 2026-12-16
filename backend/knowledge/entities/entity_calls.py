@@ -354,18 +354,6 @@ def validate_calls(calls, envelope, prior_context=None) -> tuple:
                  for call in calls)
 
 
-_ARGS_HASH = None
-
-
-def _args_hash(args: dict) -> str:
-    global _ARGS_HASH
-    if _ARGS_HASH is None:
-        from knowledge.evidence import args_hash
-
-        _ARGS_HASH = args_hash
-    return _ARGS_HASH(args)
-
-
 def to_dict(validation) -> dict:
     """验证结果 → 纯数据（无时间戳、无随机量）。"""
     return {

@@ -12,10 +12,10 @@ from knowledge.retrieval.evidence_ops.evidence_gate import POLICY_V1
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _b = lambda x: "on" if x else "off"
-    from llm.llm_api_config import get_api_config
+    from llm.llm_api_config import PROVIDER, PROTOCOL, get_api_config
     api = get_api_config()
-    api.active.api_key()
-    generation = '%s/%s/%s/%s' % (api.active_profile, api.active.protocol, api.active.base_url, api.active.model)
+    api.deepseek.api_key()
+    generation = '%s/%s/%s/%s' % (PROVIDER, PROTOCOL, api.deepseek.base_url, api.deepseek.model)
     logging.getLogger("uvicorn.error").info(
         "启动配置 | collection=%s | vector_backend=%s | embed=%s | rerank=%s/fp16=%s | "
         "generation=%s | max_tokens=%s ctx_chars=%s | top_k=%s rerank_pool=%s recall_pool=%s "

@@ -11,7 +11,7 @@ chat 用 ``prompt_tokens``，有的平台把缓存命中放在 ``prompt_cache_hi
 - ``reasoning_tokens`` 通常是 output 的子集，同样不相加；
 - 字段缺失一律记 ``None``，状态记 ``unknown``，绝不填 0。
 
-本模块只做归一化；预算闸在 llm/cost_budget.py（只做 token 预算，不做金额计价）。
+本模块只做归一化；预算闸在 agent/runtime/cost_budget.py（只做 token 预算，不做金额计价）。
 """
 from __future__ import annotations
 

@@ -247,7 +247,7 @@ def _memory_safe(text):
 def _process(job_id, token):
     from database.db import SessionLocal, MemoryControl, MemoryJob, Message, Conversation
     from langgraph.store.postgres import PostgresStore
-    from llm.llm_api_client import complete_sync
+    from agent.runtime.model_calls import complete_sync
     from llm.llm_api_config import get_api_config
     from memory.history import _tokens
     with SessionLocal() as db:
@@ -452,7 +452,7 @@ def _apply(job_id, token, changes, *, next_cursor, finished, source_ids):
 
 def work_once():
     from database.db import SessionLocal, MemoryJob
-    from llm import cost_budget
+    from agent.runtime import cost_budget
     claimed = _claim()
     if not claimed:
         return False

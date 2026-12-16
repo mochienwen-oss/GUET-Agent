@@ -110,7 +110,7 @@
           </div>
         </aside>
 
-        <PortalMfaDialog v-model="mfaOpen" @verified="onVerified" />
+        <PortalMfaDialog :key="auth.sessionMarker" v-model="mfaOpen" @verified="onVerified" />
       </div>
     </Transition>
   </Teleport>
@@ -128,13 +128,16 @@ import CourseTableCard from '@/features/campus/components/CourseTableCard.vue'
 import PortalList from '@/features/campus/portal/components/PortalList.vue'
 import PortalMfaDialog from '@/features/campus/portal/components/PortalMfaDialog.vue'
 import { usePortalStore } from '@/features/campus/portal/store'
+import { useAuthStore } from '@/stores/auth'
 import { useUiStore, type CampusSheetTab } from '@/stores/ui'
 
 const emit = defineEmits<{ schoolLogin: [] }>()
 const { t } = useI18n()
 const portal = usePortalStore()
+const auth = useAuthStore()
 const ui = useUiStore()
 const mfaOpen = ref(false)
+watch(() => auth.sessionMarker, () => { mfaOpen.value = false }, { flush: 'sync' })
 
 const tabs = computed<{ key: CampusSheetTab; label: string; badge?: string }[]>(() => [
   { key: 'today', label: t('campus.desk.tabToday') },

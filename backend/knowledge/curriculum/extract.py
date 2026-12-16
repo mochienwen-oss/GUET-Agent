@@ -69,15 +69,6 @@ def _decimal(raw):
         return None, "unparsed"
 
 
-def _decimal_or_none(value):
-    if value in (None, ""):
-        return None
-    try:
-        return Decimal(str(value))
-    except InvalidOperation:
-        return None
-
-
 def _block_open_at_end(table, label, last_row_number):
     """上一片段的模块块是否延续到页末。
 
@@ -140,16 +131,6 @@ def _group_maps(table):
     ranges = {g["group_id"]: (g.get("row_start"), g.get("row_end"))
               for g in table.get("groups") or []}
     return labels, parents, ranges
-
-
-def _ancestor_path(group_id, labels, parents):
-    """分组 ID → 祖先链标签（父在前）。"""
-    out, seen = [], set()
-    while group_id and group_id not in seen:
-        seen.add(group_id)
-        out.append(labels.get(group_id, ""))
-        group_id = parents.get(group_id)
-    return tuple(reversed([label for label in out if label]))
 
 
 def _row_path(row, labels):
@@ -566,21 +547,6 @@ def extract(markdown: str, units, *, document_id: int, version_id: str,
         "generated_at": _now(),
     }
 
-
-
-def _classify_scope(module_path, amount, plan_total, groups, position, fragment_credits):
-    """要求作用范围：有显式模块证据优先；其次总学分；再次整表；否则 unknown。"""
-    if module_path:
-        return "module", "verified", "备注带模块分组/行内分组/文本点名模块"
-    if amount is not None and plan_total is not None and amount == plan_total:
-        return "plan", "verified", (
-            f"数值 {amount} 等于封面总学分 {plan_total}；{position}")
-    if not groups:
-        return "table", "pending", (
-            f"整张表没有模块单元格，要求只能界定到表；{position}")
-    return "unknown", "pending", (
-        f"{position}；数值 {amount if amount is not None else '—'} 与本片段课程学分合计 "
-        f"{fragment_credits} 不相等，原表未给出作用范围")
 
 
 def _extract_statistics(table, headers, labels, page):

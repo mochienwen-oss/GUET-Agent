@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agent.runtime.registry import ToolSpec
+from agent.runtime.tools.definition import ToolSpec
 
 
 class BriefPatch(BaseModel):

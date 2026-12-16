@@ -25,8 +25,9 @@ export const useChatStore = defineStore('chat', {
     async loadConversations() {
       this.conversations = await listConversations()
     },
-    async loadMessages(id: number) {
+    async loadMessages(id: number, shouldApply?: () => boolean) {
       const messages = await getMessages(id)
+      if (shouldApply && !shouldApply()) return
       this.currentId = id
       this.messages = messages
       this.activeSkill = composerSkill([...messages].reverse().find(message => message.role === 'user')?.skill)

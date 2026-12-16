@@ -271,7 +271,7 @@ _PRIORITY_TOOL = {"type": "function", "function": {
 
 def _model_call(user_id, candidates):
     from agent.runtime import run_store
-    from llm.llm_api_client import complete_sync
+    from agent.runtime.model_calls import complete_sync
 
     run = run_store.start_run(task="planning", purpose="campus_email", user_id=user_id)
     try:

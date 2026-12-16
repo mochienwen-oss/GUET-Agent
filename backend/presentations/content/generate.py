@@ -7,7 +7,7 @@ from presentations.content.model import Claim, Slide
 
 
 def _json_reply(instruction: str, payload: dict) -> dict:
-    from llm.llm_api_client import complete_sync
+    from agent.runtime.model_calls import complete_sync
     messages = [{'role': 'system', 'content': instruction},
                 {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]
     content = complete_sync(messages, task='ppt', json_object=True)['text'].strip()

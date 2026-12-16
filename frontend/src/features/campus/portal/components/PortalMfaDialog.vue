@@ -120,6 +120,7 @@ async function send() {
   let ready = false
   try {
     const result = await portal.startMfa()
+    if (!result) return
     info.value = result
     if (!result.required) {
       // 学校已经信任本设备（可能刚在别处验证过）：不必再麻烦用户。
@@ -150,7 +151,7 @@ async function submit() {
   submitting.value = true
   error.value = ''
   try {
-    await portal.verifyMfa(value)
+    if (!(await portal.verifyMfa(value))) return
     code.value = ''
     emit('verified')
     close()

@@ -50,6 +50,7 @@ export const useCampusStore = defineStore('campus', () => {
 
   /** campus_action 入口：任务已由后端创建，这里直接走 HTTP 查询。 */
   async function open(id: string, svc: string, pendingQuery?: CampusQuery) {
+    clear()
     taskId.value = id
     service.value = svc
     conversationId.value = chat.currentId
@@ -60,7 +61,13 @@ export const useCampusStore = defineStore('campus', () => {
   // ★ 查询走服务端接口：教务的 free-list 是纯 HTTP JSON，服务端在用户登录学校
   //   账号时已把会话留下（remember_session），浏览器里直接调就行。
   async function query(spec: CampusQuery) {
-    if (!auth.sessionMarker) return
+    const marker = auth.sessionMarker
+    const requestTask = taskId.value
+    const requestConversation = conversationId.value
+    if (!marker || !requestTask || requestConversation === null || requestConversation !== chat.currentId) return
+    const request = ++sequence
+    const isCurrent = () => request === sequence && marker === auth.sessionMarker
+      && requestTask === taskId.value && requestConversation === chat.currentId
     querying.value = true
     try {
       const date = String(spec.date || spec.start_date || '').slice(0, 10)
@@ -72,23 +79,23 @@ export const useCampusStore = defineStore('campus', () => {
         seats: spec.seats ?? undefined,
         campusId: spec.campusId,
       })
+      if (!isCurrent()) return
       status.value = 'completed'
       detail.value = foundText(data.summary.total)
       // 结果落库成一条助手消息，刷新页面/切会话后仍在（复用现有的 result 接口）
-      if (taskId.value) {
-        await api.post(`/campus/tasks/${taskId.value}/result`, {
-          date: data.date, units: data.units, summary: data.summary, query: spec,
-        }).catch(() => { /* 落库失败不影响本次展示 */ })
-        if (chat.currentId) await chat.loadMessages(chat.currentId)
-      }
+      await api.post(`/campus/tasks/${requestTask}/result`, {
+        date: data.date, units: data.units, summary: data.summary, query: spec,
+      }).catch(() => { /* 落库失败不影响本次展示 */ })
+      if (isCurrent()) await chat.loadMessages(requestConversation, isCurrent)
     } catch (error: unknown) {
+      if (!isCurrent()) return
       const message = (error as { response?: { data?: { error?: string } }; message?: string })
       const text = message.response?.data?.error || message.message || t('campus.error.query')
       // 会话缺失或过期 → 引导去登录，而不是笼统报错
       status.value = NEEDS_LOGIN.test(text) ? 'awaiting_login' : 'failed'
       detail.value = text
     } finally {
-      querying.value = false
+      if (isCurrent()) querying.value = false
     }
   }
   // —— 课程表：欢迎页搜索框下方的表格 + 手动/自动同步 ——
@@ -99,48 +106,62 @@ export const useCampusStore = defineStore('campus', () => {
   const courseTable = ref<CourseTableData | null>(null)
   const tableSyncing = ref(false)
   const tableHint = ref('')
+  let account = 0
+  let tableRevision = 0
+  let tableRequests = new AbortController()
+
+  watch(() => auth.sessionMarker, () => {
+    account += 1
+    tableRequests.abort()
+    tableRequests = new AbortController()
+    clear()
+    courseTable.value = null
+    tableHint.value = ''
+    tableSyncing.value = false
+  }, { flush: 'sync' })
 
   async function loadCourseTable() {
+    if (!auth.sessionMarker) return
+    const requestAccount = account
+    const cachedRevision = tableRevision
     try {
-      courseTable.value = (await getCourseTable()).table
+      const { table } = await getCourseTable(tableRequests.signal)
+      if (requestAccount === account && cachedRevision === tableRevision) courseTable.value = table
     } catch { /* 网络问题不阻塞界面，保留上一次数据 */ }
   }
 
-  let syncingMarker = ''
   async function syncTable(semesterId?: number, notificationBatch?: boolean) {
-    const marker = auth.sessionMarker
-    if (!marker || syncingMarker === marker) return
-    syncingMarker = marker
+    if (!auth.sessionMarker || tableSyncing.value) return
+    const requestAccount = account
     tableSyncing.value = true
     tableHint.value = ''
     try {
-      const table = await syncCourseTable(semesterId, notificationBatch)
-      if (auth.sessionMarker === marker) courseTable.value = table
+      const table = await syncCourseTable(semesterId, notificationBatch, tableRequests.signal)
+      if (requestAccount === account) {
+        tableRevision += 1
+        courseTable.value = table
+      }
     } catch (error: unknown) {
-      if (auth.sessionMarker !== marker) return
+      if (requestAccount !== account) return
       const e = error as { response?: { data?: { error?: string } }; message?: string }
       const text = e.response?.data?.error || e.message || t('campus.error.sync')
       tableHint.value = NEEDS_LOGIN.test(text) ? t('campus.table.needLogin') : text
     } finally {
-      if (syncingMarker === marker) {
-        syncingMarker = ''
-        tableSyncing.value = false
-      }
+      if (requestAccount === account) tableSyncing.value = false
     }
   }
 
   function initSchedule() {
     watch(() => auth.sessionMarker, (marker) => {
-      if (!marker) { clear(); courseTable.value = null; tableHint.value = ''; return }
+      if (!marker) return
       // 先展示缓存，外壳负责从学校更新。
       void loadCourseTable()
     }, { immediate: true })
     // 切会话：恢复该会话最近的校园任务状态（结果已落库的显示完成态）。
     watch(() => chat.currentId, async id => {
       if (id === conversationId.value) return
-      const request = ++sequence
-      taskId.value = ''; service.value = ''; conversationId.value = null
-      status.value = ''; detail.value = ''
+      clear()
+      const request = sequence
       if (!id || !auth.sessionMarker) return
       try {
         const { data } = await api.get(`/conversations/${id}/campus-task`)
@@ -152,7 +173,7 @@ export const useCampusStore = defineStore('campus', () => {
           detail.value = foundText(data.task.result.summary.total)
         }
       } catch { /* 没有可用校园任务的会话保持普通聊天界面 */ }
-    }, { immediate: true })
+    }, { immediate: true, flush: 'sync' })
   }
 
   return { taskId, service, status, detail, querying, serviceName, statusText, statusHint, awaiting, active,

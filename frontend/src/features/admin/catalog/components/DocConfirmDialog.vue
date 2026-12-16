@@ -20,58 +20,9 @@ defineProps<{ title: string; desc: string; running: boolean }>()
 const emit = defineEmits<{ (e: 'cancel'): void; (e: 'confirm'): void }>()
 </script>
 
+<style scoped src="./catalog-dialog.css"></style>
+
 <style scoped>
-/* —— 弹窗 —— */
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(12, 14, 22, 0.42);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: var(--z-modal);
-}
-[data-theme='dark'] .modal-mask {
-  background: rgba(0, 0, 0, 0.6);
-}
-.modal {
-  width: 360px;
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 22px;
-  box-shadow: var(--shadow-lg);
-}
-.modal-title {
-  font-weight: 600;
-  font-size: var(--fs-lead);
-  margin-bottom: 8px;
-}
-.modal-desc {
-  font-size: var(--fs-small);
-  color: var(--text-muted);
-  margin-bottom: 14px;
-  line-height: 1.7;
-}
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
-.modal-btn {
-  height: 38px;
-  padding: 0 16px;
-  border-radius: var(--radius-md);
-  font-size: var(--fs-body);
-}
-.modal-btn.cancel {
-  background: var(--surface-2);
-  color: var(--text);
-}
-.modal-btn.cancel:hover {
-  background: var(--surface-3);
-}
 .modal-btn.danger {
   background: var(--danger);
   color: var(--text-on-accent);

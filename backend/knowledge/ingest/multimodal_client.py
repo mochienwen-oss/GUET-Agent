@@ -1,8 +1,7 @@
 # multimodal_client.py —— 多模态页面解析客户端（替 OCR 的版面理解环节）
 #
 # 配置分工（用户只填模型名）：
-#   deploy/llm-api.json   —— 既有生成配置，提供 **API 基址与密钥**（按 profile 复用，
-#                            与聊天/PPT 完全同一个 API 和 URL）；
+#   deploy/llm-api.json   - shared API endpoint and credential source
 #   deploy/multimodal.json —— 本模块配置：model（必填）、enabled、temperature、
 #                            max_output_tokens、image_scale、prompt_path 等。
 #
@@ -36,8 +35,6 @@ class MultimodalConfig(BaseModel):
 
     version: str = "multimodal/1"
     enabled: bool = False
-    #: 复用 deploy/llm-api.json 里的 profile（同一 API 基址与密钥）
-    profile: str = "aliyun"
     model: str = ""
     temperature: float = 0
     max_output_tokens: int = Field(default=8192, gt=0)
@@ -77,15 +74,12 @@ def get_config() -> MultimodalConfig:
     return _load_config(str(path.resolve()))
 
 
-def _connection(config: MultimodalConfig):
-    """API 基址与密钥来自 llm-api.json 的 profile——与生成任务同一个 API 和 URL。"""
+def _connection():
+    """Use the same gateway endpoint and credential; the vision model is independent."""
     from llm.llm_api_config import get_api_config
 
-    api = get_api_config()
-    profile = api.profiles.get(config.profile)
-    if profile is None:
-        raise ValueError(f"deploy/llm-api.json 中没有 profile：{config.profile}")
-    return profile.base_url, profile.api_key()
+    connection = get_api_config().deepseek
+    return connection.base_url, connection.api_key()
 
 
 def status() -> dict:
@@ -98,7 +92,7 @@ def status() -> dict:
     if not prompt.is_absolute():
         prompt = PROJECT_ROOT / prompt
     info = {"enabled": config.enabled, "model": config.model,
-            "profile": config.profile, "prompt": str(prompt),
+            "profile": "shared_gateway", "prompt": str(prompt),
             "prompt_exists": prompt.is_file(),
             "ready": False}
     if not config.enabled:
@@ -111,7 +105,7 @@ def status() -> dict:
         info["reason"] = f"提示词文件不存在：{prompt}"
         return info
     try:
-        base_url, _key = _connection(config)
+        base_url, _key = _connection()
     except (ValueError, OSError) as exc:
         info["reason"] = f"API 连接配置无效：{exc}"
         return info
@@ -126,8 +120,7 @@ def _prompt(path: str) -> str:
 
 def _post(payload: dict, timeout: float) -> dict:
     """单次 HTTP 调用（测试可替换）。瞬时故障重试一次。"""
-    config = get_config()
-    base_url, api_key = _connection(config)
+    base_url, api_key = _connection()
     url = base_url.rstrip("/") + "/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     for attempt in (1, 2):
@@ -368,7 +361,7 @@ def convert_pdf(content: bytes, page_range: tuple[int, int] | None = None,
     stats.update({
         "source": "multimodal",
         "model": config.model,
-        "profile": config.profile,
+        "profile": "shared_gateway",
         "elapsed_ms": int((time.monotonic() - started) * 1000),
         "page_errors": errors,
     })

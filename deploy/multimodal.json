@@ -1,7 +1,6 @@
 {
   "version": "multimodal/1",
   "enabled": true,
-  "profile": "aliyun",
   "model": "qwen3.8-max",
   "temperature": 0,
   "max_output_tokens": 8192,

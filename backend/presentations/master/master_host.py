@@ -9,7 +9,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from agent.core.request_control import check_cancelled
-from agent.runtime import context_builder, registry
+from agent.runtime import context_builder
+from agent.runtime.tools.execution import execute as execute_tool
+from agent.orchestration.tools import catalog as registry
 from agent.runtime.loop import run_turn
 from core.config import settings
 from core.errors import ApiError
@@ -421,7 +423,7 @@ def advance(state, *, confirmation=None):
                 result = registry.call(name, arguments)
                 _collect_sources(state, result)
             elif name in available_tools:
-                result = registry.execute(available_tools[name], arguments)
+                result = execute_tool(available_tools[name], arguments)
                 if name == 'set_revision_scope' and result['status'] == 'success':
                     files = _files(state)
             else:

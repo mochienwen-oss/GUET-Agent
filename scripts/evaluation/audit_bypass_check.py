@@ -100,7 +100,7 @@ def main() -> int:
 
     # ---------- C. registry 信封 + 循环终止行为 ----------
     print("\n== C. registry 信封与 terminal_retrieval_reply ==")
-    from agent.runtime.registry import call
+    from agent.orchestration.tools.catalog import call
     from knowledge.answer.replies import terminal_retrieval_reply
 
     question = questions[0]

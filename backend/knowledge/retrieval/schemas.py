@@ -2,9 +2,23 @@
 from pydantic import BaseModel, Field, field_validator
 
 
+_MAX_KEYWORDS = 12
+_MAX_KEYWORD_CHARS = 32
+
+
 class SearchRegulationsArgs(BaseModel):
-    query: str
-    keywords: list[str] = Field(default_factory=list)
+    query: str = Field(
+        description="用于语义检索的非空问题。保留用户给出的专业、年级、课程代码等限定；校验时去掉首尾空白。",
+        json_schema_extra={"minLength": 1},
+    )
+    keywords: list[str] = Field(
+        default_factory=list,
+        description=(
+            "用于关键词检索（BM25）的词组，可省略或传 null（按空列表处理）。"
+            "逐项去掉首尾空白、忽略空项并保序去重；"
+            f"清洗后最多 {_MAX_KEYWORDS} 个不同词，每词最多 {_MAX_KEYWORD_CHARS} 个字符。"
+        ),
+    )
 
     @field_validator("query")
     @classmethod
@@ -14,7 +28,7 @@ class SearchRegulationsArgs(BaseModel):
             raise ValueError("不能为空")
         return value
 
-    @field_validator("keywords", mode="before")
+    @field_validator("keywords", mode="before", json_schema_input_type=list[str] | None)
     @classmethod
     def normalize_keywords(cls, value):
         if value is None:
@@ -29,12 +43,12 @@ class SearchRegulationsArgs(BaseModel):
             item = item.strip()
             if not item or item in seen:
                 continue
-            if len(item) > 32:
+            if len(item) > _MAX_KEYWORD_CHARS:
                 raise ValueError("单个关键词不能超过 32 个字符")
             seen.add(item)
             out.append(item)
-        if len(out) > 12:
-            raise ValueError("关键词不能超过 12 个")
+        if len(out) > _MAX_KEYWORDS:
+            raise ValueError(f"关键词不能超过 {_MAX_KEYWORDS} 个")
         return out
 
 
@@ -48,22 +62,5 @@ TRAINING_PARAMETERS = {
 }
 
 
-# ★ 运行时与新 Agent 训练契约：完整语义 query 给 dense/reranker，keywords 给 BM25。
-#
-# 模型可见参数保留业务含义；Pydantic 在执行前校验空值与类型。
-# 历史训练参数只用于离线导出，不决定 API 的消息序列或字段顺序。
-PARAMETERS = {
-    "type": "object",
-    "properties": {
-        "query": {
-            "type": "string",
-            "description": "语义完整、自包含的检索问题，供语义召回和精排使用",
-        },
-        "keywords": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "供关键词召回使用的简短领域术语；没有可靠关键词时传空数组",
-        },
-    },
-    "required": ["query"],
-}
+# The exported runtime schema and ToolSpec use the same validation model.
+PARAMETERS = SearchRegulationsArgs.model_json_schema()

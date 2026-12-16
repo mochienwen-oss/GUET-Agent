@@ -3,7 +3,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agent.runtime.registry import ToolSpec, execute
+from agent.runtime.tools.definition import ToolSpec
+from agent.runtime.tools.execution import execute
 from .python_runner import execute_code
 
 

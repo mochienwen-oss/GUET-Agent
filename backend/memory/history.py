@@ -2,7 +2,9 @@
 import json
 import logging
 from functools import lru_cache
+from math import ceil
 from pathlib import Path
+from threading import Lock
 
 from core.config import settings
 from agent.runtime import run_store
@@ -11,16 +13,37 @@ from memory.user_memory import _uri
 logger = logging.getLogger(__name__)
 
 
+_tokenizer_lock = Lock()
+
+
 @lru_cache(maxsize=1)
 def _tokenizer():
     from tokenizers import Tokenizer
     from core.paths import PROJECT_ROOT
-    return Tokenizer.from_file(str(Path(PROJECT_ROOT) / 'model' / 'embedding_m3' / 'tokenizer.json'))
+
+    path = Path(PROJECT_ROOT) / 'model' / 'embedding_m3' / 'tokenizer.json'
+    try:
+        return Tokenizer.from_file(str(path))
+    except Exception as error:
+        # The native loader reports file and parse failures as a bare Exception.
+        if type(error) is not Exception and not isinstance(error, (OSError, ValueError)):
+            raise
+        logger.warning('conversation_tokenizer_unavailable; using conservative byte estimate')
+        return None
 
 
 def _tokens(text):
-    return int(len(_tokenizer().encode(text, add_special_tokens=False).ids)
-               * settings.memory_token_estimate_multiplier)
+    # A cache miss can run concurrently; serialize loading and the fallback warning.
+    with _tokenizer_lock:
+        tokenizer = _tokenizer()
+    multiplier = settings.memory_token_estimate_multiplier
+    if tokenizer is not None:
+        return int(len(tokenizer.encode(text, add_special_tokens=False).ids) * multiplier)
+
+    # Count all UTF-8 bytes as a conservative proxy, without a second large buffer.
+    size = sum(len(text[i:i + 4096].encode('utf-8', 'surrogatepass'))
+               for i in range(0, len(text), 4096))
+    return ceil(size * max(1.0, multiplier))
 
 
 def check_request(messages, tools):
@@ -39,7 +62,7 @@ def _namespace(user_id, conversation_id):
 
 def history(messages, question, user_id, conversation_id, *, reserve_tokens=0, input_budget=None):
     from langgraph.store.postgres import PostgresStore
-    from llm.llm_api_client import complete_sync
+    from agent.runtime.model_calls import complete_sync
 
     namespace = _namespace(user_id, conversation_id)
     with PostgresStore.from_conn_string(_uri()) as store:

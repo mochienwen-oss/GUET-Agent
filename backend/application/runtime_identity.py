@@ -30,4 +30,4 @@ def local_sanity():
 
 def verify_runtime():
     from llm.llm_api_config import get_api_config
-    get_api_config().active.api_key()  # Validate credentials without a paid probe or /models dependency.
+    get_api_config().deepseek.api_key()  # Validate credentials without a paid probe or /models dependency.

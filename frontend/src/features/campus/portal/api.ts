@@ -55,13 +55,13 @@ export interface PortalStatus {
 }
 
 /** 合并读取待办 + 课程公告 + 通知（服务端串行打三个学校接口，超时给足）。 */
-export async function fetchOverview() {
-  return (await api.get<PortalOverview>('/portal/overview', { timeout: 25000 })).data
+export async function fetchOverview(signal?: AbortSignal) {
+  return (await api.get<PortalOverview>('/portal/overview', { timeout: 25000, signal })).data
 }
 
 /** 进入页面时同步一次，同时提交邮件候选。 */
-export async function refreshOverview() {
-  return (await api.post<PortalOverview>('/portal/overview/refresh', null, { timeout: 25000 })).data
+export async function refreshOverview(signal?: AbortSignal) {
+  return (await api.post<PortalOverview>('/portal/overview/refresh', null, { timeout: 25000, signal })).data
 }
 
 /** 会话与实时通道状态（诊断用，也用于判断「要不要先登录学校账号」）。 */
@@ -85,11 +85,11 @@ export interface PortalMfaStart {
  * ★ 只有「学校把教学平台配置成需要多因子认证」时才需要这一步；发码动作本身
  *   不改学校任何业务数据，失败也不影响已经可用的教务功能（如空教室查询）。
  */
-export async function startPortalMfa() {
-  return (await api.post<PortalMfaStart>('/portal/mfa/start', {}, { timeout: 30000 })).data
+export async function startPortalMfa(signal?: AbortSignal) {
+  return (await api.post<PortalMfaStart>('/portal/mfa/start', {}, { timeout: 30000, signal })).data
 }
 
 /** 回填动态码并让学校信任本设备；成功后后端会自动清掉换票缓存。 */
-export async function verifyPortalMfa(code: string) {
-  return (await api.post<{ ok: boolean; account?: string }>('/portal/mfa/verify', { code }, { timeout: 30000 })).data
+export async function verifyPortalMfa(code: string, signal?: AbortSignal) {
+  return (await api.post<{ ok: boolean; account?: string }>('/portal/mfa/verify', { code }, { timeout: 30000, signal })).data
 }

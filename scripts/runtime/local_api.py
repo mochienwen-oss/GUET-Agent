@@ -21,7 +21,7 @@ def main():
     sys.path.insert(0, str(ROOT / 'backend'))
     from core import platform_boot  # noqa: F401 — 必须在导入 SQLAlchemy 之前
     from llm.llm_api_config import get_api_config
-    get_api_config().active.api_key()
+    get_api_config().deepseek.api_key()
     import uvicorn
     uvicorn.run('main:app', host=args.host, port=args.port)
 

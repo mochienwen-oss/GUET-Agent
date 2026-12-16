@@ -84,7 +84,10 @@ def compute_table(runtime_context: RuntimeContext, file_id: str, operation: str,
         raise ValueError("该表有 %d 个公式单元格没有缓存值，无法可靠计算。"
                          "请在 Excel 里打开并保存一次，或提供已算好的数值列。" % info.uncached_formulas)
 
-    frame, _ = chat_files._frame(Path(row.path), info.sheet)
+    frame, _ = chat_files._frame(
+        Path(row.path), info.sheet,
+        csv_text_column=id_column if operation == "duplicates" else None,
+    )
     group_by, values = list(group_by or []), list(values or [])
     warnings: list[str] = []
 

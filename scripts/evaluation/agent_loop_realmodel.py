@@ -76,7 +76,7 @@ def main() -> int:
     print("输出目录:", out_dir, flush=True)
 
     # ---- 工具信封记录：包装 registry.call（graph 每次运行时属性查找，包装生效）----
-    import agent.runtime.registry as registry_mod
+    from agent.orchestration.tools import catalog as registry_mod
 
     real_call = registry_mod.call
     recorded: list = []
@@ -89,7 +89,7 @@ def main() -> int:
 
     registry_mod.call = recording_call
 
-    from agent.runtime.graph import _execute
+    from agent.orchestration.graph import _execute
 
     rows = []
     for index, (category, question) in enumerate(QUESTIONS, 1):
@@ -130,7 +130,7 @@ def main() -> int:
     ok_rows = [row for row in rows if "error" not in row]
     summary = ["# 真实模型环测试汇总", "",
                f"- 题数：{len(rows)}（成功 {len(ok_rows)} / 失败 {len(rows) - len(ok_rows)}）",
-               "- 模型：见 deploy/llm-api.json active_profile（temperature=0）",
+               "- 模型：见 deploy/llm-api.json deepseek.model（temperature=0）",
                f"- 环境：隔离库 {TEST_DB}，主语料为空", "",
                "| # | 类别 | 问题 | 工具调用 | terminal | 回答摘录 |", "|---|---|---|---|---|---|"]
     for row in rows:

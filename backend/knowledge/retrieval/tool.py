@@ -14,7 +14,7 @@ from knowledge.retrieval.inspection.trace import RetrievalTrace
 from knowledge.retrieval.evidence_ops.answer_coverage import coverage_signal
 
 
-# ★ 冻结：逐字等于 LoRA 训练列里的 description（与 schemas.py 的 PARAMETERS 同一份来源）。
+# 冻结：沿用 LoRA 训练列里的工具描述；其历史参数快照见 schemas.TRAINING_PARAMETERS。
 DESCRIPTION = (
     "检索桂林电子科技大学的规章制度与培养方案（学籍、学业预警、奖助、教务、"
     "课程与成绩认定等）。当问题涉及学校规定、政策、办事流程、课程学分/学期、"

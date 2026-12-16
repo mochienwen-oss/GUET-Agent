@@ -6,11 +6,13 @@ import { composerSkill, type ChatSkill, type Message } from '@/features/chat/typ
 import { useCampusStore } from '@/features/campus/store'
 import { useChatStore } from '@/features/chat/store'
 import { t } from '@/locales'
+import { useAuthStore } from '@/stores/auth'
 
 /** 聊天操作与流事件应用；DOM 滚动交由页面提供。 */
 export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boolean) => Promise<void>) {
   const chat = useChatStore()
   const campus = useCampusStore()
+  const auth = useAuthStore()
   const abortController = ref<AbortController | null>(null)
 
   async function send(text?: string, attachments?: ChatFileRef[], skill?: ChatSkill) {
@@ -111,6 +113,7 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
     //   改成**时间戳节流 + setTimeout**：setTimeout 在后台只会被降到 1s 一次，
     //   不会丢失；再配 `visibilitychange` 立即补齐，切回前台马上看到最新文本。
     const FLUSH_MS = 60
+    const sessionMarker = auth.sessionMarker
     let pending = ''
     let timer = 0
     let lastFlush = 0
@@ -180,7 +183,8 @@ export function useChatStream(input: Ref<string>, scrollToBottom: (force?: boole
           scheduleScroll()
         }
         // 校园服务任务：打开学校页面；带 query 时登录后直接触发查询。
-        if (obj.campus_action) {
+        if (obj.campus_action && chat.currentId === conversationId
+            && auth.sessionMarker === sessionMarker && !controller.signal.aborted) {
           const a = obj.campus_action
           void campus.open(a.task_id, a.service, a.query || undefined)
         }
