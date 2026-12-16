@@ -71,6 +71,36 @@ const chatLayout=computed(()=>chatSession.value?.turns.length?'active':'empty')
 const composer=ref<HTMLTextAreaElement>(), log=ref<HTMLElement>()
 const activeTurn=ref<number>()
 const dashscopeProbe=computed(()=>campusStatus.value.dashscopeProbe===true)
+const dashscopeLive=computed(()=>campusStatus.value.dashscopeLive===true)
+const consentDialog=ref<HTMLDialogElement>()
+const pendingConsent=shallowRef<{owner:number;epoch:number;text:string}>()
+let priorConsentFocus:HTMLElement|null=null
+
+function clearConsent(restore=false) {
+  pendingConsent.value=undefined
+  if(consentDialog.value?.open)consentDialog.value.close()
+  if(restore&&priorConsentFocus?.isConnected) {
+    priorConsentFocus.focus()
+    if(document.activeElement!==priorConsentFocus)composer.value?.focus()
+  }
+  priorConsentFocus=null
+}
+
+function editConsent() {
+  clearConsent()
+  composer.value?.focus()
+}
+
+function confirmConsent(event:MouseEvent) {
+  if(!event.isTrusted)return
+  const pending=pendingConsent.value
+  if(!pending)return
+  clearConsent(true)
+  if(!dashscopeLive.value||pending.epoch!==campusEpoch.value||pending.owner!==chatSession.value?.id||
+    pending.text!==prompt.value.trim())return
+  void sendTurn(pending)
+}
+
 const probeSentence='请只回答：连接成功'
 const probeSent=ref(false)
 const usesFull=computed(()=>campusStatus.value.fullBackend===true)
@@ -117,8 +147,8 @@ async function loadSaved(owner:number, serverId:string) {
     if(!previous||previous.reply)continue
     previous.retryId=msg.id
     previous.reply=msg.campusResult
-      ?{kind:'tool',tool:'empty_classroom',text:msg.content,simulation:serviceMode.value==='synthetic-school'&&!dashscopeProbe.value,result:msg.campusResult}
-      :{kind:'message',text:msg.content,simulation:serviceMode.value==='synthetic-school'&&!dashscopeProbe.value}
+      ?{kind:'tool',tool:'empty_classroom',text:msg.content,simulation:serviceMode.value==='synthetic-school'&&!dashscopeProbe.value&&!dashscopeLive.value,result:msg.campusResult}
+      :{kind:'message',text:msg.content,simulation:serviceMode.value==='synthetic-school'&&!dashscopeProbe.value&&!dashscopeLive.value}
   }
   for(const turn of turns.slice(0,-1))turn.retryable=false
   session.turns=turns
@@ -217,6 +247,7 @@ async function selectChat(item: Session) {
   }
 }
 function resetSessionScope() {
+  clearConsent()
   const item=create()
   sessions.value=[item]
   selected.value=item.id
@@ -229,17 +260,31 @@ function chatError(error:unknown) {
   if(code==='invalid_classroom_tool_arguments')return '查询条件不完整或超出范围。请补充日期、时段；指定教室时也请写上教学楼。'
   if(code==='invalid_campus_tool_call')return '模型没有给出可执行的空教室查询，未发起教务请求。'
   if(code==='campus_model_unavailable')return '对话模型未启用，没有发起查询。'
+  if(dashscopeLive.value)return '本轮未完成。系统不会自动重试。'
   return '查询暂未完成，没有返回教室结果。'
 }
 function scrollToReply() {
   void nextTick(()=>{if(chatOpen.value&&log.value)log.value.scrollTop=log.value.scrollHeight})
 }
-async function sendTurn() {
+async function sendTurn(approved?:{owner:number;epoch:number;text:string}) {
   const session=chatSession.value, text=prompt.value.trim()
   if(!mounted||!chatOpen.value||!canChat.value||activeTurn.value||!session||!text)return
   if(dashscopeProbe.value&&(probeSent.value||prompt.value!==probeSentence))return
-  if(dashscopeProbe.value)probeSent.value=true
   if(historyBusy.value)return
+  if(dashscopeLive.value) {
+    if(!approved) {
+      if(pendingConsent.value)return
+      const dialog=consentDialog.value
+      if(!dialog?.isConnected)return
+      priorConsentFocus=document.activeElement instanceof HTMLElement?document.activeElement:null
+      pendingConsent.value={owner:session.id,epoch:campusEpoch.value,text}
+      try {dialog.showModal()}
+      catch {clearConsent(true)}
+      return
+    }
+    if(approved.owner!==session.id||approved.epoch!==campusEpoch.value||approved.text!==text)return
+  } else if(approved)return
+  if(dashscopeProbe.value)probeSent.value=true
   historyError.value=''
   const owner=session.id, id=nextTurn++, epoch=campusEpoch.value
   playDesktopMotion(document.getElementById('campus-chat-send-motion'),[
@@ -265,7 +310,7 @@ async function sendTurn() {
   const current=()=>mounted&&epoch===campusEpoch.value?sessions.value.find(item=>item.id===owner)?.turns.find(turn=>turn.id===id):undefined
   try {
     if(usesFull.value) {
-      await runFull(owner,id,session.serverId,{text,title:session.title})
+      await runFull(owner,id,session.serverId,{text,title:session.title,outboundConsent:approved?true:undefined})
       return
     }
     const reply=await campusRequest<ChatReply>('chatTurn',{text})
@@ -279,13 +324,14 @@ async function sendTurn() {
     if(selected.value===owner)scrollToReply()
   }
 }
-async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string}|{retryId:string}) {
+async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string;outboundConsent?:true}|{retryId:string}) {
   const run={streamId:crypto.randomUUID(),epoch:campusEpoch.value,owner,turn:turnId,received:false}
   runRef.value=run
   let failure:unknown
   const body='retryId' in request?{id:serverId,retryId:request.retryId}
     :serverId?{id:serverId,text:request.text}:{text:request.text,title:request.title}
-  try {await campusRequest('chatStream',{streamId:run.streamId,...body})}
+  try {await campusRequest('chatStream',{streamId:run.streamId,...body,
+    ...('outboundConsent' in request&&request.outboundConsent===true?{outboundConsent:true}:{})})}
   catch(error) {failure=error}
   finally {
     if(runRef.value===run){runRef.value=undefined;stopPending.value=false}
@@ -313,7 +359,7 @@ async function runFull(owner:number, turnId:number, serverId:string|undefined, r
 
 async function retryTurn(turn:ChatTurn) {
   const session=chatSession.value
-  if(dashscopeProbe.value||!session?.serverId||!turn.retryId||!turn.retryable||!canChat.value||activeTurn.value!==undefined||historyBusy.value)return
+  if(dashscopeProbe.value||dashscopeLive.value||!session?.serverId||!turn.retryId||!turn.retryable||!canChat.value||activeTurn.value!==undefined||historyBusy.value)return
   activeTurn.value=turn.id;historyError.value='';turn.error=undefined
   try {await runFull(session.id,turn.id,session.serverId,{retryId:turn.retryId})}
   finally {if(activeTurn.value===turn.id)activeTurn.value=undefined}
@@ -414,6 +460,7 @@ function onKey(event:KeyboardEvent){
 function checkActiveCampus(){
   if(document.visibilityState==='visible'&&hasScopedEndpoint.value)void refreshCampusStatus().catch(()=>{})
 }
+watch([selected,chatOpen,canChat,dashscopeLive],()=>{if(pendingConsent.value)clearConsent()},{flush:'sync'})
 watch(campusEpoch,()=>resetSessionScope(),{flush:'sync'})
 watch([campusEpoch,usesFull,access],()=>{void loadList()})
 onMounted(()=>{
@@ -429,7 +476,7 @@ onMounted(()=>{
     const turn=session.turns.find(item=>item.id===run.turn)
     if(!turn)return
     if(!run.received&&event.kind!=='error'){run.received=true;turn.reply=undefined}
-    const simulation=serviceMode.value==='synthetic-school'&&!dashscopeProbe.value
+    const simulation=serviceMode.value==='synthetic-school'&&!dashscopeProbe.value&&!dashscopeLive.value
     if(event.kind==='campus_result') {
       turn.reply={kind:'tool',tool:'empty_classroom',text:turn.reply?.text??'',simulation,result:event.campusResult}
     } else if(event.kind!=='error'&&typeof event.text==='string') {
@@ -450,6 +497,7 @@ onMounted(()=>{
   window.addEventListener('campus-startup-revealed',focusAfterStartup,{once:true})
 })
 onBeforeUnmount(()=>{
+  clearConsent()
   mounted=false
   unsubscribeChat?.()
   if(runRef.value)void stopChat()
@@ -547,7 +595,8 @@ onBeforeUnmount(()=>{
         </button>
         <div class="campus-chat-title"><Icon :name="routeIcon" :size="17" /><h1 v-if="!loginOpen">{{pageTitle}}</h1><span v-else>{{pageTitle}}</span></div>
         <div class="campus-chat-header-right">
-          <span v-if="!loginOpen && serviceMode==='synthetic-school'" id="campus-chat-local-mode" class="campus-chat-connect"
+          <span v-if="!loginOpen&&dashscopeLive" class="campus-chat-connect" title="发送前需要确认；校园资料检索未启用">百炼已启用</span>
+          <span v-else-if="!loginOpen && serviceMode==='synthetic-school'" id="campus-chat-local-mode" class="campus-chat-connect"
             :data-service-mode="serviceMode" title="仅使用合成数据，不访问真实学校">{{dashscopeProbe?'百炼连接测试':'模拟环境'}}</span>
           <span v-else-if="!loginOpen && connectionNotice" id="campus-chat-connection" class="campus-chat-connect"
             :data-connection="connection" role="status">{{connectionNotice}}</span>
@@ -586,13 +635,13 @@ onBeforeUnmount(()=>{
               </div>
               <p v-else-if="turn.error" class="campus-chat-response-error" role="alert">{{turn.error}}</p>
               <p v-else-if="activeTurn===turn.id" class="campus-chat-response-note" role="status">正在回复…</p>
-              <button v-if="turn.retryable&&canChat&&!dashscopeProbe" type="button" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
+              <button v-if="turn.retryable&&canChat&&!dashscopeProbe&&!dashscopeLive" type="button" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
             </article>
           </div>
         </div>
 
         <footer class="campus-chat-dock">
-          <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="sendTurn">
+          <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="sendTurn()">
             <div class="campus-chat-field">
               <textarea id="campus-chat-question" ref="composer" v-model="prompt" maxlength="400" rows="2"
                 placeholder=" " :disabled="!canChat" :aria-describedby="composerHint?'campus-chat-composer-hint':undefined" @keydown="composerKey" />
@@ -621,6 +670,18 @@ onBeforeUnmount(()=>{
       </div>
     </main>
 
+    <Teleport to="body">
+      <dialog ref="consentDialog" class="campus-consent" aria-labelledby="campus-consent-title"
+        aria-describedby="campus-consent-description" @cancel.prevent="editConsent">
+        <h2 id="campus-consent-title">确认发送到阿里云百炼</h2>
+        <p id="campus-consent-description">只发送下方这条问题，不发送历史、附件或校园账户资料。每条问题独立回答，校园资料检索未启用。请不要填写账号、验证码或其他个人信息。</p>
+        <blockquote class="campus-consent-question">{{pendingConsent?.text}}</blockquote>
+        <div class="campus-consent-actions">
+          <AppButton autofocus @click="editConsent">返回编辑</AppButton>
+          <AppButton id="campus-live-confirm" variant="primary" @click="confirmConsent">确认发送</AppButton>
+        </div>
+      </dialog>
+    </Teleport>
     <AppDialog :model-value="inboxReauth!==undefined" title="重新登录校园账号" @update:model-value="value=>{if(!value)inboxReauth=undefined}">
       教学平台需要重新验证。继续会结束当前校园会话，清除这次登录的校内数据。
       <template #footer>

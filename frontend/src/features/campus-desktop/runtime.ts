@@ -13,6 +13,7 @@ export function subscribeCampusChat(listener:(event:ChatStreamEvent)=>void) {
 export interface CampusStatus {
   fullBackend?: true
   dashscopeProbe?: true
+  dashscopeLive?: true
   chatAvailable?: boolean
   configured: boolean
   authAvailable: boolean
@@ -105,6 +106,7 @@ export async function refreshCampusStatus() {
   status.value = {
     configured: Boolean(serviceMode&&source?.configured===true),
     ...(serviceMode?{serviceMode}:{}),
+    ...(source?.dashscopeLive===true&&source.fullBackend===true&&serviceMode?{dashscopeLive:true as const}:{}),
     ...(source?.dashscopeProbe===true&&source.fullBackend===true&&serviceMode==='synthetic-school'?{dashscopeProbe:true as const}:{}),
     ...(source?.fullBackend===true?{fullBackend:true as const,chatAvailable:source.chatAvailable===true}:{}),
     authAvailable: Boolean(serviceMode&&source?.authAvailable===true),
