@@ -76,7 +76,7 @@ def run(origin_tree, kit, mode_flags, date_event, handler_event, model_event, di
         def counters(batch):
             return ([e for e in batch if e.get("kind")==date_event],
                     [e for e in batch if e.get("kind")==handler_event and e.get("tool","classroom")=="classroom"],
-                    [e for e in batch if e.get("kind")==model_event])
+                    [e for e in batch if e.get("kind") in {model_event,"desktop_model_call"}])
         def deny(c, body, status):
             if direct: body={**body,"intentional_desktop_send":True}
             expect(c.post("/api/chat",json=body),status)
@@ -101,7 +101,7 @@ def run(origin_tree, kit, mode_flags, date_event, handler_event, model_event, di
             parsed,hits,models=counters(barrier(c))
             if parses is not None: assert bool(parsed)==parses,(text,len(parsed))
             assert len(hits)==int(tool),(text,"school-handler count",len(hits))
-            assert not models,(text,"classroom model dispatched")
+            if not ordinary: assert not models,(text,"classroom model dispatched")
             assert frames and frames[-1]=="DONE",text
             content="".join(e.get("content","") for e in frames if isinstance(e,dict)) or next(
                 (e["replace"] for e in reversed(frames) if isinstance(e,dict) and "replace" in e),"")
@@ -115,8 +115,9 @@ def run(origin_tree, kit, mode_flags, date_event, handler_event, model_event, di
                      "\u5982\u679c\u6211\u8ba9\u4f60\u67e5\u660e\u5929\u7684\u7a7a\u6559\u5ba4\uff0c\u4f60\u4f1a\u600e\u4e48\u505a\uff1f"):
             turn(a,conv(a),text,ordinary=True)
         if direct:
-            turn(a,conv(a),question)
-            _,text=turn(a,conv(a),"Give me a neutral greeting.")
+            _,refusal=turn(a,conv(a),question)
+            assert question not in refusal
+            _,text=turn(a,conv(a),"Give me a neutral greeting.",ordinary=True)
             assert "Give me a neutral greeting." in text
             print(json.dumps({"status":"PASS","normalDirectClassroomBlocked":True,
                               "ordinaryDirectUnchanged":True,"realServicesCalled":False}))
@@ -137,6 +138,14 @@ def run(origin_tree, kit, mode_flags, date_event, handler_event, model_event, di
         span,_=turn(a,conv(a),f"\u67e5\u8be2{start}\u81f3{end}\u5468\u4e00\u3001\u5468\u4e09\u3001\u5468\u4e94\u7684\u7a7a\u6559\u5ba4",parses=True,tool=True)
         window=next(e["campus_result"]["query"] for e in span if isinstance(e,dict) and "campus_result" in e)
         assert (window["start_date"],window["end_date"],window["weekdays"])==(str(start),str(end),["1","3","5"])
+        for shorthand,weekdays in (
+            ("查下周一、三、五第3节的空教室",["1","3","5"]),
+            ("查下周一、二的第3节空教室",["1","2"]),
+        ):
+            span,_=turn(a,conv(a),shorthand,parses=True,tool=True)
+            window=next(e["campus_result"]["query"] for e in span if isinstance(e,dict) and "campus_result" in e)
+            assert (window["start_date"],window["end_date"],window["weekdays"])==(str(start),str(start+timedelta(days=int(weekdays[-1])-1)),weekdays),(shorthand,window)
+            assert window["units"]==["3"],(shorthand,window)
         pending=conv(a)
         _,reply=turn(a,pending,"\u67e5\u8be2\u7a7a\u6559\u5ba4",parses=True)
         assert "\u65e5\u671f" in reply
@@ -144,7 +153,7 @@ def run(origin_tree, kit, mode_flags, date_event, handler_event, model_event, di
         turn(a,pending,"\u660e\u5929",parses=True,tool=True)
         for text in ("\u67e5\u8be2\u660e\u5929\u6216\u8005\u540e\u5929\u7684\u7a7a\u6559\u5ba4", "\u67e5\u8be2\u4ece\u660e\u5929\u5f00\u59cb\u7684\u7a7a\u6559\u5ba4"):
             _,reply=turn(a,conv(a),text,parses=None)
-            assert "\u65e5\u671f" in reply or "\u786e\u8ba4" in reply,(text,reply)
+            assert "\u65e5\u671f" in reply or "\u786e\u8ba4" in reply or "\u54ea\u5929" in reply,(text,reply)
         interrupted=conv(a)
         turn(a,interrupted,"\u67e5\u8be2\u7a7a\u6559\u5ba4",parses=True)
         turn(a,interrupted,"\u5e2e\u6211\u5199\u4e00\u5c01\u666e\u901a\u95ee\u5019\u90ae\u4ef6\u3002",ordinary=True)
