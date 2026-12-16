@@ -371,6 +371,11 @@ async function retryTurn(turn:ChatTurn) {
   finally {if(activeTurn.value===turn.id)activeTurn.value=undefined}
 }
 
+function composerClick(event:MouseEvent){
+  if(!dashscopeDirect.value)return
+  event.preventDefault()
+  if(event.button===0&&event.isTrusted)void sendTurn(undefined,event)
+}
 function composerKey(event:KeyboardEvent){
   if(event.key==='Enter'&&!event.shiftKey&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.isComposing){
     event.preventDefault();if(!event.repeat)void sendTurn(undefined,event)
@@ -647,7 +652,7 @@ onBeforeUnmount(()=>{
         </div>
 
         <footer class="campus-chat-dock">
-          <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="sendTurn(undefined,$event)">
+          <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="!dashscopeDirect&&sendTurn(undefined,$event)">
             <div class="campus-chat-field">
               <textarea id="campus-chat-question" ref="composer" v-model="prompt" maxlength="400" rows="2"
                 placeholder=" " :disabled="!canChat" :aria-describedby="dashscopeDirect?'campus-direct-send-note':composerHint?'campus-chat-composer-hint':undefined" @keydown="composerKey" />
@@ -656,7 +661,7 @@ onBeforeUnmount(()=>{
             <div class="campus-chat-composer-actions">
               <span v-if="prompt.length">{{prompt.length}} / 400</span>
               <button v-if="runRef&&activeTurn!==undefined" type="button" :disabled="stopPending" @click="stopChat">停止</button>
-              <button id="campus-chat-send" data-desktop-motion="off" type="submit" class="campus-chat-action" aria-label="发送消息"
+              <button id="campus-chat-send" data-desktop-motion="off" :type="dashscopeDirect?'button':'submit'" @click="composerClick" class="campus-chat-action" aria-label="发送消息"
                 :disabled="!canChat||activeTurn!==undefined||historyBusy>0||!prompt.trim()||(dashscopeProbe&&(probeSent||prompt!==probeSentence))"><span id="campus-chat-send-motion" aria-hidden="true" class="campus-chat-send-motion"><Icon name="send" :size="19" /></span></button>
             </div>
           </form>
