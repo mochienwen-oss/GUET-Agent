@@ -46,7 +46,6 @@ export default {
     remark: 'Notes',
     remarkLine: '{name}: {text}',
     weekSuffix: ' wks',
-    weekend: 'Wknd',
     tapHint: 'Tap any class cell for full details',
   },
   desk: {

@@ -36,16 +36,6 @@
         {{ $t('campus.table.weekNow') }}
       </button>
 
-      <button
-        type="button"
-        class="chip-btn"
-        :class="{ 'chip-btn--active': showWeekend }"
-        :aria-pressed="showWeekend"
-        @click="emit('toggleWeekend')"
-      >
-        {{ $t('campus.table.weekend') }}
-      </button>
-
       <select
         v-if="semesters?.length"
         class="sem-select"
@@ -74,7 +64,7 @@
 </template>
 
 <script setup lang="ts">
-// CourseTableToolbar —— 紧凑单行周次控制器：周步进 + 回本周 + 周末开关 + 学期选择 + 同步。
+// CourseTableToolbar —— 紧凑单行周次控制器：周步进 + 回本周 + 学期选择 + 同步。
 import Icon from '@/components/common/Icon.vue'
 import type { CourseSemester } from '@/features/campus/api'
 
@@ -82,7 +72,6 @@ const props = defineProps<{
   week: number
   maxWeek: number
   currentWeek: number
-  showWeekend: boolean
   syncing: boolean
   syncId?: string
   semesterId?: number
@@ -93,7 +82,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   shift: [delta: number]
   reset: []
-  toggleWeekend: []
   sync: []
   changeSemester: [id: number]
 }>()
