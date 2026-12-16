@@ -14,11 +14,11 @@ exit /b 0
 "%GUET_FULL_PYTHON%" -I -B "%GUET_RUNNER%" --verify-only
 exit /b %errorlevel%
 :missing
-echo Missing the prepared full-backend Python environment or the matching 0.9.2 package.
-echo Keep win-unpacked and runtime beside the launcher. See README-0.9.2.txt.
+echo Missing the prepared full-backend Python environment or the matching 0.9.3 package.
+echo Keep win-unpacked and runtime beside the launcher. See README-0.9.3.txt.
 if /I not "%~1"=="--verify-only" pause
 exit /b 1
 :failed
-echo The 0.9.2 desktop preview could not start. See README-0.9.2.txt.
+echo The 0.9.3 desktop preview could not start. See README-0.9.3.txt.
 pause
 exit /b 1

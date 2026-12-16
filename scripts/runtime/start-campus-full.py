@@ -19,7 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_NAME = "GUET-Campus-DashScope-092"
+_NAME = "GUET-Campus-Validated-093"
 
 
 def private_folder(folder):
@@ -183,7 +183,7 @@ def run(package, state, verify):
     api = Path(__file__).resolve().with_name("campus_full_local.py")
     with (exe.parent / "resources" / "BUILD-INFO.json").open(encoding="utf-8") as file:
         stamp=json.load(file)
-    if not exe.is_file() or stamp.get("version")!="0.9.2" or stamp.get("variant")!="campus-dashscope-092-live":
+    if not exe.is_file() or stamp.get("version")!="0.9.3" or stamp.get("variant")!="campus-parameters-093-local":
         raise RuntimeError("desktop_package_version_mismatch")
     service_root = api.parents[2]
     sys.path.insert(0, str(service_root / "backend"))
@@ -214,7 +214,7 @@ def run(package, state, verify):
                     if match:
                         raise RuntimeError(match[1]) from None
                 raise
-            print("GUET_DASHSCOPE_092_READY TLS=verified DB=PostgreSQL model=live RAG=off SMTP=off",
+            print("GUET_CAMPUS_093_READY TLS=verified DB=PostgreSQL model=live RAG=off SMTP=off",
                   flush=True)
             if not verify:
                 clean_env.update(GUET_CAMPUS_SERVICE_ORIGIN=origin,
@@ -235,7 +235,7 @@ def main():
     if os.name!="nt":
         raise RuntimeError("desktop_requires_windows")
     if o.verify_only:
-        with TemporaryDirectory(prefix="guet-dashscope-092-verify-") as temp:
+        with TemporaryDirectory(prefix="guet-campus-validated-093-verify-") as temp:
             owned=Path(temp)/"database-state"
             private_folder(owned)
             run(package,owned,True)
@@ -250,9 +250,9 @@ if __name__=="__main__":
     try:
         main()
     except ModuleNotFoundError as err:
-        print("GUET_DASHSCOPE_092_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
+        print("GUET_CAMPUS_093_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
         raise SystemExit(1) from None
     except Exception as err:
         reason = str(err) if type(err) is RuntimeError and re.fullmatch(r"[a-z0-9_]{1,72}",str(err)) else type(err).__name__
-        print("GUET_DASHSCOPE_092_START_FAILED " + reason,file=sys.stderr)
+        print("GUET_CAMPUS_093_START_FAILED " + reason,file=sys.stderr)
         raise SystemExit(1) from None

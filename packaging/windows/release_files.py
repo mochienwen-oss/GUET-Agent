@@ -39,7 +39,7 @@ PUBLIC_CA_SHA256 = "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe
 
 
 def source(root: Path, dest: Path, version: str, commit: str, tree: str) -> None:
-    name = f"GUET-Campus-DashScope-{version}-source.zip"
+    name = f"GUET-Campus-Validated-{version}-source.zip"
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         existing = Path(tmp) / "tree.zip"
         candidate = Path(tmp) / "source.zip"
@@ -77,7 +77,10 @@ def source(root: Path, dest: Path, version: str, commit: str, tree: str) -> None
                     PUBLIC_CA_PATH, "backend/llm/resources/certifi-2026.11.20-LICENSE.txt",
                     "backend/llm/dashscope_probe.py", "scripts/evaluation/verify_dashscope_windows.cjs",
                     "backend/llm/dashscope_connection.py", "backend/llm/dashscope_live.py", "scripts/evaluation/verify_dashscope_live.py",
-                    "packaging/windows/Start-CampusDashScope-Live-092.cmd",
+                    "packaging/windows/Start-CampusValidated-093.cmd",
+                    "backend/campus/classroom_parameters.py", "backend/campus/course_parameters.py",
+                    "backend/agent/orchestration/campus_slot_provider.py",
+                    "scripts/evaluation/verify_campus_parameters_local.py",
                     "packaging/requirements-campus-local.txt", "backend/knowledge/fixtures/campus_catalog.synthetic.json"}
         with zipfile.ZipFile(candidate) as validated:
             if required - set(validated.namelist()) or validated.testzip() is not None:

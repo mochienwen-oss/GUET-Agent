@@ -58,7 +58,7 @@ async function health(ready){
 
 }
 function scanProfile(directory){
-  const profiles=fs.readdirSync(directory,{withFileTypes:true}).filter(v=>v.isDirectory()&&v.name.startsWith("guet-full-090-qa-"));
+  const profiles=fs.readdirSync(directory,{withFileTypes:true}).filter(v=>v.isDirectory()&&v.name.startsWith("guet-campus-validated-093-qa-"));
   assert.equal(profiles.length,1,"Refusing to inspect any directory other than this isolated Electron test profile");
   const values=[PW,OTP,"907142"].flatMap(x=>[Buffer.from(x),Buffer.from(x,"utf16le")]); // Only known fake test input.
   let checked=0;
@@ -76,11 +76,11 @@ function scanProfile(directory){
 }
 async function run(ttl,body){
   let application,service,ws;
-  const owned=fs.mkdtempSync(path.join(os.tmpdir(),"guet-090-full-packaged-"));
+  const owned=fs.mkdtempSync(path.join(os.tmpdir(),"guet-093-full-packaged-"));
   const tmpReal=fs.realpathSync(os.tmpdir());
   assert.equal(path.dirname(fs.realpathSync(owned)).toLowerCase(),tmpReal.toLowerCase());
   const env={...process.env,TEMP:owned,TMP:owned,NO_PROXY:"127.0.0.1"};
-  for(const name of Object.keys(env))if(/^(guet_campus_|node_options$|node_extra_ca_certs$|node_tls_reject_unauthorized$|electron_|https?_proxy$|all_proxy$)/i.test(name))delete env[name];
+  for(const name of Object.keys(env))if(/^(guet_campus_|dashscope_api_key$|node_options$|node_extra_ca_certs$|node_tls_reject_unauthorized$|electron_|https?_proxy$|all_proxy$)/i.test(name))delete env[name];
   try{
     const audit=[];let buffer="",ready,serviceError;
     service=spawn(python,["-I","-B",path.join(source,"scripts/runtime/campus_full_local.py"),"--pg-config",pg,"--synthetic-test","--audit",
@@ -95,6 +95,7 @@ async function run(ttl,body){
         try{
           const event=JSON.parse(line);
           if(event.kind==="ready")ready=event;
+          if(event.kind==="classroom_parameter_request"||event.kind==="campus_parameter_handler")audit.push(event);
           if(event.kind==="request"){
             if(Object.keys(event).sort().join(",")!=="kind,method,path,status")serviceError=Error("Unexpected sensitive audit fields");
             audit.push(event);
@@ -116,7 +117,7 @@ async function run(ttl,body){
         const all=await (await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(250)})).json();
         return all.find(item=>item.type==="page"&&item.url.startsWith("guet://app/desktop.html"));
       }catch{return false;}
-    },"actual 0.9.0 Windows application");
+    },"actual 0.9.3 Windows application");
     const debug=new URL(page.webSocketDebuggerUrl);
     assert.equal(debug.hostname,"127.0.0.1");assert.equal(debug.port,String(port));
     ws=new WebSocket(debug);
@@ -181,7 +182,7 @@ async function run(ttl,body){
     await stop(application);
     await stop(service);
     const actual=fs.existsSync(owned)?fs.realpathSync(owned):null;
-    if(actual&&path.dirname(actual).toLowerCase()===tmpReal.toLowerCase()&&/^guet-090-full-packaged-/.test(path.basename(actual)))
+    if(actual&&path.dirname(actual).toLowerCase()===tmpReal.toLowerCase()&&/^guet-093-full-packaged-/.test(path.basename(actual)))
       fs.rmSync(actual,{recursive:true,force:true,maxRetries:3,retryDelay:150});
   }
 }
@@ -209,10 +210,10 @@ async function contains(ui,selector,value){
 }
 async function main(){
   assert.equal(process.platform,"win32");
-  assert.equal(path.basename(exe).toLowerCase(),"guet-campus-full-090.exe");
+  assert.equal(path.basename(exe).toLowerCase(),"guet-campus-validated-093.exe");
   const info=JSON.parse(fs.readFileSync(path.join(path.dirname(exe),"resources/BUILD-INFO.json")));
-  assert.equal(info.version,"0.9.0");
-  assert.match(info.variant,/full/i);
+  assert.equal(info.version,"0.9.3");
+  assert.equal(info.variant,"campus-parameters-093-local");
   if(process.env.GUET_FULL_ALLOW_DRAFT!=="1")assert.equal(info.development,false);assert.equal(info.rag,false);
   fs.mkdirSync(reports,{recursive:true});
   const checks={};
@@ -257,10 +258,25 @@ async function main(){
     assert.equal(await ui.run((s,v)=>[...document.querySelectorAll(s)].some(x=>x.textContent.includes(v)),answer,second),false);
     checks.history_survives_reload=true;
     await ui.click("#campus-chat-new");
-    await submit(ui,"\u67e5\u8be2\u660e\u5929\u4e0a\u5348\u7684\u7a7a\u6559\u5ba4");
+    await submit(ui,"查明天第3节的空教室，教室类型：机房");
     await ui.has("[data-tool=empty_classroom]");
     await wait(()=>ui.run(()=>!document.querySelector("form[aria-busy=true]")),"classroom turn finished");
     checks.school_card=true;
+    const extracts=()=>ui.audit.filter(x=>x.kind==="classroom_parameter_request").length;
+    const toolHits=name=>ui.audit.filter(x=>x.kind==="campus_parameter_handler"&&x.tool===name).length;
+    assert.equal(extracts(),1);assert.equal(toolHits("classroom"),1);
+    await ui.click("#campus-chat-new");
+    await submit(ui,"查明天第13节空教室");
+    await contains(ui,answer,"节次");
+    await wait(()=>ui.run(()=>!document.querySelector("form[aria-busy=true]")),"rejected turn finished");
+    assert.equal(extracts(),1);assert.equal(toolHits("classroom"),1);
+    checks.invalid_classroom_not_dispatched=true;
+    await ui.click("#campus-chat-new");
+    await submit(ui,"查一下我的明天课表");
+    await contains(ui,answer,"课表");
+    await wait(()=>ui.run(()=>!document.querySelector("form[aria-busy=true]")),"local course turn finished");
+    assert.equal(extracts(),1);assert.equal(toolHits("course"),1);
+    checks.local_course_no_model=true;
     await ui.click("#campus-chat-new");
     await submit(ui,"Synthetic cancellation probe");
     await wait(()=>ui.run(s=>[...document.querySelectorAll(s)].some(x=>x.textContent.length>0),answer),"partial cancellation fixture");

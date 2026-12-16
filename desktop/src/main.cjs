@@ -12,9 +12,9 @@ const renderer=app.isPackaged?path.join(process.resourcesPath,'renderer'):path.j
 // The genuine preview cannot share profiles or instance locks with fixture releases.
 const syntheticQA=process.env.GUET_CAMPUS_EXPECT_MODE==='synthetic-school';
 const backgroundQA=syntheticQA&&process.env.GUET_CAMPUS_QA_BACKGROUND==='1';
-const productName=syntheticQA?'GUET-Campus-DashScope-092-SyntheticQA':'GUET-Campus-DashScope-092';
+const productName=syntheticQA?'GUET-Campus-Validated-093-SyntheticQA':'GUET-Campus-Validated-093';
 app.setName(productName);
-const dataRoot=backgroundQA?mkdtempSync(path.join(app.getPath('temp'),'guet-dashscope-092-qa-')):path.join(app.getPath('appData'),productName);
+const dataRoot=backgroundQA?mkdtempSync(path.join(app.getPath('temp'),'guet-campus-validated-093-qa-')):path.join(app.getPath('appData'),productName);
 mkdirSync(dataRoot,{recursive:true});
 app.setPath('userData',dataRoot);
 app.setPath('sessionData',dataRoot);
