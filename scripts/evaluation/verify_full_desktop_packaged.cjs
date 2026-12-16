@@ -213,7 +213,7 @@ async function main(){
   assert.equal(path.basename(exe).toLowerCase(),"guet-campus-gate-096.exe");
   const info=JSON.parse(fs.readFileSync(path.join(path.dirname(exe),"resources/BUILD-INFO.json")));
   assert.equal(info.version,"0.9.6");
-  assert.equal(info.variant,"campus-parameters-093-local");
+  assert.equal(info.variant,"campus-gate-096-local");
   if(process.env.GUET_FULL_ALLOW_DRAFT!=="1")assert.equal(info.development,false);assert.equal(info.rag,false);
   fs.mkdirSync(reports,{recursive:true});
   const checks={};
