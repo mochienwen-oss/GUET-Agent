@@ -381,6 +381,10 @@ function createCampusClient({
           fail("authentication_failed");
         }
         if(resp.status===403) fail("access_denied");
+        if(dashscopeLive&&route==="/api/chat"&&resp.status===422){
+          const {error}=await readBody(resp,controller);
+          if(error?.error==="dashscope_sensitive_input")fail("dashscope_sensitive_input");
+        }
         if(fullBackend&&[400,409,422,503].includes(resp.status)&& /^\/api\/(chat|conversations(?:\/.*)?)$/.test(route)) fail(resp.status===503?"campus_model_unavailable":"request_rejected");
         if(resp.status===404) fail("service_unavailable");
         if(resp.status===429) fail("rate_limited");

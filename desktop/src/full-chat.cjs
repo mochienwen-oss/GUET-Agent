@@ -158,7 +158,7 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,fail,s
           if(text==="")fail("invalid_input");
           const publish=(kind,data)=>emit({streamId:args.streamId,kind,...data});
           if(draft){
-            const title=Object.hasOwn(args,"title")?safeText(args.title,80,"invalid_input"):text.slice(0,30);
+            const title=dashscopeLive?"新建会话":Object.hasOwn(args,"title")?safeText(args.title,80,"invalid_input"):text.slice(0,30);
             const created=await send("/api/conversations",{body:{title}});live();
             const handle=conversation(created);
             entry.id=handle.id;

@@ -253,6 +253,8 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
         user_message = Message(conversation_id=conversation_id, role="user", content=question,
                                files=attachment_refs or None)
         db.add(user_message)
+        if dashscope_live is not None and not recent and conv.title in {"新建会话", "新对话"}:
+            conv.title = titles.placeholder_title(question) or conv.title
         conv.updated_at = datetime.utcnow()
         db.flush()
         user_message_id = user_message.id

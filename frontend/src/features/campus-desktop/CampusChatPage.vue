@@ -260,6 +260,7 @@ function chatError(error:unknown) {
   if(code==='invalid_classroom_tool_arguments')return '查询条件不完整或超出范围。请补充日期、时段；指定教室时也请写上教学楼。'
   if(code==='invalid_campus_tool_call')return '模型没有给出可执行的空教室查询，未发起教务请求。'
   if(code==='campus_model_unavailable')return '对话模型未启用，没有发起查询。'
+  if(code==='dashscope_sensitive_input')return '检测到可能的个人信息或凭据。本条未外发，请删除后再试。'
   if(dashscopeLive.value)return '本轮未完成。系统不会自动重试。'
   return '查询暂未完成，没有返回教室结果。'
 }
@@ -295,7 +296,7 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}) {
     {translate:'0 0',scale:'1',opacity:1},
   ],360,'chat-send')
   session.draft=''
-  if(!session.turns.length&&session.title==='新建会话')session.title=text.replace(/\s+/g,' ').slice(0,30)
+  if(!dashscopeLive.value&&!session.turns.length&&session.title==='新建会话')session.title=text.replace(/\s+/g,' ').slice(0,30)
   session.turns.push({id,question:text})
   activeTurn.value=id;scrollToReply()
   void nextTick(()=>{
@@ -344,6 +345,8 @@ async function runFull(owner:number, turnId:number, serverId:string|undefined, r
           const submittedOrdinal=session.turns.findIndex(turn=>turn.id===turnId)
           if(serverConversation)await loadSaved(owner,serverConversation)
           else if(failure)session.turns=session.turns.filter(turn=>turn.id!==turnId)
+          if(!failure&&dashscopeLive.value&&run.epoch===campusEpoch.value&&session.title==='新建会话'&&'text' in request)
+            session.title=request.text.replace(/\s+/g,' ').slice(0,30)
           if(failure&&run.epoch===campusEpoch.value) {
             historyError.value=failure instanceof CampusRequestError&&failure.code==='cancelled'?'已停止回复。':chatError(failure)
             if(optimistic&&(!serverConversation||session.turns.length<=submittedOrdinal)&&'text' in request&&!session.draft)

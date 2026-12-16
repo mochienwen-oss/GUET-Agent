@@ -42,7 +42,7 @@ _PRIOR = re.compile(
     r"|(?:上一次|上一轮|刚才|前面的|聊天记录|历史消息|上一条).{0,12}(?:问|话|答|消息|讨论|内容|提到)"
     r"|^(?:continue|summarize (?:the )?(?:previous|above)|based on (?:our|the above)|as above)\b", re.I,
 )
-_PRIVATE = "检测到可能的账号、凭据、联系方式或私人路径，未发送给模型。请删除敏感内容后重试。"
+_PRIVATE = "dashscope_sensitive_input"
 LOCAL_REPLY = ("本轮涉及校园数据，未外发给模型。请从侧栏查看课表，或打开右上角铃铛查看通知和待办。"
                "当前知识库检索和邮件发送未启用；涉及其他校园数据的查询不会转给外部模型。")
 STANDALONE_REPLY = "当前只发送单条问题，不会读取之前的消息。请把这次想问的内容单独写清楚。"
@@ -54,7 +54,7 @@ def scan_approved_text(value, *, identity=()):
         raise ApiError(422, "请输入不超过 400 字的完整问题。")
     folded = normalize("NFKC", value).casefold()
     if (any(category(ch).startswith("C") and ch not in "\r\n\t" for ch in value)
-            or _RAW_PRIVATE.search(folded)):
+            or _RAW_PRIVATE.search(folded) or re.fullmatch(r"[+\-() 0-9]{4,}", folded)):
         raise ApiError(422, _PRIVATE)
     for identifier in identity:
         exact = normalize("NFKC", identifier or "").strip().casefold()
