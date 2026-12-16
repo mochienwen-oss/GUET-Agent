@@ -15,6 +15,10 @@ class RuntimeContext:
     conversation_id: int
     attachments: tuple[str, ...] = ()
     session_token: str = field(default='', repr=False)
+    # Set only by the authenticated campus chat route; never part of provider parameters.
+    school_course_read_only: bool = False
+    # Exact existing task bound from the owned preceding assistant turn, not from model parameters.
+    classroom_task_id: str | None = None
 
     def knows(self, file_id: str) -> bool:
         return str(file_id) in self.attachments

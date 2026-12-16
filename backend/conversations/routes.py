@@ -2,6 +2,7 @@
 import json
 import asyncio
 import logging
+import re
 from contextlib import aclosing
 from datetime import datetime
 
@@ -191,8 +192,15 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
     task_request = f'{previous_prompt.content}\n生成格式：{question}' if format_reply == 'ppt' else question
     classroom_follow_up = intent == 'classroom' and follow_up == 'classroom'
     previous_classroom_request = previous_prompt.content if classroom_follow_up else None
-    previous_classroom_succeeded = bool(previous_answer and (previous_answer.answer_json or {}).get('campus_result'))
-    campus_parameter_turn = intent == 'classroom' or bool(
+    previous_answer_meta = (previous_answer.answer_json or {}) if previous_answer else {}
+    previous_card = previous_answer_meta.get('campus_result')
+    previous_classroom_query = previous_card.get('query') if isinstance(previous_card, dict) else None
+    if not isinstance(previous_classroom_query, dict):
+        previous_classroom_query = None
+    previous_classroom_task_id = previous_answer_meta.get('_classroom_task_id')
+    if not isinstance(previous_classroom_task_id, str) or not re.fullmatch(r'[0-9a-f]{12}', previous_classroom_task_id):
+        previous_classroom_task_id = None
+    campus_parameter_turn = intent in {'classroom', 'schedule'} or bool(
         intent in chat_skills.DOCUMENT_INTENTS and chat_skills.classroom_before_document(question))
     search_query = None
     if intent == 'knowledge' and follow_up == 'knowledge':
@@ -279,9 +287,11 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
         current_intent = intent
         current_ppt = None
         campus_result = None
+        classroom_task_id = None
 
         async def _delta_source():
-            nonlocal agent_done, agent_answer, terminal_reply, memory_eligible, current_intent, current_ppt, campus_result
+            nonlocal agent_done, agent_answer, terminal_reply, memory_eligible, current_intent, current_ppt
+            nonlocal campus_result, classroom_task_id
             if dashscope_live is not None:
                 # Never call the context-rich Agent workflow or intent/title models in this profile.
                 # The existing route still owns auth, leases, SSE and persistent conversation state.
@@ -308,8 +318,8 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
             if current_intent is None:
                 current_intent, clarifying_question = await run_sync(
                     chat_skills.infer_intent, question, route_history, previous_intent)
-            if desktop_local and current_intent not in {'conversation', 'classroom', 'clarify'}:
-                text = '本机联调只开放普通对话和空教室查询。知识检索、邮件及其他工具未启用。'
+            if desktop_local and current_intent not in {'conversation', 'classroom', 'schedule', 'clarify'}:
+                text = '本机联调只开放普通对话、空教室和本人课表查询。知识检索、邮件及其他工具未启用。'
                 agent_done = terminal_reply = True
                 agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
                 yield ('delta', text)
@@ -403,7 +413,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                 agent_answer = {'status': 'answer', 'text': text, 'contexts': []}
                 yield ('delta', text)
                 return
-            selected_campus = current_intent == 'classroom' or campus_parameter_turn
+            selected_campus = current_intent in {'classroom', 'schedule'} or campus_parameter_turn
             # The embedded route validated its real/fixture school session before creating the turn.
             authorized_school = False
             if selected_campus and school_account and session_token:
@@ -419,7 +429,8 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                     search_query=search_query, previous_file_id=previous_file_id,
                     continue_classroom=classroom_follow_up,
                     previous_classroom_request=previous_classroom_request,
-                    previous_classroom_succeeded=previous_classroom_succeeded,
+                    previous_classroom_task_id=previous_classroom_task_id,
+                    previous_classroom_query=previous_classroom_query,
                     school_authorized=authorized_school, memory_enabled=persistent_memory and not selected_campus):
                 if ev == "delta":
                     yield ("delta", payload)
@@ -438,6 +449,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                 else:
                     agent_done = True
                     agent_answer = payload.get("answer")
+                    classroom_task_id = payload.get("classroom_task_id")
                     terminal_reply = bool(payload.get('terminal'))
                     memory_eligible = bool(payload.get('memory_eligible'))
                     contexts.extend(agent_answer["contexts"] if agent_answer else payload["contexts"])
@@ -512,7 +524,8 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                     saved.answer_json = ({**(agent_answer or {}),
                                           **({'skill': current_intent} if current_intent in chat_skills.VISIBLE_SKILLS else {}),
                                           **({'ppt_task_id': current_ppt} if current_ppt else {}),
-                                          **({'campus_result': campus_result} if campus_result else {})}
+                                          **({'campus_result': campus_result} if campus_result else {}),
+                                          **({'_classroom_task_id': classroom_task_id} if classroom_task_id else {})}
                                          if agent_answer else None)
                     saved.retrieved_docs = prepare_references(contexts, finalized, s)
                     saved.files = result_files or None
@@ -591,7 +604,8 @@ def get_messages(conversation_id: int, user: User = Depends(_conversation_user),
             if m.answer_json and key in m.answer_json
             and (key != 'skill' or m.answer_json[key] in chat_skills.VISIBLE_SKILLS)},
          "retrieved_docs": m.retrieved_docs,
-         "answer": m.answer_json,
+         "answer": ({key: value for key, value in m.answer_json.items() if key != '_classroom_task_id'}
+                    if m.answer_json else m.answer_json),
          "files": m.files or [],
          "created_at": m.created_at.isoformat() if m.created_at else None}
         for m in msgs

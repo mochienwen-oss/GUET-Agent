@@ -1,5 +1,6 @@
 """Strict, bounded model output contract utilities."""
 import json
+from math import isfinite
 import re
 from datetime import date
 
@@ -40,10 +41,16 @@ def parse_parameters(raw, contract):
     def nonfinite(_):
         raise ParameterProtocolError("Non-finite number.")
 
+    def floating(value):
+        result = float(value)
+        if not isfinite(result):
+            return nonfinite(value)
+        return result
+
     if not isinstance(raw, str) or not 0 < len(raw) <= 8192:
         raise ParameterProtocolError("Invalid JSON output size.")
     try:
-        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=nonfinite)
+        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=nonfinite, parse_float=floating)
     except (ValueError, RecursionError):
         raise ParameterProtocolError("Invalid JSON object.") from None
     if not isinstance(value, dict):

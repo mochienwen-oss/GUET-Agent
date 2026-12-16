@@ -82,8 +82,27 @@ def run(config, root):
         expect(b.post("/api/chat",json={"conversation_id":owned,"message":"改成后天"}),404)
         _,continued=turn(a,owned,"改成后天",formats=("json_schema",),tool="classroom",card=True)
         assert active[0]["date"]!=continued[0]["date"] and active[0]["units"]==continued[0]["units"]
-        assert len(rows(a,owned))>=4
+        saved = rows(a,owned)
+        assert len(saved) >= 4 and all("_classroom_task_id" not in (row.get("answer") or {}) for row in saved)
         assert not rows(b,conversation(b))
+        # Rapid new queries on the same conversation can share the task clock's second.
+        selected = conversation(a)
+        for building in ("H教学楼", "J教学楼"):
+            turn(a, selected, f"查询明天{building}的空教室", formats=("json_schema",), tool="classroom", card=True)
+        _, narrower = turn(a,selected,"第3、5、8节",formats=("json_schema",),tool="classroom",card=True)
+        assert narrower[0]["query"]["building"] == "J教学楼" and narrower[0]["units"] == ["3","5","8"]
+        for text, field, value in (
+            ("查明天第3节空教室", "units", ["3"]),
+            ("查明天第三至第五节空教室", "units", ["3", "4", "5"]),
+            ("查明天的空教室，教室类型为：机房", "room_type", "机房"),
+            ("查询2026-12-21至2026-12-27的空教室，周一、周三", "weekdays", ["1", "3"]),
+        ):
+            _, cards = turn(a, conversation(a), text, formats=("json_schema",), tool="classroom", card=True)
+            assert cards[0]["query"][field] == value
+        for text, expected in (("查询明天到的空教室","日期"),("查明天第13节空教室","节次"),
+                               ("查明天尧山校区空教室","花江校区"),("查明天带蓝牙设备的空教室","条件")):
+            rejected, _ = turn(a, conversation(a), text)
+            assert expected in rejected
         needed,_=turn(a,conversation(a),"查询空教室")
         assert "日期" in needed
         turn(a,conversation(a),"查询明天A教学楼的空教室",formats=("json_schema","json_object"),
@@ -98,6 +117,8 @@ def run(config, root):
         relogin,_=turn(a,conversation(a),"查询明天G教学楼的空教室",formats=("json_schema",),tool="classroom")
         assert "登录" in relogin
         turn(b,conversation(b),"查一下我的明天课表",tool="course")
+        unreadable, _ = turn(b,conversation(b),"查一下从明天开始的课表")
+        assert "日期" in unreadable
         expect(b.post("/api/campus/course-table/sync",json={}),200)
         expect(b.post("/api/auth/logout",json={}),200)
         expect(b.get("/api/conversations"),401)

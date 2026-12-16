@@ -166,6 +166,10 @@ def follow_up_intent(question, previous):
         or previous == "classroom" and _RESUME.match(text) and _CLASSROOM_FILTER.search(text)
     ):
         return previous
+    if previous == "classroom":
+        from campus.classroom_parameters import is_classroom_option_reply
+        if is_classroom_option_reply(text):
+            return previous
     if previous == "classroom" and _RESUME.match(text) and re.search(
             r"不限(?:楼栋|教学楼|教室|节次|时段|星期|周几|座位数|人数|容量|类型)|继续(?:查)?$",
             text):

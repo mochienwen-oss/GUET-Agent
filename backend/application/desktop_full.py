@@ -68,7 +68,7 @@ class LocalDesktop:
             if not token or query.building == "G教学楼":
                 raise ApiError(428, "学校登录已失效，请重新登录。")
             if query.building == "E教学楼":
-                raise ApiError(502, "教务系统暂未响应，请稍后再查。")
+                raise ApiError(502, "教务系统查询失败，请稍后再查。")
             result = {"date": query.date.isoformat(), **synthetic_rooms(query)}
             if query.building == "F教学楼":
                 result["summary"] = {"total": 0, "buildings": []}

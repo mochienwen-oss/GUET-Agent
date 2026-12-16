@@ -3,6 +3,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache
+import re
 from typing import Callable
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
@@ -60,7 +61,8 @@ class RequestContext:
     previous_file_id: str | None = None
     continue_classroom: bool = False
     previous_classroom_request: str | None = None
-    previous_classroom_succeeded: bool = False
+    previous_classroom_task_id: str | None = None
+    previous_classroom_query: dict | None = None
     school_authorized: bool = False
     memory_enabled: bool = True
 
@@ -68,33 +70,61 @@ class RequestContext:
 def _guarded_campus_turn(state, context):
     from time import monotonic
 
-    from agent.orchestration.campus_parameter_flow import classroom_step
+    from agent.orchestration.campus_parameter_flow import classroom_step, course_step
     from agent.runtime.context import RuntimeContext
+    from campus.course_parameters import render_course_result
     from campus import tasks as campus_tasks
 
-    def finish(text, calls=()):
+    def finish(text, calls=(), task_id=None):
         return {"final_answer": text, "contexts": [], "calls": list(calls),
-                "terminal": True, "paused": False, "memory_eligible": False}
+                "terminal": True, "paused": False, "memory_eligible": False,
+                "classroom_task_id": task_id}
 
     if not context.school_authorized or not context.session_token:
         return finish("请先使用学校账号登录后再查询。")
+    owned = None
+    if context.intent == "classroom" and context.continue_classroom and context.previous_classroom_query is not None:
+        if context.previous_classroom_task_id is not None:
+            try:
+                owned = campus_tasks.load(context.previous_classroom_task_id, user_id=context.user_id)
+            except campus_tasks.TaskNotAvailable:
+                owned = None
+        else:
+            # Older responses lacked a task ID. Reuse only an exact match to the prior owned card.
+            candidate = campus_tasks.latest(user_id=context.user_id, conversation_id=context.conversation_id)
+            from campus.tool import _normalize
+            if candidate:
+                try:
+                    expected = _normalize({}, context.previous_classroom_query)
+                    if expected is not None and _normalize({}, candidate.get("query")) == expected:
+                        owned = candidate
+                except ValueError:
+                    pass
+        if (not owned or owned.get("conversation_id") != context.conversation_id
+                or owned.get("service") != "empty_classroom"):
+            return finish("之前的空教室查询条件已无法确认，请重新说明日期和筛选条件。")
     runtime = RuntimeContext(user_id=context.user_id, conversation_id=context.conversation_id,
-                             session_token=context.session_token)
+                             session_token=context.session_token, school_course_read_only=context.intent == "schedule",
+                             classroom_task_id=(owned or {}).get("task_id"))
 
     def query_tool(name, arguments):
         return _chat_tool(name, arguments, runtime)
 
     before = monotonic()
-    # Recover only the same owned conversation's task or its immediately preceding pending request.
-    owned = campus_tasks.latest(user_id=context.user_id, conversation_id=context.conversation_id) if (
-        context.continue_classroom and context.previous_classroom_succeeded) else None
-    name, output, attempted = classroom_step(
-        state["question"], query_tool, previous=(owned or {}).get("query"),
-        pending_request=context.previous_classroom_request if context.continue_classroom and owned is None else None)
+    if context.intent == "schedule":
+        name, output, attempted = course_step(state["question"], query_tool)
+    else:
+        name, output, attempted = classroom_step(
+            state["question"], query_tool, previous=(owned or {}).get("query"),
+            pending_request=context.previous_classroom_request if context.continue_classroom and owned is None else None)
     status = output.get("status")
     if attempted:
         run_store.record_tool_call(name=name, status=status, latency_ms=int((monotonic() - before) * 1000))
     calls = [{"name": name, "status": status}] if attempted else []
+    if context.intent == "schedule":
+        if not attempted:
+            return finish(output["error"]["detail"])
+        return finish(render_course_result(output), calls)
     data = output.get("data") or {}
     if status != "success":
         return finish((output.get("error") or {}).get("detail") or data.get("message")
@@ -103,12 +133,15 @@ def _guarded_campus_turn(state, context):
     if context.on_output:
         context.on_output("campus_result", {"campus_result": {
             key: data[key] for key in ("date", "units", "query", "summary") if key in data}})
+    task_id = data.get("task_id")
+    if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{12}", task_id):
+        task_id = None
     return finish(("找到 %d 间符合条件的空教室。" % summary["total"] if summary.get("total") else
-                   "该时段没有找到符合条件的空教室。"), calls)
+                   "该时段没有找到符合条件的空教室。"), calls, task_id=task_id)
 
 
 def _execute_turn(state, context=None):
-    if context and context.intent == "classroom":
+    if context and context.intent in {"classroom", "schedule"}:
         # No general messages, histories, memories or tools cross the provider boundary.
         return _guarded_campus_turn(state, context)
     import json
@@ -460,7 +493,7 @@ def build_memory_graph():
 async def run_stream(history, question, *, conversation_id=None, owner_id=None,
                      attachments=(), attachment_refs=(), session_token='', user_message_id=None,
                      intent=None, search_query=None, previous_file_id=None, continue_classroom=False,
-                     previous_classroom_request=None, previous_classroom_succeeded=False,
+                     previous_classroom_request=None, previous_classroom_task_id=None, previous_classroom_query=None,
                      school_authorized=False, memory_enabled=True, **_):
     events = asyncio.Queue()
     event_loop = asyncio.get_running_loop()
@@ -482,7 +515,8 @@ async def run_stream(history, question, *, conversation_id=None, owner_id=None,
                                          previous_file_id=previous_file_id,
                                          continue_classroom=continue_classroom,
                                          previous_classroom_request=previous_classroom_request,
-                                         previous_classroom_succeeded=previous_classroom_succeeded,
+                                         previous_classroom_task_id=previous_classroom_task_id,
+                                         previous_classroom_query=previous_classroom_query,
                                          school_authorized=school_authorized, memory_enabled=memory_enabled)
                 result = await graph.ainvoke({'question': question, 'history': selected},
                                              context=context)
@@ -527,6 +561,7 @@ async def run_stream(history, question, *, conversation_id=None, owner_id=None,
     yield "done", {"contexts": result["contexts"], "calls": result["calls"],
                    "n_refs": len(result["contexts"]), "answer": answer,
                    "terminal": result.get('terminal', False),
+                   "classroom_task_id": result.get("classroom_task_id"),
                    "memory_eligible": result.get('memory_eligible', False),
                    "files": result.get("files") or [],
                    "decision": "tool_call" if result["calls"] else "no_tool"}
