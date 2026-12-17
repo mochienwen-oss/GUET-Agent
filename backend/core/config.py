@@ -15,6 +15,10 @@ _LOCAL_RERANK = os.path.join(os.path.dirname(_HERE), "model", "rerank_m3")
 
 
 class Settings(BaseSettings):
+    regulations_snapshot_path: str = ""  # Explicit, verified immutable regulations snapshot.
+    regulations_vectors_path: str = ""
+    regulations_bge_model_path: str = ""
+    regulations_bge_device: str = "cpu"
     # 根目录 .env 使用绝对路径读取，与启动时的工作目录无关。
     model_config = SettingsConfigDict(
         env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore"

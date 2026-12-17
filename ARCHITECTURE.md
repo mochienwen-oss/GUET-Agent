@@ -41,3 +41,22 @@ python -B scripts/evaluation/verify_model_layer_asgi.py
 ```
 
 前两条分别验证模型和工具契约，第三条走真实 HTTP 路由、工具和临时 SQLite；模型 HTTP 使用合成响应，不需要密钥或线上服务。
+
+### Classroom queries in the desktop API
+
+The original authenticated POST /api/chat gates empty-classroom intent before
+calendar parsing. A directed query, or a reply to a pending missing-date question
+from the same active login and conversation, receives a server-owned Shanghai
+calendar date for that turn. The local parser and domain validation resolve the
+absolute dates and explicit weekday/period constraints. Neither a model-inferred
+intent nor a generic model classroom-tool call can authorize that operation.
+Ambiguity is clarified without calling the school or a model for extraction.
+
+The unauthenticated, cross-conversation, revoked-session and automatic retry
+paths do not dispatch a classroom query. Classroom clarifications live for up
+to ten minutes in process memory, are bound to the immediately preceding reply
+and are consumed on the next turn in that conversation. The existing structured
+school endpoint is independent of natural-language intake. The normal live
+DashScope desktop profile still refuses classroom queries; this change does
+not enable a new real-school path in that launcher. Use an isolated synthetic
+school profile for integration tests.

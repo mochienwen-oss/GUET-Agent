@@ -53,6 +53,9 @@ async def complete(messages, *, task, purpose=None, tools=None, tool_choice='aut
     from agent.runtime import context_builder, run_store
     from agent.runtime import cost_budget
     from agent.core import request_control
+    from application.desktop_full import current as local_profile
+    if (profile := local_profile()) is not None:
+        return profile.model_complete(messages, task=task, purpose=purpose)
     prepared = context_builder.check(messages, tools, task=task)
     config, url, body = _build_request(messages, task=task, output_reserve=prepared.output_reserve,
                                        tools=tools, tool_choice=tool_choice, json_object=json_object)
@@ -91,6 +94,9 @@ def complete_sync(messages, *, task, purpose=None, json_object=False, tools=None
     from agent.runtime import context_builder, run_store
     from agent.runtime import cost_budget
     from agent.core import request_control
+    from application.desktop_full import current as local_profile
+    if (profile := local_profile()) is not None:
+        return profile.model_complete(messages, task=task, purpose=purpose, on_delta=on_delta)
     prepared = context_builder.check(messages, tools, task=task)
     config, url, body = _build_request(messages, task=task, output_reserve=prepared.output_reserve,
                                        tools=tools, tool_choice=tool_choice, json_object=json_object,

@@ -163,3 +163,10 @@
 .campus-chat-account-avatar{overflow:hidden}.campus-chat-account-avatar img{display:block;width:100%;height:100%;object-fit:cover}
 
 .campus-chat-shell[data-layout=active] .campus-chat-log{padding-block:var(--space-3);min-height:0}.campus-chat-welcome+p{margin:0}
+
+.campus-consent{width:min(calc(100vw - 32px),460px);max-height:calc(100dvh - 32px);overflow:auto;padding:var(--space-5);border:1px solid var(--border);border-radius:var(--radius-xl);background:var(--surface);color:var(--text);box-shadow:var(--shadow-lg)}
+.campus-consent::backdrop{background:var(--scrim)}
+.campus-consent h2{margin:0 0 var(--space-3);font-size:var(--fs-subtitle)}
+.campus-consent p{margin:0;line-height:1.6}
+.campus-consent-question{margin:var(--space-4) 0;padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md);background:var(--surface-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.campus-consent-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--space-2)}

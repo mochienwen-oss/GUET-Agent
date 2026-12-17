@@ -1,11 +1,12 @@
-appId: com.mochienwen.guetagent.campusui.breath0811
-productName: GUET-Campus-Breath-0811
+appId: com.mochienwen.guetagent.campusui.gate096
+productName: GUET-Campus-Gate-096
 asar: true
 files:
   - src/main.cjs
   - src/preload.cjs
   - src/campus-client.cjs
   - src/campus-services.cjs
+  - src/full-chat.cjs
   - package.json
 npmRebuild: false
 forceCodeSigning: false
@@ -27,7 +28,7 @@ win:
       arch: [x64]
   signExecutable: false
   icon: resources/guet-agent.ico
-  artifactName: "GUET-Campus-Breath-0811-Setup-${version}-${arch}.${ext}"
+  artifactName: "GUET-Campus-Gate-096-Setup-${version}-${arch}.${ext}"
 nsis:
   installerIcon: resources/guet-agent.ico
   uninstallerIcon: resources/guet-agent.ico

@@ -141,10 +141,10 @@ function createServices(fail){
     if(!Number.isFinite(ts) || new Date(ts).toISOString().slice(0,10)!==value) fail(code);
     return value;
   }
-  function classroomResult(value){
+  function classroomResult(value, supplied=false){
     const summary=object(value.summary);
     const source="synthetic";
-    if(value.source!==source) fail("invalid_service_response");
+    if(!supplied&&value.source!==source) fail("invalid_service_response");
     const buildings=list(summary.buildings,80).map(x=>{
       const b=object(x);
       return {name:string(b.name,120,1),rooms:list(b.rooms,1200).map(x=>{
@@ -155,9 +155,10 @@ function createServices(fail){
     const total=integer(summary.total,10000);
     if(buildings.reduce((n,b)=>n+b.rooms.length,0)>total) fail("invalid_service_response");
     const date=assertDate(value.date,"invalid_service_response"), q=object(value.query);
-    const end_date=assertDate(q.end_date,"invalid_service_response");
+    const end_date=assertDate(q.end_date??(supplied?date:undefined),"invalid_service_response");
     if(end_date<date||Date.parse(end_date)-Date.parse(date)>6*86400000) fail("invalid_service_response");
-    const weekdays=list(q.weekdays,7).map(x=>{
+    const weekdays=list(q.weekdays??(supplied?[]:undefined),7).map(x=>{
+      if(supplied&&Number.isInteger(x)&&x>=1&&x<=7)return String(x);
       if(typeof x!=="string"||! /^[1-7]$/.test(x)) fail("invalid_service_response");
       return x;
     });
@@ -292,6 +293,7 @@ function createServices(fail){
       return {...captureMeta(v),id:string(v.id,80,1),sources:sourceStatus(v.sources),status:"simulated"};
     }},
   };
+  Object.defineProperty(services,"projectFullClassroom",{value:v=>classroomResult(v,true)});
   return Object.freeze(services);
 }
 module.exports={createServices,trustedPortalLink,PORTAL_SOURCES,PORTAL_ERRORS,COURSE_ERRORS,CHAT_ERRORS,MAIL_ERRORS,FIXTURE_EMAIL,CAPABILITIES,MAIL,PORTAL};

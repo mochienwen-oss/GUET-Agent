@@ -216,7 +216,7 @@ def _synthetic_table(term=None):
     }
 
 
-def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120):
+def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, full_profile=None):
     try:
         mode = 'synthetic-school' if synthetic else 'real-school'
         if school_auth.CAS != 'https://cas.guet.edu.cn/authserver' or school_auth.SERVICE != (
@@ -265,7 +265,13 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120):
                 campus_chat_tool.strict_room_selection(classrooms._select_school_item)))
             stack.enter_context(patch.object(tronclass, 'httpx', portal))
             stack.enter_context(patch.object(tronclass, 'session_cookies', portal.session_cookies))
-            Base.metadata.create_all(engine, tables=[User.__table__, DbSession.__table__])
+            local_tables = [User.__table__, DbSession.__table__]
+            if full_profile is not None:
+                from database.db import AgentRun, AgentCall, Conversation, Message
+                local_tables.extend([Conversation.__table__, Message.__table__, AgentRun.__table__, AgentCall.__table__])
+                full_profile.scope(stack, synthetic_rooms=campus_chat_tool._fixture_rooms,
+                                   synthetic_table=_synthetic_table)
+            Base.metadata.create_all(engine, tables=local_tables)
             try:
                 yield
             finally:
@@ -277,6 +283,8 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120):
 
     app = FastAPI(lifespan=lifespan, debug=False, docs_url=None, redoc_url=None, openapi_url=None)
     campus_desktop_auth.register(app, challenge_seconds if synthetic else school_auth.TTL)
+    app.state.desktop_full = full_profile
+    app.state.desktop_school_token = token_for_school
 
     def problem(status, code):
         return JSONResponse({'error': code}, status_code=status, headers={'Cache-Control': 'no-store'})
@@ -299,11 +307,13 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120):
                 or request.headers.get('host') != origin.removeprefix('https://')
                 or source not in (None, origin) or fetch_site in ('cross-site', 'same-site')):
             return problem(403, 'loopback_https_only')
-        if method_path not in _ALLOWED:
+        if full_profile is not None and method_path[1] == campus_chat_tool.CHAT_PATH:
+            return problem(404, 'not_found')
+        if method_path not in _ALLOWED and not (full_profile and full_profile.allows(*method_path)):
             return problem(404, 'not_found')
         if request.url.query:
             return problem(400, 'invalid_request')
-        if request.method == 'POST':
+        if request.method in ('POST', 'PATCH', 'PUT'):
             body = bytearray()
             async for chunk in request.stream():
                 if len(body) + len(chunk) > _MAX_INPUT:
@@ -338,6 +348,8 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120):
 
     @app.get('/api/health')
     def health():
+        if full_profile is not None:
+            return {'status': 'ok'}
         return {'status': 'ok', 'service': 'guet-campus-mfa-086-preview', 'mode': mode,
                 'rag': False, 'school_auth': True, 'schedule': True}
 
@@ -371,5 +383,10 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120):
                                           school_token=token_for_school, text=_text,
                                           exams=lambda token: exam_candidates.get(short_session(token)))
     campus_desktop_profile.register(app, token_for_school, text=_text)
-    campus_chat_tool.register(app, synthetic=synthetic, school_token=token_for_school)
+    if full_profile is None:
+        campus_chat_tool.register(app, synthetic=synthetic, school_token=token_for_school)
+    else:
+        @app.get('/api/desktop/health')
+        def desktop_health():
+            return full_profile.health()
     return app

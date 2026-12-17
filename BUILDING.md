@@ -39,3 +39,18 @@ npm.cmd --prefix desktop ci
 - 动态码仍由用户点「发送验证码」向学校申请；验证器生成的码直接输入。明确错码可在同一次有效挑战内重试，返回、切换账号、过期或学校拒绝授权会终止原挑战。
 - 快速验证不使用真实账号：运行 `scripts/evaluation/verify_campus_cas_continuation.py`（校方协议 MockTransport）、`scripts/evaluation/verify_campus_real_local.py`（本机 TLS）和 `scripts/evaluation/verify_campus_mfa_packaged.cjs <win-unpacked\\GUET-Campus-Breath-0811.exe> <python.exe> <测试报告目录>`（Windows 真打包客户端）。
 - 真实预览不恢复 RAG、模型或邮件发送。教学平台自身的再次验证与校园统一身份验证是两条流程。
+
+
+### Full-backend local desktop preview (0.9.0)
+
+Build the 0.9.0 Windows client in an isolated checkout with the same Electron
+and Vue build script. The preview uses application.app:app for its original
+conversation and streaming controllers. The scripts/runtime/campus_full_local.py
+launcher selects the restricted profile only from a fresh trusted process. Its
+PostgreSQL database must be on loopback, have an isolated generated role/name,
+and contain the separately generated desktop_runtime_stamp marker; the runner
+will not adopt an existing development or production database. Run
+verify_campus_full_local.py --pg-config <isolated file> using a Python
+environment with the existing backend dependencies after explicit isolated
+setup. Do not pass a production configuration. For the bundled Windows layout
+see packaging/windows/README-0.9.0.txt and Start-CampusFull-090.cmd.

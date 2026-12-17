@@ -1,0 +1,5 @@
+# Windows x64, CPython 3.11. Use official PyTorch CPU index and PyPI.
+torch==2.8.0+cpu
+transformers==4.56.2
+sentencepiece==0.2.1
+numpy==2.2.6

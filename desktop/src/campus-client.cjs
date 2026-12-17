@@ -199,22 +199,51 @@ function captchaImage(raw) {
   return raw;
 }
 
+const {createFullChat,readChatStream}=require("./full-chat.cjs");
+
 function createCampusClient({
+  fullBackend=process.env.GUET_CAMPUS_FULL_BACKEND==="1",
+  localRegulations=process.env.GUET_CAMPUS_LOCAL_REGULATIONS==="1",
+  dashscopeProbe=process.env.GUET_CAMPUS_DASHSCOPE_PROBE==="1",
+  dashscopeLive=process.env.GUET_CAMPUS_DASHSCOPE_LIVE==="1",
+  directSend=process.env.GUET_CAMPUS_DASHSCOPE_DIRECT_SEND==="1",
   serviceOrigin = process.env.GUET_CAMPUS_SERVICE_ORIGIN,
   expectedMode = process.env.GUET_CAMPUS_EXPECT_MODE ?? "real-school",
   fetchImpl = globalThis.fetch, timeoutMs = 15000, now = Date.now,
 } = {}) {
-  const origin=MODES.has(expectedMode)?parseOrigin(serviceOrigin):null;
+  const origin=MODES.has(expectedMode)&&(!dashscopeProbe||(fullBackend&&expectedMode==="synthetic-school"&&!dashscopeLive))&&(!localRegulations||fullBackend)&&(!dashscopeLive||fullBackend)&&(!directSend||dashscopeLive)?parseOrigin(serviceOrigin):null;
   const privateOps=new Set(),services=createServices(fail);
   const network=new Set();
   let login=null, pending=null, authGeneration=0, authOp=null, dead=false, offline=false, expired=false;
   let portalKey=randomBytes(32); const portalLinks=new Map();
   let serviceMode,healthProbe,portalMfaUntil=0,portalMfaBusy=false,mailPreview=null,mailVerification=null,emailVerificationBusy=false,currentTermScope=null;
 
+  let chatAvailable=false;
+  const full=createFullChat({enabled:fullBackend,dashscopeProbe,dashscopeLive,directSend,fail,services,withSession});
+  async function withSession(fn, controller=new AbortController()){
+    ensureLive();expireIfNeeded();
+    const bound=login, generation=authGeneration;
+    if(!bound) fail(expired?"session_expired":"sign_in_required");
+    const live=()=>{
+      expireIfNeeded();
+      if(controller.signal.aborted||login?.token!==bound.token||generation!==authGeneration) fail(expired?"session_expired":"cancelled");
+    };
+    privateOps.add(controller);
+    try {
+      await verifyService();live();
+      const result=await fn(async(path,options)=>{
+        live();
+        return (await send(origin+path,{...options,auth:bound,controller,wait:options.stream?120000:timeoutMs})).payload;
+      },live,chatAvailable);
+      live();
+      return result;
+    } finally { privateOps.delete(controller); }
+  }
   function statusValue() {
     expireIfNeeded();
     return {configured:!!origin,authAvailable:!!serviceMode,
       ...(origin?{authOrigin:origin}:{}),...(serviceMode?{serviceMode}:{}),
+      ...(fullBackend?{fullBackend:true,chatAvailable:!!serviceMode&&chatAvailable,...(dashscopeProbe&&serviceMode?{dashscopeProbe:true}:{}),...(dashscopeLive&&serviceMode?{dashscopeLive:true,...(directSend?{dashscopeDirectSend:true}:{})}:{})}:{}),
       authenticated:!!login&&!!serviceMode,state:!origin?"unconfigured":!serviceMode||offline?"offline":login?"authenticated":expired?"expired":"guest",
       ...(login?.name?{name:login.name}:{})};
   }
@@ -224,6 +253,7 @@ function createCampusClient({
     portalKey=randomBytes(32);
   }
   function expiryReset(isExpired) {
+    full.reset();
     resetPortalLinks();
     login=null;pending=null;portalMfaUntil=0;mailPreview=null;mailVerification=null;currentTermScope=null;expired=isExpired;
     for(const controller of privateOps) controller.abort();
@@ -278,12 +308,12 @@ function createCampusClient({
     }
   }
 
-  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false}={}) {
+  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null}={}) {
     ensureLive();
     if(controller.signal.aborted) fail("cancelled");
     if(new URL(endpoint).origin!==origin) fail("auth_unavailable");
-    const headers={accept:"application/json"};
-    if(method!=="GET") headers["content-type"]="application/json";
+    const headers={accept:stream?"text/event-stream":"application/json"};
+    if(method!=="GET" && method!=="DELETE") headers["content-type"]="application/json";
     if(auth) {
       headers.cookie=COOKIE+"="+auth.token;
       if(method!=="GET") headers["x-csrf-token"]=auth.csrf;
@@ -293,7 +323,7 @@ function createCampusClient({
     network.add(controller);
     let resp;
     try {
-      resp=await fetchImpl(endpoint,{method,headers,body:method==="GET"?undefined:JSON.stringify(body),
+      resp=await fetchImpl(endpoint,{method,headers,body:method==="GET"||method==="DELETE"?undefined:JSON.stringify(body),
         redirect:"manual",credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",signal:controller.signal});
       if(controller.signal.aborted) fail(timedOut?"timeout":"cancelled");
       if(!resp || !resp.headers || resp.redirected || (resp.url && resp.url!==endpoint)
@@ -353,6 +383,11 @@ function createCampusClient({
           fail("authentication_failed");
         }
         if(resp.status===403) fail("access_denied");
+        if(dashscopeLive&&route==="/api/chat"&&resp.status===422){
+          const {error}=await readBody(resp,controller);
+          if(error?.error==="dashscope_sensitive_input")fail("dashscope_sensitive_input");
+        }
+        if(fullBackend&&[400,409,422,503].includes(resp.status)&& /^\/api\/(chat|conversations(?:\/.*)?)$/.test(route)) fail(resp.status===503?"campus_model_unavailable":"request_rejected");
         if(resp.status===404) fail("service_unavailable");
         if(resp.status===429) fail("rate_limited");
         if(resp.status===502 && auth && (endpoint===origin+PATHS.courseTable || endpoint===origin+PATHS.syncCourseTable)) {
@@ -363,7 +398,7 @@ function createCampusClient({
         if(resp.status>=500) {offline=true;fail("offline");}
         fail("request_rejected");
       }
-      const payload=await readBody(resp,controller,array);
+      const payload=stream?await readChatStream(resp,controller,stream,fail):await readBody(resp,controller,array);
       return {payload,headers:resp.headers};
     } catch(error) {
       if(timedOut){offline=true;fail("timeout");}
@@ -383,13 +418,16 @@ function createCampusClient({
     if(!healthProbe) {
       healthProbe=(async()=>{
         try {
-          const {payload}=await send(origin+PATHS.health,{method:"GET",wait:Math.min(timeoutMs,5000)});
+          const {payload}=await send(origin+(fullBackend?"/api/desktop/health":PATHS.health),{method:"GET",wait:Math.min(timeoutMs,5000)});
           ensureLive();
-          if(Object.keys(payload).sort().join(",")!==HEALTH_KEYS || payload.status!=="ok"
-              || payload.service!=="guet-campus-mfa-086-preview" || payload.mode!==expectedMode
-              || payload.rag!==false || payload.school_auth!==true || payload.schedule!==true)
+          if(Object.keys(payload).sort().join(",")!==(fullBackend?(dashscopeLive?(directSend?"dashscope_direct_send,dashscope_live,mode,model,model_live,model_provider,rag,schedule,school_auth,service,status":"dashscope_live,mode,model,model_live,model_provider,rag,schedule,school_auth,service,status"):dashscopeProbe?"dashscope_probe,mode,model,rag,schedule,school_auth,service,status":"mode,model,rag,schedule,school_auth,service,status"):HEALTH_KEYS) ||
+              (fullBackend&&typeof payload.model!=="boolean") || (dashscopeProbe&&(payload.dashscope_probe!==true||payload.model!==true)) ||
+              (dashscopeLive&&(payload.dashscope_live!==true||payload.model_live!==true||payload.model_provider!=="dashscope"||payload.model!==true||(directSend&&payload.dashscope_direct_send!==true))) || payload.status!=="ok"
+              || payload.service!==(fullBackend?"guet-full-desktop-v1":"guet-campus-mfa-086-preview") || payload.mode!==expectedMode
+              || payload.rag!==localRegulations || payload.school_auth!==true || payload.schedule!==true)
             fail("service_mode_mismatch");
           serviceMode=payload.mode;
+          chatAvailable=fullBackend&&payload.model;
         } catch(error) {
           serviceMode=undefined;
           if(["service_mode_mismatch","unsafe_redirect","invalid_service_response","service_unavailable"].includes(error.code))
@@ -704,6 +742,7 @@ function createCampusClient({
     return serviceMode==="real-school"?{target,simulated:false}:{simulated:true};
   }
   function abandonRenderer() {
+    full.reset();
     resetPortalLinks();
     authGeneration++;
     authOp?.controller.abort();
@@ -724,10 +763,11 @@ function createCampusClient({
     expiryReset(false);
     authOp=null;
   }
-  const methods={status,challenge,signIn,verifyCode,requestCode,cancelChallenge,signOut,courseTable,syncCourseTable,...parityMethods};
-  function request(op,args) {
+  const methods={status,challenge,signIn,verifyCode,requestCode,cancelChallenge,signOut,courseTable,syncCourseTable,...parityMethods,...full.methods};
+  function request(op,args,onEvent) {
+    if(fullBackend&&op==="chatTurn") fail("invalid_operation");
     if(!Object.hasOwn(methods,op)) fail("invalid_operation");
-    return methods[op](args);
+    return methods[op](args,onEvent);
   }
   return Object.freeze({...methods,request,dispose,abandonRenderer,preparePortalOpen});
 }

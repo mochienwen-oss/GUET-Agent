@@ -82,11 +82,14 @@ async def serve(folder, listener, args):
             await asyncio.sleep(.025)
         print(json.dumps({'kind': 'ready', 'origin': origin, 'ca_cert': str(ca),
                           'mode': 'synthetic-school' if args.synthetic_test else 'real-school'}), flush=True)
-        try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=60 * args.minutes)
-        except TimeoutError:
-            server.should_exit = True
+        if getattr(args, "keep_while_parent", False):
             await task
+        else:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=60 * args.minutes)
+            except TimeoutError:
+                server.should_exit = True
+                await task
     finally:
         if observer:
             observer.cancel()

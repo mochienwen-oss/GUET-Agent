@@ -1,9 +1,40 @@
 'use strict';
 const {contextBridge,ipcRenderer}=require('electron');
 
+// Only a trusted composer click or Enter opens a one-dispatch window for this draft.
+let pinnedDraft;
+function pin(event){
+  if(!event.isTrusted||navigator.userActivation?.isActive!==true)return;
+  const field=document.getElementById('campus-chat-question');
+  const button=document.getElementById('campus-chat-send');
+  if(!field||field.disabled||!button||button.disabled)return;
+  if(event.type==='click'){
+    if(event.button!==0||!button.contains(event.target))return;
+  }else if(event.target!==field||event.key!=='Enter'||event.repeat||event.isComposing||
+           event.shiftKey||event.altKey||event.ctrlKey||event.metaKey)return;
+  const pin={text:field.value.trim()};
+  pinnedDraft=pin;
+  setTimeout(()=>{if(pinnedDraft===pin)pinnedDraft=undefined;},0);
+}
+globalThis.addEventListener('click',pin,true);
+globalThis.addEventListener('keydown',pin,true);
+
 contextBridge.exposeInMainWorld('guetCampus',{
+  onChatEvent(listener){
+    if(typeof listener!=='function')throw new TypeError('Missing chat listener');
+    const handler=(_event,payload)=>listener(payload);
+    ipcRenderer.on('guet:campus:chat-event',handler);
+    return ()=>ipcRenderer.removeListener('guet:campus:chat-event',handler);
+  },
   request:(operation,args={})=>{
-    if((operation==='openPortalItem'||operation==='chatTurn'||operation==='requestCode')&&globalThis.navigator?.userActivation?.isActive!==true)
+    if(operation==='chatIntentionalSend'){
+      const pin=pinnedDraft;
+      pinnedDraft=undefined;
+      if(!pin?.text||args?.text!==pin.text||navigator.userActivation?.isActive!==true)
+        return Promise.resolve({ok:false,error:{code:'user_activation_required'}});
+      return ipcRenderer.invoke('guet:campus:request',operation,args);
+    }
+    if((operation==='openPortalItem'||operation==='chatTurn'||operation==='chatStream'||operation==='requestCode')&&globalThis.navigator?.userActivation?.isActive!==true)
       return Promise.resolve({ok:false,error:{code:'user_activation_required'}});
     return ipcRenderer.invoke('guet:campus:request',operation,args);
   },

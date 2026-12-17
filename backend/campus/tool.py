@@ -77,8 +77,17 @@ def start_campus_service(runtime_context: RuntimeContext, service: str,
 
 def continue_campus_service(runtime_context: RuntimeContext, instruction: str,
                             query: dict | None = None, clear: list[str] | None = None):
-    record = campus_tasks.latest(user_id=runtime_context.user_id,
-                                 conversation_id=runtime_context.conversation_id)
+    if runtime_context.classroom_task_id:
+        try:
+            record = campus_tasks.load(runtime_context.classroom_task_id, user_id=runtime_context.user_id)
+        except campus_tasks.TaskNotAvailable:
+            record = None
+        if record and (record.get('conversation_id') != runtime_context.conversation_id
+                       or record.get('service') != 'empty_classroom'):
+            record = None
+    else:
+        record = campus_tasks.latest(user_id=runtime_context.user_id,
+                                     conversation_id=runtime_context.conversation_id)
     if not record:
         raise ValueError('当前会话没有校园服务任务')
     updated = _normalize(query, record.get('query'), clear)
@@ -167,7 +176,8 @@ def get_course_table(runtime_context: RuntimeContext, refresh=False, semester_id
     if should_sync:
         try:
             table = synchronize_course_table(runtime_context.user_id, runtime_context.session_token,
-                                             semester_id if semester_id is not None else selected_id)
+                                             semester_id if semester_id is not None else selected_id,
+                                             **({"persist": False} if runtime_context.school_course_read_only else {}))
         except ApiError as error:
             return _query_failure(error)
     data = {key: table.get(key) for key in ('semester', 'semesters', 'activities', 'layout',

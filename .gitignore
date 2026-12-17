@@ -108,4 +108,12 @@ conftest.py
 # Local Windows desktop build outputs and generated installer artifacts.
 /frontend/dist-desktop/
 /packaging/.stage/
+/run/
 /release/
+
+# One public upstream CA file, hash-checked again by the source exporter.
+!/backend/llm/resources/certifi-2026.11.20.pem
+
+# Regulation release regression coverage.
+!/backend/knowledge/regulations/test_guarded_regulations.py
+!/backend/knowledge/regulations/test_ingestion.py

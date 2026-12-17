@@ -1,0 +1,122 @@
+"""Read a configured immutable campus regulations snapshot, never a live index."""
+import logging
+from functools import lru_cache
+from threading import RLock
+from pathlib import Path
+
+from core.config import settings
+
+log = logging.getLogger(__name__)
+
+_STATUS_TEXT = {
+    'ok': '原文条款',
+    'clarify': '请补充文件名或适用版本。',
+    'not_found': '暂未找到相关原文。',
+    'out_of_scope': '这个问题不在桂电规章制度资料范围内。',
+    'unavailable': '规章制度资料暂不可用。',
+}
+
+
+def answer_status_text(status):
+    return _STATUS_TEXT[status]
+
+
+def _rows_for_snapshot(snapshot):
+    from dataclasses import asdict
+
+    rows = []
+    for record in snapshot.records:
+        row = asdict(record)
+        headings = row.get('heading_path') or ()
+        pages = row.get('pdf_pages') or ()
+        source = row.get('source_file')
+        row.update(version=row.get('version_id'), status=row.get('version_status'),
+                   source_ref=source, section_path=list(headings),
+                   heading=headings[-1] if headings else None, page=pages[0] if pages else None)
+        rows.append(row)
+    return rows
+
+
+def _load_records(path):
+    # Build/evaluation helper only. Never used to bypass dense search in serving.
+    from knowledge.regulations.index_store import load_index
+    return _rows_for_snapshot(load_index(path))
+
+
+_CACHE_LOCK = RLock()
+
+
+def _artifact_signature(path):
+    path = Path(path)
+    if not path.is_absolute():
+        raise ValueError('regulations artifacts must be absolute local paths')
+    resolved = path.resolve(strict=True)
+    if resolved != path or not resolved.is_file():
+        raise ValueError('regulations artifact not a regular configured file')
+    stat = resolved.stat()
+    return (resolved, stat.st_size, stat.st_mtime_ns, stat.st_ino)
+
+
+@lru_cache(maxsize=1)
+def _runtime(snapshot_signature, vectors_signature, model_path, model_identity, device):
+    from knowledge.regulations.bge import DIMENSIONS, LocalBGE
+    from knowledge.regulations.hybrid import load_hybrid_index
+    from knowledge.regulations.index_store import load_index
+
+    snapshot = load_index(snapshot_signature[0])
+    encoder = None
+    inference_lock = RLock()
+
+    def embed_query(query):
+        with inference_lock:
+            if encoder is None:
+                raise ValueError('BGE encoder not yet available')
+            return encoder.embed_query(query)
+
+    # Validate and bind the sidecar before instantiating 2.27GB model weights.
+    index = load_hybrid_index(snapshot, vectors_signature[0],
+                             embed_query, model_fingerprint=model_identity)
+    if getattr(index, 'dimension', getattr(index, '_dimension', None)) != DIMENSIONS:
+        raise ValueError('regulations BGE dimension mismatch')
+    if (_artifact_signature(snapshot_signature[0]) != snapshot_signature
+            or _artifact_signature(vectors_signature[0]) != vectors_signature):
+        raise ValueError('regulations snapshot changed during load')
+    encoder = LocalBGE(model_path, device)
+    if encoder.fingerprint != model_identity:
+        raise ValueError('regulations BGE changed during validation')
+    return _rows_for_snapshot(snapshot), index
+
+
+def query_regulations(query, *, snapshot_path=None, limit=5, answerability_judge=None,
+                      require_answerability=False, approved_public_sha256=frozenset(),
+                      trusted_local_judge=False, judge_timeout=5.0):
+    """Normal callers never transmit content; optional gate is explicitly injected."""
+    from knowledge.regulations.guarded_regulations import run_guarded_regulations
+
+    return run_guarded_regulations(
+        query, lambda part: _retrieve_regulations(part,snapshot_path=snapshot_path,limit=limit),
+        judge=answerability_judge, require_judge=require_answerability,
+        approved_public_sha256=approved_public_sha256, trusted_local=trusted_local_judge,
+        timeout=judge_timeout, limit=limit,
+    )
+
+
+def _retrieve_regulations(query, *, snapshot_path=None, limit=5):
+    from knowledge.regulations.bge import model_fingerprint
+    from knowledge.regulations.search import search_regulations
+
+    configured = settings.regulations_snapshot_path if snapshot_path is None else snapshot_path
+    vectors, model = settings.regulations_vectors_path, settings.regulations_bge_model_path
+    if not configured or not vectors or not model:
+        return {'status': 'unavailable', 'reason': 'hybrid_snapshot_not_configured', 'cards': []}
+    try:
+        signature = _artifact_signature(configured)
+        vector_signature = _artifact_signature(vectors)
+        identity = model_fingerprint(model)
+        with _CACHE_LOCK:
+            records, hybrid = _runtime(signature, vector_signature, str(model), identity,
+                                       settings.regulations_bge_device)
+        return search_regulations(query, records, limit=limit, hybrid=hybrid)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        log.warning('regulations_hybrid_unavailable kind=%s', type(error).__name__)
+        return {'status': 'unavailable', 'reason': 'hybrid_snapshot_unavailable', 'cards': []}
