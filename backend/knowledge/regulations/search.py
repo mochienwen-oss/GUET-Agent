@@ -11,7 +11,7 @@ from datetime import date
 NUMBER = r"(?:[\u4e00-\u9fff]{1,18})[〔\[【(（]\s*(?:19|20)\d{2}\s*[〕\]】)）]\s*\d+\s*号"
 DATE = r"((?:19|20)\d{2})(?:\s*(?:年|[-./])\s*(\d{1,2})(?:(?:月|[-./])\s*(\d{1,2})日?)?月?)?年?"
 ARTICLE = r"第[一二三四五六七八九十百零〇两\d]+(?:条|章|节|款)"
-LIVE = r"(?:查|看|登录|显示|读取|告诉我|帮我).{0,10}(?:我的|本人|个人).{0,8}(?:成绩|课表|学籍|欠费|余额|账号|学号|申请进度|待办)|空教室|实时课表|当前有空|今天.{0,8}教室"
+LIVE = r"(?:查|看|登录|显示|读取|告诉我|帮我).{0,10}(?:我的|本人|个人).{0,8}(?:成绩|课表|学籍|欠费|余额|账号|学号|申请进度|待办)|实时课表|当前有空"
 API_REQUEST = r"(?:调(?:用|试)|访问|请求|接口|API|/api/|HTTPS?请求).{0,14}(?:返回|状态码|权限|字段|路由|端点|接口|API|参数|数据|/api/)|(?:GET|POST|PUT|DELETE|PATCH)\s+/\S+"
 PERSONAL = r"(?:我的|本人).{0,12}(?:成绩|课表|学籍|欠费|余额|账号|学号|申请进度|待办).{0,8}(?:是(?:多少|什么)|在哪|查一下)"
 STOP = r"请问|请找|帮我|查找|查询|搜索|查一下|分别|对比|不同|一下|有关|关于|如何|怎么|什么|哪些|是否|能否|可以|最新|现行|有效|适用|规定|办法|细则|制度|文件|原文|条文|哪一条|有没有|学校|桂电|桂林电子科技大学|一下|发布|印发|实施|施行|生效|版本|修订|适用于"
@@ -225,6 +225,8 @@ _GENERIC_CONFIDENCE = frozenset(_bm25_tokens(
 
 
 def _scope_boundary(query):
+    if "空教室" in query and not re.search(r"借用|使用规定|制度|流程|办法|规则|管理", query):
+        return True
     policy = re.search(r"规则|规章|规定|制度|办法|政策|原文|第[一二三四五六七八九十百\d]+条|标准|如何(?:认定|计算|处理)", query)
     time = re.search(r"现在|当前|此刻|今天|今晚|明早|明晚|明天|后天|上午|下午|本周|这周|这学期|本学期|目前|剩余|实时|第[一二三四五六七八九十\d]+节", query)
     own = re.search(r"(?:我的|本人|给我查|帮我查|我(?:这|本|上|有|的|在|被|迟|缺|还|没|到|一共|上了|要查|想查|查询|\d))", query)
@@ -245,6 +247,14 @@ def _unit_vector(values):
     if not vector or magnitude == 0 or not math.isfinite(magnitude):
         raise ValueError("invalid dense vector")
     return tuple(value / magnitude for value in vector)
+
+
+def _rrf(channels):
+    fusion=defaultdict(float)
+    for channel in channels:
+        for rank,(_,ident) in enumerate(sorted(channel)[:50],start=1):
+            fusion[ident]+=1/(20+rank)
+    return sorted(fusion,key=lambda ident:(-fusion[ident],ident))
 
 
 class HybridIndex:
@@ -315,13 +325,15 @@ class HybridIndex:
                                 for token in terms if counts[token])
         return scores
 
-    def candidate_features(self, query, original, *, test_only_bm25=False, prepared_sparse=None):
+    def candidate_features(self, query, original, *, test_only_bm25=False, prepared_sparse=None,
+                           include_all_dense=False):
         """Measure raw same-child fusion and confidence features, without a confidence decision."""
         vector = () if test_only_bm25 else _unit_vector(self.embed_query(query))
         if not test_only_bm25 and len(vector) != self._dimension:
             raise ValueError("incorrect BGE query vector dimension")
         terms = Counter(_bm25_tokens(query))
         confidence_terms = set(terms) - _GENERIC_CONFIDENCE
+        if prepared_sparse is None:prepared_sparse=self.prepare_sparse(query,original)
         n = len(self._rows)
         dense, sparse, belong = [], [], {}
         child_features = {}
@@ -345,20 +357,17 @@ class HybridIndex:
                                      "lexical_count": len(overlap), "trigram_count": sum(len(x) >= 3 for x in overlap),
                                      "lexical_coverage": len(overlap) / max(1, len(confidence_terms)),
                                      "bm25": bm25, "cosine": dot}
-            if dot > 0:
+            if dot > 0 or (include_all_dense and not test_only_bm25):
                 dense.append((-dot, ident))
             if bm25 > 0:
                 sparse.append((-bm25, ident))
-        fusion = defaultdict(float)
-        for channel in ((sparse,) if test_only_bm25 else (sparse, dense)):
-            for rank, (_, ident) in enumerate(sorted(channel)[:50], start=1):
-                fusion[ident] += 1 / (20 + rank)
+        fused=_rrf((sparse,) if test_only_bm25 else (sparse,dense))
         ordered = sorted(dense)
         if ordered:
             leader_score, leader = ordered[0]
             runnerup = next((-score for score, ident in ordered if belong[ident] != belong[leader]), None)
             child_features[leader]["dense_margin"] = None if runnerup is None else -leader_score - runnerup
-        return [child_features[ident] for ident in sorted(fusion, key=lambda child: (-fusion[child], child))]
+        return [child_features[ident] for ident in fused]
 
     @staticmethod
     def select_candidates(features, *, anchored=False, cosine=0.72, margin=0.055,
@@ -378,9 +387,12 @@ class HybridIndex:
         return result
 
     def rank_parents(self, query, original, *, anchored=False, test_only_bm25=False, prepared_sparse=None,
-                     scoped_route=False):
+                     scoped_route=False, related=False):
         features = self.candidate_features(query, original, test_only_bm25=test_only_bm25,
-                                           prepared_sparse=prepared_sparse)
+                                           prepared_sparse=prepared_sparse, include_all_dense=related)
+        if related:
+            # Ordered RRF recall pool, before any lexical/dense confidence checks.
+            return list(dict.fromkeys(f["parent"] for f in features))
         # A model-selected subset cannot establish a global dense confidence margin.
         # Lexical confidence and genuine query anchors remain valid within the subset.
         if scoped_route:
@@ -415,7 +427,8 @@ def _result(status, reason, cards=()):
     return {"status": status, "reason": reason, "cards": list(cards)}
 
 
-def search_regulations(query, records, *, limit=5, highlight_adapter=None, constraints=None, hybrid=None):
+def search_regulations(query, records, *, limit=5, highlight_adapter=None, constraints=None, hybrid=None,
+                       related=False):
     """Query an injected, provenance-reviewed collection of whole public subsections.
 
     Adapters, if supplied, receive (query, original_text); all model output is untrusted.
@@ -444,7 +457,7 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
         r"(?:19|20)\d{2}\s*年(?:的)?\s*(?:《|[^，。？！]{0,12}(?:规章|规定|办法|细则|规则|文件|手册))", query
     ):
         return _result("clarify", "year_type_unverified")
-    if not requested and re.search(r"(?:学分|成绩).{0,8}(?:还是|抑或|或者).{0,8}(?:学分|成绩)", query):
+    if not related and not requested and re.search(r"(?:学分|成绩).{0,8}(?:还是|抑或|或者).{0,8}(?:学分|成绩)", query):
         return _result("clarify", "multiple_unspecified_topics")
     if not requested and not re.search(r"《|国内|境内|国际|境外|出国|海外|港澳台|交换培养", query) and re.search(
         r"交换|交流学习|交流项目", query
@@ -452,7 +465,7 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
         return _result("clarify", "exchange_scope_unverified")
     records = list(records)
     titles = {_norm(title) for title in re.findall(r"《([^》]+)》", query)}
-    if not titles and not requested and 4 <= len(query.strip(" ？?。")) <= 14:
+    if not related and not titles and not requested and 4 <= len(query.strip(" ？?。")) <= 14:
         parts = re.split(r"以及|和|与|及|、", query.strip(" ？?。"))
         if len(parts) > 1 and all(re.fullmatch(r"[\u4e00-\u9fff]{2,6}", part) for part in parts):
             return _result("clarify", "multiple_unspecified_topics")
@@ -481,11 +494,11 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
         alternatives = [clause.strip() for clause in re.split(r"[，,]?(?:和|与|及|、)", query) if clause.strip()]
         if len(alternatives) > 1 and all(detected_names(clause) or re.search(r"《[^》]+》", clause) for clause in alternatives):
             clauses = alternatives
-    if len(clauses) > 1:
+    if not related and len(clauses) > 1:
         identified = [detected_names(clause) or set(re.findall(r"《([^》]+)》", clause)) for clause in clauses]
         if all(identified) and len({tuple(sorted(group)) for group in identified}) > 1:
             results = [search_regulations(clause, records, limit=limit, highlight_adapter=highlight_adapter,
-                                          constraints=constraints, hybrid=hybrid) for clause in clauses]
+                                          constraints=constraints, hybrid=hybrid, related=related) for clause in clauses]
             if any(r["status"] == "unavailable" for r in results):
                 return _result("unavailable", "hybrid_backend_unavailable")
             cards, seen = [], set()
@@ -509,7 +522,7 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
         return _result("clarify", "current_validity_unverified")
     if not titles:
         titles = detected_names(query)
-    if len(titles) > 1 and (explicit_titles or not ("version" in requested or "doc_number" in requested)):
+    if not related and len(titles) > 1 and (explicit_titles or not ("version" in requested or "doc_number" in requested)):
         return _result("clarify", "multiple_unspecified_topics")
     articles = {_norm(section) for section in re.findall(ARTICLE, query)}
     stripped = re.sub(NUMBER + "|" + ARTICLE + "|" + DATE + r"|《[^》]+》", " ", query)
@@ -518,6 +531,17 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
             stripped = unicodedata.normalize("NFKC", stripped).casefold().replace(title, " ")
     stripped = re.sub(r"(?:doc(?:ument)?[_ -]?id|文档\s*ID|文档标识|文件\s*ID)\s*[:：=]\s*[\w./-]+", " ", stripped, flags=re.I)
     terms = _weighted_terms(stripped)
+    if related:
+        from .public_evidence import _compatible, _school, _SPECIFIC_COLLEGE, norm
+        nq = norm(query)
+        named_college = bool(_SPECIFIC_COLLEGE.search(nq)) and not re.search(r"哪个学院|各学院", nq)
+        def matching_scope(row):
+            title = _get(row, "title")
+            if not title or not _compatible(nq, {"title": title, "source_file": _get(row, "source_ref")}):
+                return False
+            college = _school(title)
+            return not (named_college and college and college not in nq)
+        records = [row for row in records if matching_scope(row)]
     candidates, weights = _collect_weights(records, terms)
     query_norm = _norm(query)
     groups = defaultdict(list)
@@ -570,9 +594,19 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
     if hybrid is not None:
         rows_by_section = {str(_get(row, "section_id")): row for group in groups.values() for *_, row in group}
         try:
-            parent_ids = hybrid.rank_parents(query, {key: _get(row, "text") for key, row in rows_by_section.items()},
-                                             anchored=bool((titles or "doc_id" in requested or "doc_number" in requested)
-                                                           and (articles or not (set(terms) - _GENERIC_CONFIDENCE))))
+            from .public_evidence import retrieval_text
+            original = {key: _get(row, "text") for key, row in rows_by_section.items()}
+            anchored = bool((titles or "doc_id" in requested or "doc_number" in requested)
+                            and (articles or not (set(terms) - _GENERIC_CONFIDENCE)))
+            parent_ids = (hybrid.rank_parents(query, original, related=True) if related else
+                          hybrid.rank_parents(query, original, anchored=anchored))
+            # Keep original-query rankings. In the composer's larger candidate
+            # budget only, alternate vocabulary may *add* missing candidates.
+            alternate = retrieval_text(query) if not related and limit >= 12 and not anchored else query
+            if alternate != query:
+                extra = hybrid.rank_parents(alternate, original, anchored=False)
+                keep = parent_ids[:max(1, limit-5)]
+                parent_ids = list(dict.fromkeys([*keep,*extra[:8],*parent_ids]))
         except Exception:
             return _result("unavailable", "hybrid_backend_unavailable")
         cards = []
@@ -587,6 +621,8 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
             cards.append(card)
         return _result("ok", "source_subsections", cards) if cards else _result("not_found", "no_evidence")
 
+    if related:
+        return _result("unavailable", "hybrid_backend_unavailable")
     ranked = []
     for rows in groups.values():
         any_section_hit = any(item[2] or item[3] for item in rows)

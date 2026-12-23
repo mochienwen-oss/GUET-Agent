@@ -33,8 +33,11 @@ def _rows_for_snapshot(snapshot):
         row.update(version=row.get('version_id'), status=row.get('version_status'),
                    source_ref=source, section_path=list(headings),
                    heading=headings[-1] if headings else None, page=pages[0] if pages else None)
+        from .policy_coverage import revision_metadata
+        row.update(revision_metadata(row))
         rows.append(row)
-    return rows
+    from .policy_coverage import annotate_revisions
+    return annotate_revisions(rows)
 
 
 def _load_records(path):
@@ -89,19 +92,19 @@ def _runtime(snapshot_signature, vectors_signature, model_path, model_identity, 
 
 def query_regulations(query, *, snapshot_path=None, limit=5, answerability_judge=None,
                       require_answerability=False, approved_public_sha256=frozenset(),
-                      trusted_local_judge=False, judge_timeout=5.0):
+                      trusted_local_judge=False, judge_timeout=5.0, related=False):
     """Normal callers never transmit content; optional gate is explicitly injected."""
     from knowledge.regulations.guarded_regulations import run_guarded_regulations
 
     return run_guarded_regulations(
-        query, lambda part: _retrieve_regulations(part,snapshot_path=snapshot_path,limit=limit),
+        query, lambda part: _retrieve_regulations(part,snapshot_path=snapshot_path,limit=limit,related=related),
         judge=answerability_judge, require_judge=require_answerability,
         approved_public_sha256=approved_public_sha256, trusted_local=trusted_local_judge,
         timeout=judge_timeout, limit=limit,
     )
 
 
-def _retrieve_regulations(query, *, snapshot_path=None, limit=5):
+def _retrieve_regulations(query, *, snapshot_path=None, limit=5, related=False):
     from knowledge.regulations.bge import model_fingerprint
     from knowledge.regulations.search import search_regulations
 
@@ -116,7 +119,7 @@ def _retrieve_regulations(query, *, snapshot_path=None, limit=5):
         with _CACHE_LOCK:
             records, hybrid = _runtime(signature, vector_signature, str(model), identity,
                                        settings.regulations_bge_device)
-        return search_regulations(query, records, limit=limit, hybrid=hybrid)
+        return search_regulations(query, records, limit=limit, hybrid=hybrid, related=related)
     except (OSError, ValueError, TypeError, KeyError) as error:
         log.warning('regulations_hybrid_unavailable kind=%s', type(error).__name__)
         return {'status': 'unavailable', 'reason': 'hybrid_snapshot_unavailable', 'cards': []}

@@ -23,6 +23,7 @@ class LocalDesktop:
     dashscope_probe: object = field(default=None, repr=False)
     dashscope_live: object = field(default=None, repr=False)
     dashscope_direct_send: bool = False
+    guest_cloud_token: str = field(default="",repr=False)
 
     def record_request(self, method, path, status):
         print(json.dumps({'kind':'request', 'method':method, 'path':path, 'status':status}), flush=True)
@@ -117,7 +118,7 @@ class LocalDesktop:
 
 
 def activate(origin, state_dir, *, synthetic, challenge_seconds=120, audit=False, dashscope_probe=None, dashscope_live=None,
-             dashscope_direct_send=False):
+             dashscope_direct_send=False, guest_cloud_token=""):
     global _preview
     if _preview is not None or not re.fullmatch(r"https://127\.0\.0\.1:[1-9][0-9]{3,4}", origin):
         raise RuntimeError("desktop_profile_requires_fresh_loopback_process")
@@ -132,7 +133,7 @@ def activate(origin, state_dir, *, synthetic, challenge_seconds=120, audit=False
         raise RuntimeError("dashscope_modes_are_exclusive")
     _preview = LocalDesktop(origin, state_dir, synthetic, challenge_seconds, bool(audit and synthetic),
                             dashscope_probe=dashscope_probe, dashscope_live=dashscope_live,
-                            dashscope_direct_send=dashscope_direct_send)
+                            dashscope_direct_send=dashscope_direct_send,guest_cloud_token=guest_cloud_token)
 
 
 def current():

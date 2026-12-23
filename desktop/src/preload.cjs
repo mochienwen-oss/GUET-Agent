@@ -27,10 +27,11 @@ contextBridge.exposeInMainWorld('guetCampus',{
     return ()=>ipcRenderer.removeListener('guet:campus:chat-event',handler);
   },
   request:(operation,args={})=>{
-    if(operation==='chatIntentionalSend'){
+    if(operation==='chatIntentionalSend'||operation==='guestChat'||operation==='guestChatStream'){
       const pin=pinnedDraft;
       pinnedDraft=undefined;
-      if(!pin?.text||args?.text!==pin.text||navigator.userActivation?.isActive!==true)
+      const draft=operation==='chatIntentionalSend'?args?.text:args?.message;
+      if(!pin?.text||draft!==pin.text||navigator.userActivation?.isActive!==true)
         return Promise.resolve({ok:false,error:{code:'user_activation_required'}});
       return ipcRenderer.invoke('guet:campus:request',operation,args);
     }

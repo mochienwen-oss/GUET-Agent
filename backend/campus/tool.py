@@ -158,13 +158,15 @@ def _filter_course_dates(table, start, end):
 
 
 def get_course_table(runtime_context: RuntimeContext, refresh=False, semester_id=None,
-                     start_date=None, end_date=None):
+                     start_date=None, end_date=None, *, load_table=None, sync_table=None):
     from campus.schedule import load_course_table, synchronize_course_table
     start = date.fromisoformat(str(start_date)) if start_date else None
     end = date.fromisoformat(str(end_date)) if end_date else start
     if end and (not start or end < start):
         raise ValueError('日期范围无效，请提供起始日期，且结束日期不得早于起始日期')
-    table = load_course_table(runtime_context.user_id)
+    loader = load_table or load_course_table
+    synchronize = sync_table or synchronize_course_table
+    table = loader(runtime_context.user_id)
     # 日期位于其他学期时，使用学校已返回的学期列表，不按学期编号推算。
     if table and start and semester_id is None:
         for item in table.get('semesters') or []:
@@ -175,7 +177,7 @@ def get_course_table(runtime_context: RuntimeContext, refresh=False, semester_id
     should_sync = refresh or table is None or (semester_id is not None and str(selected_id) != str(semester_id))
     if should_sync:
         try:
-            table = synchronize_course_table(runtime_context.user_id, runtime_context.session_token,
+            table = synchronize(runtime_context.user_id, runtime_context.session_token,
                                              semester_id if semester_id is not None else selected_id,
                                              **({"persist": False} if runtime_context.school_course_read_only else {}))
         except ApiError as error:

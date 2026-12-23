@@ -76,9 +76,12 @@ REGISTRY = {
 CLASSROOM_SERVER_TOOLS = frozenset({"start_campus_service", "continue_campus_service"})
 
 
-def schemas(*, include_server_only=True):
-    return [spec.schema() for name, spec in REGISTRY.items()
-            if include_server_only or name not in CLASSROOM_SERVER_TOOLS]
+def schema_for_model(name):
+    """Build one definition, only for a registered model-visible tool."""
+    if name in CLASSROOM_SERVER_TOOLS:
+        return None
+    spec = REGISTRY.get(name)
+    return spec.schema() if spec is not None else None
 
 
 def call(name, args=None, *, runtime_context=None, source_question=None):

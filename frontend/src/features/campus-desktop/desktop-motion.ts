@@ -1,9 +1,12 @@
+import { watch } from 'vue'
+import { reduceInteractionMotion } from './desktop-settings'
+
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 const contrast=matchMedia('(forced-colors: active)')
 const byTarget=new WeakMap<Element,Map<string,Animation>>()
 const active=new Set<Animation>()
 export function playDesktopMotion(target:Element|null|undefined, frames:Keyframe[], duration=320, channel='action'){
-  if(!target?.isConnected||reduced.matches||contrast.matches||document.hidden||typeof target.animate!=='function')return
+  if(!target?.isConnected||reduceInteractionMotion.value||reduced.matches||contrast.matches||document.hidden||typeof target.animate!=='function')return
   let channels=byTarget.get(target)
   if(!channels){channels=new Map();byTarget.set(target,channels)}
   channels.get(channel)?.cancel()
@@ -15,7 +18,8 @@ export function playDesktopMotion(target:Element|null|undefined, frames:Keyframe
   return motion
 }
 export function bindDesktopActionMotion(){
-  function cancelIfNeeded(){if(reduced.matches||contrast.matches||document.hidden)for(const effect of active)effect.cancel()}
+  function cancelIfNeeded(){if(reduceInteractionMotion.value||reduced.matches||contrast.matches||document.hidden)for(const effect of active)effect.cancel()}
+  watch(reduceInteractionMotion,cancelIfNeeded,{flush:'sync'})
   reduced.addEventListener('change',cancelIfNeeded);contrast.addEventListener('change',cancelIfNeeded)
   document.addEventListener('visibilitychange',cancelIfNeeded)
   document.addEventListener('click',event=>{

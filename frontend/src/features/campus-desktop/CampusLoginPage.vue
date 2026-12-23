@@ -34,6 +34,7 @@ const authRecipient=computed(()=>{
   if(!state.configured||!('authOrigin' in state)||typeof state.authOrigin!=='string')return ''
   try{
     const target=new URL(state.authOrigin)
+    if (['localhost','127.0.0.1','[::1]','0.0.0.0'].includes(target.hostname)) return ''
     return target.protocol==='https:'&&!target.username&&!target.password?target.origin:''
   }catch{return ''}
 })
@@ -213,16 +214,17 @@ async function begin(){
   const user=username.value.trim()
   if(!available.value||busy.value)return
   if(!user){complain('请输入校园账号。','username');return}
+  const initial=phase.value==='account'
   // Refreshing the CAPTCHA is a new challenge, not a reuse of an old password.
   if(phase.value==='account')confirmTap()
-  abandonAttempt()
+  if(!initial)abandonAttempt()
   await attempt(async ticket=>{
     const reply=await campusRequest<Challenge>('challenge',{username:user})
     if(!alive||ticket!==version)return
     if(!trustedChallenge(reply))throw new Error('Invalid challenge response')
     challenge.value=reply;armExpiry(reply)
     if(reply.captcha_required&&!captchaImage.value)complain('暂时没显示验证码，请换一张。')
-    focusField('password')
+    focusField(password.value&&reply.captcha_required&&captchaImage.value?'captcha':'password')
   },'未能开始校园验证，请重试。')
 }
 async function completeLogin(ticket:number){
@@ -346,7 +348,7 @@ onBeforeUnmount(()=>{
           <AppInput id="desktop-login-username" v-model="username" icon="user" :label="t('auth.field.username')"
             autocomplete="off" :maxlength="64" :disabled="busy||phase!=='account'||!available" :invalid="errorField==='username'" />
 
-          <div v-if="phase==='credentials'" ref="stagePanel" class="campus-login__stage">
+          <div v-if="phase!=='verify'" ref="stagePanel" class="campus-login__stage">
             <AppInput id="desktop-login-password" v-model="password" :type="showPassword?'text':'password'" autocomplete="off"
               :label="t('auth.field.password')" :maxlength="256" :disabled="busy||!available" :invalid="errorField==='password'">
               <template #suffix>

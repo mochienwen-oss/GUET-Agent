@@ -49,6 +49,46 @@ async function readChatStream(response,controller,onFrame,fail){
   }
 }
 
+// Telemetry is optional. Export only bounded numeric metadata and known labels to the renderer.
+function projectContextUsage(frame){
+  const validCount=value=>Number.isSafeInteger(value)&&value>=0&&value<=10_000_000;
+  if(!validCount(frame.used_tokens)||!validCount(frame.max_tokens)||frame.max_tokens===0)return;
+  const result={used_tokens:frame.used_tokens,max_tokens:frame.max_tokens};
+  for(const key of ["compression_threshold_tokens","target_tokens","compression_round","public_compression_round"])
+    if(validCount(frame[key]))result[key]=frame[key];
+  if(typeof frame.compressed==="boolean")result.compressed=frame.compressed;
+  if(["estimated","provider","local"].includes(frame.mode))result.mode=frame.mode;
+  if(frame.scope==="local_history")result.scope=frame.scope;
+  if(["none","committed","fallback"].includes(frame.compression_status))result.compression_status=frame.compression_status;
+  if(["none","committed","fallback"].includes(frame.public_compression_status))result.public_compression_status=frame.public_compression_status;
+  if(frame.breakdown&&typeof frame.breakdown==="object"&&!Array.isArray(frame.breakdown)){
+    const breakdown={};
+    for(const key of ["system","tools","recent","summary","retrieval","question","output_reserve"])
+      if(validCount(frame.breakdown[key]))breakdown[key]=frame.breakdown[key];
+    if(Object.keys(breakdown).length)result.breakdown=breakdown;
+  }
+  return result;
+}
+
+// Drop untrusted, overlapping or non-exact spans rather than modifying answer text.
+function safeAnswerHighlights(text, spans){
+  if(typeof text!=="string"||!Array.isArray(spans)||spans.length>12)return [];
+  const offsets=[0];
+  for(const char of text)offsets.push(offsets[offsets.length-1]+char.length);
+  const result=[];
+  let cursor=0;
+  for(const span of spans){
+    if(!span||typeof span!=="object"||Array.isArray(span)||
+       !Number.isSafeInteger(span.start)||!Number.isSafeInteger(span.end)||
+       span.start<cursor||span.end<=span.start||span.end>=offsets.length||
+       typeof span.text!=="string"||text.slice(offsets[span.start],offsets[span.end])!==span.text)
+      return [];
+    result.push({start:span.start,end:span.end,text:span.text});
+    cursor=span.end;
+  }
+  return result;
+}
+
 function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,directSend=false,fail,services,withSession}){
   const conversations=new Map(), byServer=new Map(), streams=new Map();
   let probeDispatched=false;
@@ -119,7 +159,8 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
           cursor=span.end;
         }
       }
-      return {title,text,heading_path,highlights};
+      const rank_group=["primary","related"].includes(row.rank_group)?row.rank_group:undefined;
+      return {title,text,heading_path,highlights,...(rank_group?{rank_group}:{})};
     });
     return {regulationsStatus,regulationCards};
   }
@@ -135,7 +176,10 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
       const campusResult=projection(row.role==="assistant"?row.campus_result:null);
       const evidence=row.role==="assistant"?regulations(row):undefined;
       if(campusResult&&evidence)fail("invalid_service_response");
-      return {id,role:row.role,content:safeText(row.content,65000),...(campusResult?{campusResult}:{}),...evidence};
+      const content=safeText(row.content,65000);
+      const answerHighlights=evidence?safeAnswerHighlights(content,row.answer_highlights):[];
+      return {id,role:row.role,content,...(campusResult?{campusResult}:{}),...evidence,
+        ...(answerHighlights.length?{answerHighlights}:{})};
     });
     item.messages=next;
     return projected;
@@ -176,7 +220,7 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
           }else{
             body.message=text;
           }
-          let saved=false,failed=false,courseFrame=false,evidenceFrame=false,total=0;
+          let saved=false,failed=false,courseFrame=false,evidenceFrame=false,total=0,answerText="";
           if(intentional)body.intentional_desktop_send=true;
           else if(dashscopeLive)body.outbound_consent=true;
           if(dashscopeProbe)probeDispatched=true;
@@ -189,11 +233,21 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
               return;
             }
             if(failed)return;
+            if(frame.type==="context_usage"){
+              const usage=projectContextUsage(frame);
+              if(usage)publish("context_usage",{usage});
+              return;
+            }
             if(Object.hasOwn(frame,"regulation_cards")||Object.hasOwn(frame,"regulations_status")){
               if(saved||evidenceFrame||courseFrame||["message_id","content","replace","campus_result"].some(k=>Object.hasOwn(frame,k)))
                 fail("invalid_service_response");
               evidenceFrame=true;
-              publish("regulation_cards",regulations(frame));
+              const evidence=regulations(frame);
+              if(Object.hasOwn(frame,"answer_highlights")){
+                const spans=safeAnswerHighlights(answerText,frame.answer_highlights);
+                if(spans.length)evidence.answerHighlights=spans;
+              }
+              publish("regulation_cards",evidence);
               return;
             }
             if(Object.hasOwn(frame,"message_id")){
@@ -204,6 +258,7 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
               const text=safeText(frame[key],65000);
               total=kind==="replace"?text.length:total+text.length;
               if(total>65000)fail("response_too_large");
+              answerText=kind==="replace"?text:answerText+text;
               publish(kind,{text});
             }
             if(Object.hasOwn(frame,"campus_result")){
@@ -276,4 +331,4 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
   }};
 }
 
-module.exports={createFullChat,readChatStream};
+module.exports={createFullChat,readChatStream,safeAnswerHighlights};

@@ -13,25 +13,23 @@ import { desktopAvatar, setDesktopAvatar, removeDesktopAvatar } from './desktop-
 import { playDesktopMotion } from './desktop-motion'
 
 type Identity = { displayName:string; maskedAccount:string; sessionRemainingSeconds:number|null }
-const props=defineProps<{sessionCount?:number}>()
 const router=useRouter()
 const school=computed(()=>campusScope.value==='school'&&campusStatus.value.authenticated)
-const status=computed(()=>({
-  realLabel:campusStatus.value.serviceMode==='real-school'?'真实校园联调':campusStatus.value.serviceMode==='synthetic-school'?'合成验收':'未连接',
-  connected:campusStatus.value.configured&&campusStatus.value.state!=='offline',
-}))
 const identity=ref<Identity>()
-const checking=ref(false), reading=ref(false), saving=ref(false), editing=ref(false), reauthOpen=ref(false)
-const draft=ref(''), note=ref(''), feedback=ref(''), avatarFeedback=ref('')
+const reading=ref(false), saving=ref(false), editing=ref(false), reauthOpen=ref(false)
+const draft=ref(''), feedback=ref(''), avatarFeedback=ref('')
 const avatarInput=ref<HTMLInputElement>(), avatarBusy=ref(false)
-const avatarStamp=ref<HTMLElement>(), nameEditor=ref<HTMLElement>(), statusText=ref<HTMLElement>()
+const avatarStamp=ref<HTMLElement>(), nameEditor=ref<HTMLElement>()
 let revision=0
 
 const name=computed(()=>identity.value?.displayName||campusStatus.value.name||'校园账号')
 const deadline=computed(()=>{
   const seconds=identity.value?.sessionRemainingSeconds
-  return typeof seconds!=='number'?''
-    : seconds>=60?'校方会话约剩 '+Math.floor(seconds/60)+' 分钟':'校方会话即将到期'
+  if(typeof seconds!=='number'||!Number.isFinite(seconds))return ''
+  if(seconds<60)return '不足 1 分钟'
+  const minutes=Math.floor(seconds/60), days=Math.floor(minutes/1440)
+  const hours=Math.floor(minutes%1440/60)
+  return days+' 天 '+hours+' 小时 '+minutes%60+' 分钟'
 })
 async function readProfile(){
   if(!school.value)return
@@ -51,22 +49,6 @@ watch(campusEpoch,()=>{
 }, {immediate:true,flush:'post'})
 onBeforeUnmount(()=>{revision++})
 
-async function check() {
-  if(checking.value)return
-  checking.value=true;note.value=''
-  try {
-    await refreshCampusStatus()
-    note.value=status.value.connected?'已连接':'未找到可用服务'
-    if(school.value)await readProfile()
-  } catch {note.value='暂时无法联系本机服务。'}
-  finally {
-    checking.value=false
-    await nextTick()
-    playDesktopMotion(statusText.value,[
-      {transform:'translateX(12px)',opacity:.62},{offset:.68,transform:'translateX(-2px)',opacity:1},{transform:'translateX(0)',opacity:1},
-    ],300,'connection-result')
-  }
-}
 function focusEditLabel(){
   void nextTick(()=>{if(school.value&&!editing.value)document.getElementById('campus-profile-edit-name')?.focus()})
 }
@@ -136,44 +118,52 @@ async function renew(){
 
 <template>
   <article id="campus-profile" class="desktop-profile" aria-label="个人中心">
-    <AppSection id="campus-profile-identity" title="账号">
-      <AppRow label="账号身份">
+    <section id="campus-profile-identity" class="profile-card" aria-label="账号资料">
+      <div class="profile-card-head">
         <span id="campus-profile-avatar" ref="avatarStamp" class="desktop-profile-avatar" aria-hidden="true">
           <img v-if="school&&desktopAvatar" :src="desktopAvatar" alt="" />
-          <Icon v-else name="user" :size="22" />
+          <Icon v-else name="user" :size="26" />
         </span>
-        <div v-if="school" class="identity-data"><b id="campus-profile-current-name">{{name}}</b>
-          <small id="campus-profile-masked">{{identity?.maskedAccount || '****'}}</small></div>
-        <b v-else>未登录</b>
-      </AppRow>
-      <AppRow v-if="school" label="桌面昵称">
-        <form v-if="editing" ref="nameEditor" class="desktop-profile-name-form" novalidate @submit.prevent="saveName">
-          <AppInput id="campus-profile-display-name" v-model="draft" label="桌面昵称" :maxlength="48" :disabled="saving" />
-          <AppButton id="campus-profile-save-name" type="submit" size="sm" variant="primary" :loading="saving" :disabled="!draft.trim()">保存</AppButton>
-          <AppButton type="button" size="sm" :disabled="saving" @click="cancelEdit">取消</AppButton>
-        </form>
-        <AppButton v-else id="campus-profile-edit-name" type="button" size="sm" data-desktop-motion="off" :disabled="reading||!identity" @click="beginEdit">
-          <Icon name="edit" :size="15" />修改昵称
-        </AppButton>
-        <span v-if="feedback||editing" class="desktop-profile-muted" role="status">{{feedback || '仅修改桌面昵称'}}</span>
-      </AppRow>
-      <AppRow v-if="school" label="本窗口头像">
+        <div class="identity-data">
+          <div class="identity-name">
+            <strong id="campus-profile-current-name">{{school ? name : '未登录'}}</strong>
+            <button v-if="school&&!editing" id="campus-profile-edit-name" class="profile-edit" type="button"
+              :disabled="reading||!identity" @click="beginEdit"><Icon name="edit" :size="16" />修改昵称</button>
+          </div>
+          <span v-if="school" id="campus-profile-masked">学校账号 · {{identity?.maskedAccount || '****'}}</span>
+        </div>
+        <span class="profile-state" :class="{'profile-state--active':school}">{{school ? '已登录' : '未连接'}}</span>
+      </div>
+
+      <form v-if="school&&editing" ref="nameEditor" class="desktop-profile-name-form" novalidate @submit.prevent="saveName" @keydown.esc.stop="cancelEdit">
+        <AppInput id="campus-profile-display-name" v-model="draft" label="个人昵称" :maxlength="48" :disabled="saving" />
+        <AppButton id="campus-profile-save-name" type="submit" size="sm" variant="primary" :loading="saving" :disabled="!draft.trim()">保存</AppButton>
+        <AppButton type="button" size="sm" :disabled="saving" @click="cancelEdit">取消</AppButton>
+      </form>
+      <span v-if="feedback" class="desktop-profile-muted" role="status">{{feedback}}</span>
+
+      <div v-if="school" class="profile-avatar-actions">
         <input id="campus-profile-avatar-input" ref="avatarInput" class="sr-only" type="file"
           aria-label="选择本地 PNG 或 JPEG 头像" accept="image/png,image/jpeg" :disabled="avatarBusy" tabindex="-1" @change="changeAvatar" />
-        <AppButton id="campus-profile-avatar-pick" type="button" size="sm" :disabled="avatarBusy"
-          title="仅本窗口显示，不上传" aria-description="仅本窗口显示，不上传" @click="avatarInput?.click()">选择本地头像</AppButton>
-        <button v-if="desktopAvatar" id="campus-profile-avatar-restore" type="button" class="desktop-profile-link" @click="resetAvatar">恢复默认</button>
+        <button id="campus-profile-avatar-pick" class="profile-edit" type="button" :disabled="avatarBusy" title="仅在本机显示，不上传" @click="avatarInput?.click()">更换头像</button>
+        <button v-if="desktopAvatar" id="campus-profile-avatar-restore" type="button" class="profile-edit" @click="resetAvatar">恢复默认</button>
         <span v-if="avatarFeedback" class="desktop-profile-muted" role="status">{{avatarFeedback}}</span>
-      </AppRow>
-      <AppRow label="学校账号" last>
-        <template v-if="school">
-          <button id="campus-profile-logout" class="desktop-profile-link is-danger" type="button" @click="leaveCampus('logout')">退出校园账号</button>
-          <button id="campus-profile-reauth" type="button" class="desktop-profile-link" @click="reauthOpen=true">重新登录</button>
-        </template>
-        <RouterLink v-else id="campus-profile-login" :to="desktopLogin(desktopPanel('campus-profile'))">登录校园账号</RouterLink>
-        <span v-if="school&&deadline" class="desktop-profile-muted">{{deadline}}</span>
-      </AppRow>
-    </AppSection>
+      </div>
+
+      <div class="profile-card-foot">
+        <div v-if="school" class="profile-session">
+          <span>校园会话剩余</span>
+          <strong id="campus-profile-session-remaining">{{deadline || (reading ? '读取中' : '暂不可用')}}</strong>
+        </div>
+        <div class="profile-actions">
+          <template v-if="school">
+            <button id="campus-profile-reauth" type="button" class="profile-pill profile-pill--renew" @click="reauthOpen=true">重新登录</button>
+            <button id="campus-profile-logout" type="button" class="profile-pill profile-pill--exit" @click="leaveCampus('logout')">退出登录</button>
+          </template>
+          <RouterLink v-else id="campus-profile-login" class="profile-pill profile-pill--renew" :to="desktopLogin(desktopPanel('campus-profile'))">登录校园账号</RouterLink>
+        </div>
+      </div>
+    </section>
     <AppSection id="campus-profile-email" title="通知与邮件">
       <AppRow label="教学平台">
         <RouterLink :to="inboxLink('notifications')">校园通知</RouterLink>
@@ -183,18 +173,6 @@ async function renew(){
         <RouterLink id="campus-profile-email-link" :to="{name:'campus-email'}">草稿与预览</RouterLink>
       </AppRow>
     </AppSection>
-    <AppSection id="campus-profile-display" title="显示与会话">
-      <AppRow label="当前外观"><Icon name="sun" :size="16" />浅色</AppRow>
-      <AppRow label="本窗口会话" last>{{props.sessionCount??0}} 条</AppRow>
-    </AppSection>
-    <AppSection id="campus-profile-about" title="本机服务">
-      <AppRow label="版本">0.8.11 · {{status.realLabel}}</AppRow>
-      <AppRow label="校园连接" last>
-        <AppButton id="campus-profile-check" type="button" size="sm" :loading="checking" @click="check">重新检查</AppButton>
-        <span ref="statusText" role="status">{{note || (status.connected ? '已连接' : '未连接')}}</span>
-      </AppRow>
-    </AppSection>
-
     <AppDialog v-model="reauthOpen" title="重新登录校园账号">
       重新登录会先结束本次校内会话并清除窗口里的个人数据。
       <template #footer>
@@ -206,15 +184,31 @@ async function renew(){
 </template>
 
 <style scoped>
-.desktop-profile{width:min(100%,850px);margin-inline:auto;padding:clamp(16px,3.5vw,32px);min-width:0}
-.desktop-profile :deep(.sec:first-child){padding-top:0;border-top:0}
-.desktop-profile-muted{margin:0;color:var(--text-muted);font-size:var(--fs-small);overflow-wrap:anywhere}
-.desktop-profile-link{padding:0;border:0;background:none;font:inherit;color:var(--accent-ink);cursor:pointer;text-decoration:underline;text-underline-offset:3px}
-.desktop-profile-link.is-danger{color:var(--danger)}
-.desktop-profile-avatar{width:52px;height:52px;flex:none;display:grid;place-items:center;border-radius:var(--radius-md);background:var(--accent-soft);color:var(--accent-ink);overflow:hidden}
+.desktop-profile{width:min(100%,850px);margin-inline:auto;padding:clamp(16px,4vw,32px);min-width:0}
+.profile-card{display:grid;gap:16px;padding:clamp(16px,3vw,24px);border:1px solid var(--border);border-radius:16px;background:var(--surface);box-shadow:0 8px 24px -20px rgb(18 28 55 / .28)}
+.profile-card-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.desktop-profile-avatar{width:64px;height:64px;flex:none;display:grid;place-items:center;border-radius:12px;background:var(--accent-soft);color:var(--accent-ink);overflow:hidden}
 .desktop-profile-avatar img{width:100%;height:100%;object-fit:cover}
-.identity-data{display:grid;min-width:0;gap:2px;overflow-wrap:anywhere}
-.identity-data small{color:var(--text-muted);font-variant-numeric:tabular-nums}
-.desktop-profile-name-form{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
-.desktop-profile-name-form{transform-origin:left center}
+.identity-data{display:grid;min-width:0;gap:4px;flex:1;overflow-wrap:anywhere}
+.identity-data>span,.profile-session>span{color:var(--text-muted);font-size:var(--fs-small);font-variant-numeric:tabular-nums}
+.identity-name,.profile-avatar-actions,.profile-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.identity-name strong{font-size:clamp(20px,3vw,26px);font-weight:600;line-height:1.2;overflow-wrap:anywhere}
+.profile-edit,.profile-pill{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 12px;color:var(--accent-ink);cursor:pointer;text-decoration:none}
+.profile-edit:hover:not(:disabled){background:var(--accent-soft)}
+.profile-edit{border-radius:8px;font-size:var(--fs-small)}
+.profile-edit:disabled{opacity:.5;cursor:default}
+.profile-state{display:inline-flex;align-items:center;gap:8px;color:var(--text-muted);font-size:var(--fs-small)}
+.profile-state::before{content:'';width:8px;height:8px;border-radius:50%;background:currentColor}
+.profile-state--active{color:var(--accent-ink)}
+.profile-card-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:16px}
+.profile-session{display:grid;gap:4px;font-variant-numeric:tabular-nums}
+.profile-session strong{font-weight:600}
+.profile-pill{min-height:40px;padding:0 16px;border:1px solid var(--border);border-radius:20px}
+.profile-pill--renew{background:var(--accent-soft);border-color:var(--accent-border)}
+.profile-pill--exit{color:var(--danger)}
+.profile-pill:hover{border-color:currentColor}
+.profile-pill:focus-visible,.profile-edit:focus-visible{outline:2px solid var(--accent-ink);outline-offset:2px}
+.desktop-profile-muted{color:var(--text-muted);font-size:var(--fs-small);overflow-wrap:anywhere}
+.desktop-profile-name-form{display:flex;align-items:end;gap:8px;flex-wrap:wrap;transform-origin:left center}
+@media(max-width:440px){.profile-card-head{gap:12px}.desktop-profile-avatar{width:48px;height:48px}.profile-actions{max-width:100%}}
 </style>

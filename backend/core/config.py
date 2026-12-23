@@ -18,7 +18,9 @@ class Settings(BaseSettings):
     regulations_snapshot_path: str = ""  # Explicit, verified immutable regulations snapshot.
     regulations_vectors_path: str = ""
     regulations_bge_model_path: str = ""
+    regulations_rerank_model_path: str = ""
     regulations_bge_device: str = "cpu"
+    regulations_interpreter_model_path: str = ""  # Optional absolute local causal model; no remote dispatch.
     # 根目录 .env 使用绝对路径读取，与启动时的工作目录无关。
     model_config = SettingsConfigDict(
         env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore"
@@ -41,9 +43,7 @@ class Settings(BaseSettings):
     system_prompt_path: str = os.path.join(_HERE, "agent", "prompts", "api-agent.txt")
     inference_threads: int = 4
     agent_request_timeout_seconds: float = 180.0
-    conversation_history_token_threshold: int = 800000
-    memory_context_window_tokens: int = 1000000
-    memory_context_safety_fraction: float = 0.75
+    memory_context_safety_fraction: float = Field(default=0.75, gt=0, le=1)
     memory_token_estimate_multiplier: float = 1.25
     memory_recall_token_budget: int = 4096
     memory_recall_limit: int = 24

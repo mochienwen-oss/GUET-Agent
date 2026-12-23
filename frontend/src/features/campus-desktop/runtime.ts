@@ -3,9 +3,30 @@ import { readonly, shallowRef } from 'vue'
 import type { CampusResult } from '@/features/chat/types'
 import type { RegulationCard, RegulationsStatus } from './regulation-evidence'
 
+export type AnswerHighlight = RegulationCard['highlights'][number]
+export type GuestReply = {text:string;regulation_cards?:RegulationCard[];regulations_status?:RegulationsStatus;answer_highlights?:AnswerHighlight[]}
+
+export type ContextUsage = {
+  used_tokens:number
+  max_tokens:number
+  compression_threshold_tokens?:number
+  target_tokens?:number
+  compressed?:boolean
+  compression_round?:number
+  public_compression_round?:number
+  public_compression_status?:'none'|'committed'|'fallback'
+  compression_status?:'none'|'committed'|'fallback'
+  mode?:'estimated'|'provider'|'local'
+  scope?:'local_history'
+  breakdown?:Partial<Record<'system'|'tools'|'recent'|'summary'|'retrieval'|'question'|'output_reserve',number>>
+}
 export type ChatStreamEvent = {streamId:string;kind:'delta'|'replace'|'error';text?:string}
   | {streamId:string;kind:'campus_result';campusResult:CampusResult}
-  | {streamId:string;kind:'regulation_cards';regulationCards:RegulationCard[];regulationsStatus:RegulationsStatus}
+  | {streamId:string;kind:'regulation_cards';regulationCards:RegulationCard[];regulationsStatus:RegulationsStatus;answerHighlights?:AnswerHighlight[]}
+  | {streamId:string;kind:'guest_status';text:string}
+  | {streamId:string;kind:'guest_result';result:GuestReply}
+  | {streamId:string;kind:'guest_done'}
+  | {streamId:string;kind:'context_usage';usage:ContextUsage}
   | {streamId:string;kind:'conversation';conversation:{id:string;title:string;updatedAt:string}}
 
 export function subscribeCampusChat(listener:(event:ChatStreamEvent)=>void) {
@@ -18,6 +39,8 @@ export interface CampusStatus {
   dashscopeLive?: true
   dashscopeDirectSend?: true
   chatAvailable?: boolean
+  guestChatAvailable?: true
+  guestCloudInterpretation?: true
   configured: boolean
   authAvailable: boolean
   publicAvailable: boolean
@@ -29,14 +52,14 @@ export interface CampusStatus {
 }
 export type Scope = 'public' | 'school'
 export type CampusLoginReason = 'first' | 'logout' | 'expired' | 'relogin'
-type PublicOperation = 'status' | 'challenge' | 'signIn' | 'requestCode' | 'verifyCode' | 'cancelChallenge' | 'signOut'
+type PublicOperation = 'guestChat' | 'guestChatStream' | 'cancelGuestChatStream' | 'status' | 'challenge' | 'signIn' | 'requestCode' | 'verifyCode' | 'cancelChallenge' | 'signOut'
 export type Operation = PublicOperation | 'courseTable' | 'syncCourseTable' | 'capabilities' | 'chatTurn'
   | 'conversationList' | 'conversationCreate' | 'conversationMessages' | 'conversationRename' | 'conversationDelete'
   | 'chatStream' | 'chatIntentionalSend' | 'cancelChatStream'
   | 'portalOverview' | 'portalTodos' | 'portalBulletins' | 'portalNotifications' | 'portalMfaStart' | 'portalMfaVerify'
   | 'emailSettings' | 'saveEmailSettings' | 'emailDeliveries' | 'previewEmail' | 'simulateEmail'
   | 'openPortalItem' | 'requestEmailVerification' | 'verifyEmail' | 'profileIdentity' | 'updateProfileName'
-const publicOperations = new Set<Operation>(['status', 'challenge', 'signIn', 'requestCode', 'verifyCode', 'cancelChallenge', 'signOut'])
+const publicOperations = new Set<Operation>(['guestChat', 'guestChatStream', 'cancelGuestChatStream', 'status', 'challenge', 'signIn', 'requestCode', 'verifyCode', 'cancelChallenge', 'signOut'])
 
 type Reply =
   | {ok: true; value: unknown}
@@ -70,6 +93,10 @@ const invalidSessionCodes=new Set(['401','reauth_required','unauthorized','auth_
 export const isCampusSessionInvalid=(code:string)=>invalidSessionCodes.has(code)
 export async function campusRequest<T>(op: Operation, args: Record<string, unknown> = {}): Promise<T> {
   const personal = !publicOperations.has(op)
+  const guest = op==='guestChat'||op==='guestChatStream'
+  if(guest&&(scope.value!=='public'||status.value.authenticated||status.value.guestChatAvailable!==true)){
+    throw new CampusRequestError('guest_chat_unavailable')
+  }
   if(personal&&(scope.value!=='school'||!status.value.authenticated||!status.value.serviceMode)){
     throw new CampusRequestError('sign_in_required')
   }
@@ -82,7 +109,7 @@ export async function campusRequest<T>(op: Operation, args: Record<string, unkno
   let reply: Reply
   try { reply = await bridge.request(op, args) }
   catch { throw new CampusRequestError('client_unavailable') }
-  if(personal&&ticket!==epoch.value)throw new CampusRequestError('cancelled')
+  if((personal||guest)&&ticket!==epoch.value)throw new CampusRequestError('cancelled')
   if (reply?.ok === true) return reply.value as T
   const code = reply?.error?.code
   // Portal reauthentication and field-level email errors do not expire
@@ -111,7 +138,9 @@ export async function refreshCampusStatus() {
     ...(serviceMode?{serviceMode}:{}),
     ...(source?.dashscopeLive===true&&source.fullBackend===true&&serviceMode?{dashscopeLive:true as const,...(source.dashscopeDirectSend===true?{dashscopeDirectSend:true as const}:{})}:{}),
     ...(source?.dashscopeProbe===true&&source.fullBackend===true&&serviceMode==='synthetic-school'?{dashscopeProbe:true as const}:{}),
-    ...(source?.fullBackend===true?{fullBackend:true as const,chatAvailable:source.chatAvailable===true}:{}),
+    ...(source?.fullBackend===true?{fullBackend:true as const,chatAvailable:source.chatAvailable===true,
+      ...(source.guestChatAvailable===true&&serviceMode?{guestChatAvailable:true as const,
+        ...(source.guestCloudInterpretation===true&&source.dashscopeLive===true?{guestCloudInterpretation:true as const}:{})}:{})}:{}),
     authAvailable: Boolean(serviceMode&&source?.authAvailable===true),
     publicAvailable: false,
     authenticated: Boolean(serviceMode&&source?.authenticated===true&&(source.state==='authenticated'||source.state==='offline')),

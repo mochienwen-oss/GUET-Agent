@@ -1,4 +1,19 @@
-# 桂电校园助手 0.8.11 · 呼吸光束与折光揭幕
+# 桂电校园助手 · Windows 桌面构建
+
+当前版本为 0.9.22。已有完整免安装目录时使用同目录的 `Start-Campus-0922.cmd`；仅运行 Electron EXE 不会启动桌面 API。用户数据归属保持不变，不要把原数据库或账号目录拷进发行包。
+
+当前轻量构建由 [stage_campus_current.py](packaging/windows/stage_campus_current.py) 完成。需要一份先前已核验的同系列 portable 载体（含 Python、PostgreSQL、Electron、公开校规快照和向量索引）、[锁定版本的 ASAR 工具](desktop/package-lock.json)、已安装的共享 BGE 资源及配置好的百炼凭据。**仅克隆源码不包含这些运行时或数据**。共享模型位置及固定指纹由 [shared_regulations_models.py](scripts/runtime/shared_regulations_models.py) 定义，不将权重打入安装目录，也不回退到外网下载。
+
+1. 在 `frontend` 安装锁定依赖，运行 `npm run build:desktop`，得到 `dist-desktop`。
+2. 设置 `desktop/package.json` 和锁文件的目标版本。用下方命令将新目录置于旧版同级，禁止覆盖已有发行目录。
+3. 运行新目录的 `Start-Campus-<版本数字>.cmd --verify-only`，在隔离状态下验证 TLS 和 PostgreSQL，然后验证正常桌面入口与共享模型。完成验收后才切换正式快捷方式。
+4. 本仓库只公开源码、合成测试输入和公开数据引用。不要提交 `.env`、学校账号、模型权重、活动库或发行目录。
+
+```powershell
+python -B packaging/windows/stage_campus_current.py --carrier "<旧版本>\Campus-RAG-Windows" --dest "<新版本>\Campus-RAG-Windows" --renderer "<绝对路径>\frontend\dist-desktop" --asar "<绝对路径>\@electron\asar\bin\asar.js"
+```
+
+## 历史构建参考：0.8.11
 
 这是独立 Windows x64 免安装预览。仓库不构建或托管 Web 版；原有 API 服务保留。日常双击本机发行目录的 `Start-CampusBreath-0811.cmd`；裸 EXE 不会拉起校园服务。只在标有「真实校园联调」的窗口由本人输入学校账号。
 

@@ -70,21 +70,43 @@ def _validate_trajectory(messages):
                                  detail={'count': len(pending)})
 
 
+def window_limit(profile=None) -> int:
+    """Read the single configured total-window limit (input plus output)."""
+    if profile is None:
+        from llm.llm_api_config import get_api_config
+        profile = get_api_config().deepseek
+    hard_limit = getattr(profile, 'context_window_tokens', None)
+    if not hard_limit:
+        raise ContextBudgetError('模型 profile 未配置 context_window_tokens，拒绝发送',
+                                 code='profile_unknown')
+
+    return hard_limit
+
+
+def safety_margin(hard_limit: int) -> int:
+    return max(256, int(hard_limit * 0.02))
+
+
+def planning_budget(profile=None) -> int:
+    """Combined working limit for history and replies, never above the hard window."""
+    from core.config import settings
+    limit = window_limit(profile)
+    return min(int(limit * settings.memory_context_safety_fraction),
+               max(0, limit - safety_margin(limit)))
+
+
 def prepare(messages, tools, *, task, profile=None, soft_budget=None, reserve=None) -> PreparedContext:
     """检查一次模型请求是否可发送；不合法直接抛 ContextBudgetError。"""
     _validate_trajectory(messages)
     from llm.llm_api_config import get_api_config
     config = get_api_config()
     profile = profile or config.deepseek
-    hard_limit = getattr(profile, 'context_window_tokens', None)
-    if not hard_limit:
-        raise ContextBudgetError('模型 profile 未配置 context_window_tokens，拒绝发送',
-                                 code='profile_unknown')
+    hard_limit = window_limit(profile)
 
     payload = json.dumps({'messages': messages, 'tools': tools or []}, ensure_ascii=False)
     estimated = _estimate(payload)
     requested = reserve if reserve is not None else config.tasks[task].max_output_tokens
-    margin = max(256, int(hard_limit * 0.02))
+    margin = safety_margin(hard_limit)
     available = hard_limit - estimated - margin
     if available <= 0:
         raise ContextBudgetError('输入已超过模型上下文硬上限', code='hard_limit',

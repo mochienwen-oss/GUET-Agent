@@ -126,7 +126,9 @@ def _get(client, path, token=None):
         response = client.get(BASE + path)
     except httpx.HTTPError:
         raise ApiError(503, '暂时无法连接教学平台，请稍后重试')
-    if response.status_code in (301, 302, 303, 307, 308, 401, 403):
+    if response.status_code == 403:
+        raise ApiError(403, 'portal_resource_denied')
+    if response.status_code in (301, 302, 303, 307, 308, 401):
         # 门户把我们踢回登录页，说明 cookie 过期：清缓存，让前端重新登录。
         if token:
             drop_session(token)
@@ -178,17 +180,19 @@ def user_id(token):
 
 # ---------------------------------------------------------------- 只读接口
 
-def raw_todos(token):
+def raw_todos(token, *, require_shape=False):
     client = _client(token)
     try:
         body = _get_json(client, '/api/todos?no-intercept=true', token)
     finally:
         client.close()
     items = body.get('todo_list') if isinstance(body, dict) else None
+    if require_shape and not isinstance(items, list):
+        raise ApiError(502, 'portal_read_unavailable')
     return [item for item in (items or []) if isinstance(item, dict)]
 
 
-def raw_bulletins(token, page=1, page_size=20):
+def raw_bulletins(token, page=1, page_size=20, *, require_shape=False):
     conditions = jsonlib.dumps({'keyword': '', 'start_date': '', 'end_date': '',
                                 'course_ids': []}, ensure_ascii=False,
                                separators=(',', ':'))
@@ -199,10 +203,12 @@ def raw_bulletins(token, page=1, page_size=20):
         body = _get_json(client, path, token)
     finally:
         client.close()
+    if require_shape and (not isinstance(body, dict) or not isinstance(body.get('bulletins'), list)):
+        raise ApiError(502, 'portal_read_unavailable')
     return body if isinstance(body, dict) else {}
 
 
-def raw_notifications(token, limit=20):
+def raw_notifications(token, limit=20, *, require_shape=False):
     uid = user_id(token)
     client = _client(token)
     try:
@@ -211,6 +217,8 @@ def raw_notifications(token, limit=20):
     finally:
         client.close()
     items = body.get('notifications') if isinstance(body, dict) else None
+    if require_shape and not isinstance(items, list):
+        raise ApiError(502, 'portal_read_unavailable')
     return [item for item in (items or []) if isinstance(item, dict)]
 
 

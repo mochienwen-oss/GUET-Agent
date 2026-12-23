@@ -21,9 +21,14 @@ def _tokenizer():
     from tokenizers import Tokenizer
     from core.paths import PROJECT_ROOT
 
-    path = Path(PROJECT_ROOT) / 'model' / 'embedding_m3' / 'tokenizer.json'
+    # Budget estimates use the same local BGE assets as desktop retrieval,
+    # not the generation provider's tokenizer or reported billable usage.
+    configured = settings.regulations_bge_model_path
+    directory = Path(configured) if configured else Path(PROJECT_ROOT) / 'model' / 'embedding_m3'
     try:
-        return Tokenizer.from_file(str(path))
+        if not directory.is_absolute():
+            raise ValueError("expected an absolute local model directory")
+        return Tokenizer.from_file(str(directory / 'tokenizer.json'))
     except Exception as error:
         # The native loader reports file and parse failures as a bare Exception.
         if type(error) is not Exception and not isinstance(error, (OSError, ValueError)):
@@ -50,7 +55,8 @@ def check_request(messages, tools):
     from llm.llm_api_config import get_api_config
     api = get_api_config()
     size = _tokens(json.dumps({'messages': messages, 'tools': tools}, ensure_ascii=False))
-    budget = int(settings.memory_context_window_tokens * settings.memory_context_safety_fraction)
+    from agent.runtime.context_builder import planning_budget
+    budget = planning_budget(api.deepseek)
     if size + api.tasks['planning'].max_output_tokens > budget:
         from core.errors import ApiError
         raise ApiError(400, '当前上下文或工具结果过长，无法安全发送；请缩小本次请求。')
@@ -58,6 +64,36 @@ def check_request(messages, tools):
 
 def _namespace(user_id, conversation_id):
     return ('users', str(int(user_id)), 'conversations', str(int(conversation_id)))
+
+
+def complete_turns(rows):
+    """A failed/incomplete request is not a verified historical turn."""
+    turns, pending = [], None
+    for row in rows:
+        if row["role"] == "user":
+            pending = row
+        elif row["role"] == "assistant" and pending is not None:
+            turns.append((pending, row))
+            pending = None
+        else:
+            pending = None
+    return turns
+
+
+def recent_turns(turns, budget):
+    """Keep the newest contiguous suffix of whole turns within the budget."""
+    keep = len(turns)
+    for turn in reversed(turns):
+        size = sum(_tokens(row["content"]) for row in turn)
+        if size > budget:
+            break
+        budget -= size
+        keep -= 1
+    return turns[keep:]
+
+
+def _flatten(turns):
+    return [row for turn in turns for row in turn]
 
 
 def history(messages, question, user_id, conversation_id, *, reserve_tokens=0, input_budget=None):
@@ -70,36 +106,31 @@ def history(messages, question, user_id, conversation_id, *, reserve_tokens=0, i
         saved = item.value if item else {}
         summary = saved.get('text', '')
         covered_id = saved.get('covered_id', 0)
-        remaining = [row for row in messages if row['id'] > covered_id]
-        budget = min(settings.conversation_history_token_threshold,
-                     max(0, int(settings.memory_context_window_tokens * settings.memory_context_safety_fraction) - reserve_tokens))
+        turns = complete_turns(row for row in messages if row['id'] > covered_id)
+        remaining = _flatten(turns)
+        from agent.runtime.context_builder import planning_budget
+        budget = max(0, planning_budget() - reserve_tokens)
         if input_budget is not None:
             budget = min(budget, max(0, input_budget))
         total = _tokens(summary) + _tokens(question) + sum(_tokens(row['content']) for row in remaining)
-        failed = False
         if total > budget and remaining:
-            recent_tokens = _tokens(question)
-            split = len(remaining)
-            while split > 0:
-                size = _tokens(remaining[split - 1]['content'])
-                if recent_tokens + size > budget // 2:
-                    break
-                recent_tokens += size
-                split -= 1
+            recent = recent_turns(turns, max(0, budget // 2 - _tokens(question)))
+            split = len(turns) - len(recent)
             if split:
-                older = remaining[:split]
+                older = turns[:split]
                 covered = covered_id
                 try:
                     while older:
-                        chunk, size = [], _tokens(summary)
-                        for row in older:
-                            row_size = _tokens(row['content'])
-                            if size + row_size > budget // 3:
+                        grouped, size = [], _tokens(summary)
+                        for turn in older:
+                            turn_size = sum(_tokens(row["content"]) for row in turn)
+                            if size + turn_size > budget // 3:
                                 break
-                            chunk.append(row)
-                            size += row_size
-                        if not chunk:
-                            raise ValueError('单条历史消息过长，无法安全压缩上下文')
+                            grouped.append(turn)
+                            size += turn_size
+                        if not grouped:
+                            raise ValueError('单轮历史消息过长，无法安全压缩上下文')
+                        chunk = _flatten(grouped)
                         def _summarize():
                             return complete_sync([
                                 {'role': 'system', 'content': '将较早对话压缩为简洁摘要，按需保留用户目标、最终确认的条件、重要背景、已获结果及其来源状态、文件或任务引用、未完成事项，以及影响执行的重要原话或纠正。新条件替代被纠正的旧条件；区分用户陈述、工具结果、失败和推测。不要虚构事实，不把摘要当作最新事实依据；不必强制输出固定格式。'},
@@ -114,21 +145,23 @@ def history(messages, question, user_id, conversation_id, *, reserve_tokens=0, i
                             raise ValueError('会话摘要生成失败')
                         summary = updated
                         covered = chunk[-1]['id']
-                        older = older[len(chunk):]
+                        older = older[len(grouped):]
                     store.put(namespace, 'summary', {'text': summary, 'covered_id': covered})
-                    remaining = remaining[split:]
+                    remaining = _flatten(recent)
                 except InterruptedError:
                     raise
                 except Exception as error:
                     from agent.core.request_control import check_cancelled
                     check_cancelled()
-                    # Do not persist a partial summary; let the fully assembled request
-                    # decide whether the original history still fits.
+                    # Keep the previous summary only if it fits and never write a partial one.
                     logger.warning('conversation_summary_failed kind=%s', type(error).__name__)
                     summary = saved.get('text', '')
-                    failed = True
+                    question_size = _tokens(question)
+                    if _tokens(summary) + question_size > budget:
+                        summary = ''
+                    remaining = _flatten(recent_turns(turns, max(0, budget - _tokens(summary) - question_size)))
     total = _tokens(summary) + _tokens(question) + sum(_tokens(row['content']) for row in remaining)
-    if total > budget and not failed:
+    if total > budget:
         from core.errors import ApiError
         raise ApiError(400, '当前上下文过长，无法安全发送；请缩小本次请求。')
     result = []

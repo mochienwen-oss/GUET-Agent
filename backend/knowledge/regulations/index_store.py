@@ -23,7 +23,7 @@ def load_index(path: Path) -> Snapshot:
             db.execute("PRAGMA trusted_schema=OFF")
             require(db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "SQLite integrity check failed")
             rows = db.execute("SELECT schema_version, fingerprint, diagnostics, count FROM snapshot").fetchall()
-            require(len(rows)==1 and rows[0][0]==_SCHEMA,"unknown or missing snapshot schema")
+            require(len(rows)==1 and rows[0][0] in (_SCHEMA,3),"unknown or missing snapshot schema")
             _, fingerprint, encoded_diagnostics, count = rows[0]
             records, seen = [], set()
             diagnostics = json.loads(encoded_diagnostics)
@@ -38,7 +38,13 @@ def load_index(path: Path) -> Snapshot:
                 require(ordinal==len(records) and row.section_id not in seen,"repeated or misordered evidence")
                 seen.add(row.section_id)
                 records.append(row)
-            result = snapshot(records,diagnostics)
+            if rows[0][0] == 3:
+                from .contextual import assemble
+                contexts=dict(db.execute("SELECT id,cue FROM retrieval_context"))
+                notes=[json.loads(x) for x, in db.execute("SELECT payload FROM source_conflict ORDER BY ordinal")]
+                result=assemble(records,diagnostics,contexts,notes)
+            else:
+                result = snapshot(records,diagnostics)
             child_payloads = tuple(db.execute("SELECT ordinal, payload FROM child_evidence ORDER BY ordinal"))
             expected = tuple((i, canonical(asdict(child))) for i,child in enumerate(result.children))
             require(child_payloads == expected, "child evidence or its parent pointer differs from canonical projection")

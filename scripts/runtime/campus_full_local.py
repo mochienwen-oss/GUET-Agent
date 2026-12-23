@@ -68,10 +68,13 @@ def isolated_app(origin, args):
             kw.update(_env_file=None, database_url=local_url, redis_url="",
                       allowed_origins=[origin], admin_username="unavailable-local-admin")
             if args.regulations_assets:
+                shared=getattr(args,"verified_regulation_models",None)
                 kw.update(regulations_snapshot_path=str(args.regulations_assets / "regulations.snapshot"),
                           regulations_vectors_path=str(args.regulations_assets / "regulations.vectors.bin"),
-                          regulations_bge_model_path=str(args.regulations_assets / "bge-m3"),
+                          regulations_bge_model_path=str(shared[0] if shared else args.regulations_assets / "bge-m3"),
                           regulations_bge_device="cpu")
+                if shared:
+                    kw["regulations_rerank_model_path"]=str(shared[1])
         return original_init(self, *a, **kw)
 
     with patch.object(BaseSettings, "__init__", local_settings):
@@ -89,17 +92,19 @@ def isolated_app(origin, args):
     if args.dashscope_live_fixture:
         from llm.dashscope_live import FixtureLive
         live = FixtureLive()
-    elif args.dashscope_live or args.dashscope_live_check:
+    elif args.dashscope_live or args.dashscope_live_check or getattr(args,"dashscope_sai_check",False):
         from llm.dashscope_live import LiveModel
-        # Restricted synthetic live check is the only mode writing count/status metadata.
-        observe = (lambda row: print(json.dumps(row), flush=True)) if args.dashscope_live_check else None
+        sai_check=getattr(args,"dashscope_sai_check",False)
+        # Only restricted synthetic checks write provider count/status metadata.
+        observe = (lambda row: print(json.dumps(row), flush=True)) if args.dashscope_live_check or sai_check else None
         live = LiveModel.from_config(_ROOT/"deploy/llm-api.json", args.dashscope_process_key,
-                                     one_call=args.dashscope_live_check, observe=observe)
+                                     one_call=args.dashscope_live_check, sai_check=sai_check, observe=observe)
     args.dashscope_process_key = None
     desktop_full.activate(origin, args.state_path,
                           synthetic=args.synthetic_test, challenge_seconds=args.challenge_seconds,
                           audit=args.audit, dashscope_probe=probe, dashscope_live=live,
-                          dashscope_direct_send=args.dashscope_direct_send)
+                          dashscope_direct_send=args.dashscope_direct_send,
+                          guest_cloud_token=getattr(args,"guest_cloud_token",""))
 
     from application.app import app
     if not getattr(app.state, "desktop_full", None):
@@ -111,6 +116,7 @@ def main():
     parser = ArgumentParser(description="GUET existing FastAPI backend in an explicit desktop local profile")
     parser.add_argument("--pg-config", required=True)
     parser.add_argument("--regulations-assets", type=Path)
+    parser.add_argument("--shared-regulation-models", action="store_true")
     parser.add_argument("--deps", type=Path, help="Optional locally installed directory of vetted supplemental dependencies")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--parent-pid", type=int)
@@ -123,12 +129,13 @@ def main():
     modes.add_argument("--dashscope-live", action="store_true")
     modes.add_argument("--dashscope-live-fixture", action="store_true")
     modes.add_argument("--dashscope-live-check", action="store_true")
+    modes.add_argument("--dashscope-sai-check", action="store_true")
     parser.add_argument("--dashscope-key-file", type=Path)
     parser.add_argument("--challenge-seconds", type=int, default=120)
     parser.add_argument("--session-seconds", type=int, default=259200)
     parser.add_argument("--dashscope-direct-send", action="store_true")
     args = parser.parse_args()
-    if args.dashscope_direct_send and not (args.dashscope_live or args.dashscope_live_fixture):
+    if args.dashscope_direct_send and not (args.dashscope_live or args.dashscope_live_fixture or args.dashscope_sai_check):
         parser.error("direct desktop send requires normal live or isolated live fixture")
     if args.port and not 1024 <= args.port <= 65535:
         parser.error("invalid local port")
@@ -142,23 +149,32 @@ def main():
         parser.error("expiry overrides require synthetic mode")
     if args.keep_while_parent and (args.parent_pid is None or not args.dashscope_live):
         parser.error("desktop lifetime requires its live Windows parent")
-    test_model = args.dashscope_probe or args.dashscope_live_fixture or args.dashscope_live_check
+    test_model = args.dashscope_probe or args.dashscope_live_fixture or args.dashscope_live_check or args.dashscope_sai_check
     if ((test_model and not args.synthetic_test) or (args.dashscope_live and args.synthetic_test)
             or (args.dashscope_key_file and not args.dashscope_probe)):
         parser.error("DashScope development tests require a fresh synthetic school profile")
     # Only this named variable may reach the live API process.
     args.dashscope_process_key = os.environ.get("DASHSCOPE_API_KEY") if (
-        args.dashscope_probe or args.dashscope_live or args.dashscope_live_check) else None
+        args.dashscope_probe or args.dashscope_live or args.dashscope_live_check or args.dashscope_sai_check) else None
+    # Runtime IPC capability, separate from school auth and provider key.
+    candidate=os.environ.get("GUET_CAMPUS_GUEST_CLOUD_TOKEN","")
+    args.guest_cloud_token=(candidate if re.fullmatch(r"[0-9a-f]{64}",candidate)
+                            and (args.dashscope_live or args.dashscope_sai_check) else "")
     # The process never inherits a complete environment, any proxy, or other provider credentials.
     for name in tuple(os.environ):
         if name.upper() not in {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "PATH"}:
             del os.environ[name]
     if args.regulations_assets:
+        # This process serves the portable CPU stack. Bound intra-op workers before Torch
+        # is imported; the launcher intentionally strips all inherited tuning variables.
+        workers=str(min(4,os.cpu_count() or 1))
+        os.environ.update(OMP_NUM_THREADS=workers,MKL_NUM_THREADS=workers,
+                          TOKENIZERS_PARALLELISM="false",HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
         assets = args.regulations_assets
         if (not assets.is_absolute() or assets.resolve(strict=True) != assets or
                 not (assets / "regulations.snapshot").is_file() or
                 not (assets / "regulations.vectors.bin").is_file() or
-                not (assets / "bge-m3").is_dir()):
+                (not args.shared_regulation_models and not (assets / "bge-m3").is_dir())):
             parser.error("invalid read-only regulations assets")
     if args.deps:
         deps = args.deps.resolve(strict=True)
@@ -167,6 +183,11 @@ def main():
         sys.path.insert(0, str(deps))
     logging.disable(logging.CRITICAL)
     try:
+        if args.shared_regulation_models:
+            if not args.regulations_assets:
+                raise RuntimeError("shared_model_assets_required")
+            from shared_regulations_models import verified_models
+            args.verified_regulation_models=verified_models()
         args.configuration = isolated_config(args.pg_config)
         prefix = "guet-full-desktop-synthetic-" if args.synthetic_test else "guet-full-desktop-real-"
         with TemporaryDirectory(prefix=prefix) as scratch, socket.socket(socket.AF_INET) as listener:
@@ -178,7 +199,7 @@ def main():
                 asyncio.run(base.serve(args.state_path, listener, args))
     except Exception as error:
         name = "" if not isinstance(error, ModuleNotFoundError) else " " + str(error.name or "")
-        safe = str(error) if type(error) is RuntimeError and re.fullmatch(r"dashscope_[a-z_]{1,48}",str(error)) else type(error).__name__
+        safe = str(error) if type(error) is RuntimeError and re.fullmatch(r"(?:dashscope|shared_model)_[a-z_]{1,48}",str(error)) else type(error).__name__
         print("GUET_FULL_LOCAL_STARTUP_FAILED " + safe + name, file=sys.stderr, flush=True)
         raise SystemExit(1) from None
 

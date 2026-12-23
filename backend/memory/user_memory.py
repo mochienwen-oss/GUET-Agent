@@ -330,8 +330,9 @@ def _process(job_id, token):
                 existing.append({'id': item.key, 'text': text})
                 used += size
     instruction = {'role': 'system', 'content': '仅依据本批对话中用户本人明确表达，判断值得跨会话保留的信息；助手回答、片段前后文和此前上下文只用于理解指代，不得据此单独推断用户事实。关注稳定偏好、明确反馈、持续任务及有用资料引用；不值得保留时不调用工具。合并或更新相关已有记忆，遵循用户纠正和遗忘要求。不得保存密码、验证码、密钥、Cookie或会话令牌。'}
-    budget = int(settings.memory_context_window_tokens * settings.memory_context_safety_fraction)
-    budget -= get_api_config().tasks['planning'].max_output_tokens
+    from agent.runtime.context_builder import planning_budget
+    api = get_api_config()
+    budget = planning_budget(api.deepseek) - api.tasks['planning'].max_output_tokens
     selected = []
     for turn in turns[cursor:cursor + 20]:
         candidate = selected + [turn]

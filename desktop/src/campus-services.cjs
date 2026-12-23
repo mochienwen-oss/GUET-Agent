@@ -197,7 +197,11 @@ function createServices(fail){
     }},
     portalOverview:{method:"GET",path:PORTAL+"/overview",scopes:PORTAL_SOURCES,parse:noArgs,project:(value,_mode,bind)=>{
       const counts=object(value.counts);
+      const sourceStates=value.sources===undefined?null:object(value.sources);
+      const sources=sourceStates&&Object.fromEntries(PORTAL_SOURCES.map(name=>
+        [name,enumValue(sourceStates[name],["ok","needs_login","failed"])]));
       return {identity:{},todos:portalItems(value.todos,"todo",bind),bulletins:portalItems(value.bulletins,"bulletin",bind),
+        ...(sources?{sources}:{}),
         notifications:portalItems(value.notifications,"notification",bind),
         counts:{todos:integer(counts.todos,10000),bulletins:integer(counts.bulletins,10000),
           unread_notifications:integer(counts.unread_notifications,10000)},fetched_at:string(value.fetched_at,80,1)};

@@ -52,7 +52,7 @@ const adaptGrid=(item:Course):GridCourse=>({
 const grid=computed(()=>layoutCourses(filtered.value.map(adaptGrid)))
 const rows=computed(()=>{
   const official=new Map(payload.value?.table?.units.map(row=>[row.unit,row]))
-  const count = Math.max(...Object.values(grid.value).flat().map(item=>item.start+item.span),...official.keys(),0)
+  const count = Math.max(...Object.values(grid.value).flat().map(item=>item.start+item.span),Math.min(10,Math.max(...official.keys(),0)),0)
   return Array.from({length:count},(_,i)=>official.get(i+1)??{unit:i+1,label:String(i+1)})
 })
 const selected=computed(()=>filtered.value.find(item=>item.courseCode===selectedCourse.value))
@@ -298,9 +298,13 @@ onBeforeUnmount(()=>{
             <div class="preview-title"><strong id="campus-course-detail-title">{{selected.courseName}}</strong>
               <button type="button" class="text-button" @click="selectedCourse=null">关闭详情</button>
             </div>
-            <p>{{[dayNames[selected.weekday-1],clock(selected),periods(selected),selected.room,selected.roomDescribe&&selected.roomDescribe!==selected.room?selected.roomDescribe:'',selected.building,selected.campus,weekLabel(selected),selected.isExam?'考试':''].filter(Boolean).join(' · ')}}</p>
-            <p v-if="selected.teachers.length||selected.courseType||selected.credits!==undefined" id="campus-schedule-course-metadata">
-              {{ [selected.teachers.join('、'),selected.courseType,selected.credits!==undefined?'学分 '+selected.credits:''].filter(Boolean).join(' · ') }}
+            <dl class="course-detail-facts">
+              <div><dt><Icon name="clock" :size="16" />时间</dt><dd>{{[dayNames[selected.weekday-1],clock(selected),periods(selected)].filter(Boolean).join(' · ')}}</dd></div>
+              <div><dt><Icon name="pin" :size="16" />地点</dt><dd>{{[...new Set([selected.campus,selected.building,selected.room,selected.roomDescribe].filter(Boolean))].join(' · ') || '未公布'}}</dd></div>
+              <div><dt><Icon name="user" :size="16" />任课教师</dt><dd>{{selected.teachers.join('、') || '未公布'}}</dd></div>
+            </dl>
+            <p id="campus-schedule-course-metadata" v-if="weekLabel(selected)||selected.courseType||selected.credits!==undefined||selected.isExam">
+              {{[weekLabel(selected),selected.courseType,selected.credits!==undefined?'学分 '+selected.credits:'',selected.isExam?'考试':''].filter(Boolean).join(' · ')}}
             </p>
           </aside>
           <button v-if="narrow&&rows.length" type="button" class="text-button grid-toggle" :aria-expanded="gridExpanded" aria-controls="campus-period-grid" @click="gridExpanded=!gridExpanded">{{gridExpanded?'收起节次表':'展开节次表'}}</button>
@@ -365,7 +369,13 @@ onBeforeUnmount(()=>{
 .campus-schedule-controls :deep(.tb){flex:1;flex-basis:100%}
 .week-text{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 .day-preview,.course-detail{display:grid;gap:8px}.day-preview{padding-block:12px;border-block:1px solid var(--border)}
-.course-detail{padding:12px;border-inline-start:2px solid var(--accent-border);background:var(--surface-2)}
+.course-detail{padding:clamp(16px,3vw,24px);gap:16px;border:1px solid var(--border);border-inline-start:3px solid var(--accent);border-radius:12px;background:var(--surface);min-width:0;overflow-wrap:anywhere}
+.course-detail .preview-title strong{font-size:clamp(17px,2vw,21px);font-weight:600}
+.course-detail .text-button{flex:none;min-height:36px}
+.course-detail-facts{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px 20px}
+.course-detail-facts dt{display:flex;align-items:center;gap:8px;color:var(--text-muted);font-size:var(--fs-small)}
+.course-detail-facts dd{margin:4px 0 0 24px}
+#campus-schedule-course-metadata{border-top:1px solid var(--border);padding-top:12px;color:var(--text-muted);font-size:var(--fs-small)}
 .preview-title{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .preview-title h3{font-size:var(--fs-small)}
 .text-button{color:var(--accent-ink);text-align:start}.text-button:hover{text-decoration:underline}

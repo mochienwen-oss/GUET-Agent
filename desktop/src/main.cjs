@@ -24,7 +24,8 @@ protocol.registerSchemesAsPrivileged([{scheme:'guet',privileges:{standard:true,s
 const csp="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const WINDOW_MIN=[720,520];
 const WINDOW_DEFAULT={width:1120,height:760};
-let win,client,shown=false,startupPending=true,initialBounds,previousChat,saveTimer,rendererEpoch=0;
+const saiNativeCheck=backgroundQA&&process.env.GUET_CAMPUS_SAI_NATIVE_CHECK==='1';
+let win,client,shown=false,startupPending=!saiNativeCheck,initialBounds,previousChat,saveTimer,rendererEpoch=0;
 
 function safeId(value) {
   if(typeof value!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(value))throw new Error('invalid_arguments');
@@ -92,6 +93,9 @@ const campusOps=Object.freeze({
   conversationMessages:a=>{checkKeys(a,['id']);return a;},
   conversationRename:a=>{checkKeys(a,['id','title']);return a;},
   conversationDelete:a=>{checkKeys(a,['id']);return a;},
+  guestChat:a=>{checkKeys(a,['message']);return a;},
+  guestChatStream:a=>{checkKeys(a,['streamId','message']);return a;},
+  cancelGuestChatStream:a=>{checkKeys(a,['streamId']);return a;},
   chatIntentionalSend:a=>{checkKeys(a,['id','streamId','text','title']);return a;},
   chatStream:a=>{checkKeys(a,['id','streamId','text','retryId','title','outboundConsent']);return a;},
   cancelChatStream:a=>{checkKeys(a,['streamId']);return a;},
@@ -139,7 +143,7 @@ ipcMain.handle('guet:campus:request',async(event,operation,args)=>{
       try {await shell.openExternal(intent.target);} catch {throw new Error('portal_open_failed');}
       return {ok:true,value:{opened:true,simulated:false}};
     }
-    const value=await client.request(operation,data,(operation==='chatStream'||operation==='chatIntentionalSend')?payload=>{
+    const value=await client.request(operation,data,(operation==='chatStream'||operation==='chatIntentionalSend'||operation==='guestChatStream')?payload=>{
       if(epoch===rendererEpoch&&trusted(event))event.senderFrame.send('guet:campus:chat-event',payload);
     }:undefined);
     if(epoch!==rendererEpoch)throw new Error('cancelled');
@@ -281,7 +285,7 @@ else {
       show:false,skipTaskbar:backgroundQA,paintWhenInitiallyHidden:false,frame:false,thickFrame:true,resizable:true,maximizable:true,
       title:'GUET-Campus',icon:app.isPackaged?path.join(process.resourcesPath,'guet-agent.ico'):path.join(root,'desktop','resources','guet-agent.ico'),
       webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,
-        nodeIntegration:false,webSecurity:true}});
+        nodeIntegration:false,webSecurity:true,backgroundThrottling:!saiNativeCheck}});
     win.webContents.session.setPermissionRequestHandler((_contents,_permission,reply)=>reply(false));
     win.webContents.session.setPermissionCheckHandler(()=>false);
     win.webContents.session.on('will-download',event=>event.preventDefault());
@@ -308,6 +312,10 @@ else {
     if(backgroundQA)win.showInactive();
     else { win.show(); if(previousChat?.maximized)win.maximize(); }
     publish();
+    if(saiNativeCheck){
+      const runner=path.resolve(process.resourcesPath,'..','..','runtime','service','scripts','evaluation','verify_native_policy_application.cjs');
+      await require(runner)(win,app);
+    }
   }).catch(()=>{
     console.error('Campus UI startup failed.');
     client?.dispose?.();

@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import CampusDesktopSettings from './CampusDesktopSettings.vue'
+import CampusContextMeter from './CampusContextMeter.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { campusStatus, campusScope, campusEpoch, campusLoginReason, campusRequest, CampusRequestError, leaveCampus, refreshCampusStatus, subscribeCampusChat } from './runtime'
+import { campusStatus, campusScope, campusEpoch, campusLoginReason, campusRequest, CampusRequestError, leaveCampus, refreshCampusStatus, subscribeCampusChat, type AnswerHighlight, type GuestReply } from './runtime'
 import BrandLogo from '@/components/common/BrandLogo.vue'
 import Icon from '@/components/common/Icon.vue'
 import DesktopWindowChrome from '@/components/layout/DesktopWindowChrome.vue'
@@ -11,20 +13,23 @@ import AppInput from '@/components/ui/AppInput.vue'
 import { desktopInboxLogin, desktopLogin, desktopPanel, desktopPanels, inboxTab, type DesktopPanel, type InboxTab } from './desktop-panels'
 import CampusNotificationBell from './CampusNotificationBell.vue'
 import MessageCampusResult from '@/features/chat/components/MessageCampusResult.vue'
-import RegulationEvidenceCard from './RegulationEvidenceCard.vue'
+import CampusReplyBody from './CampusReplyBody.vue'
+import CampusRankedReply from './CampusRankedReply.vue'
+import CampusSources from './CampusSources.vue'
 import type { RegulationCard, RegulationsStatus } from './regulation-evidence'
 import type { CampusResult } from '@/features/chat/types'
 import { desktopAvatar } from './desktop-avatar'
 import { playDesktopMotion } from './desktop-motion'
 import './campus-chat.css'
+import type { ContextUsage } from './runtime'
 
 type ChatReply = { kind:'message'; text:string; simulation:boolean }
   | { kind:'tool'; tool:'empty_classroom'; text:string; simulation:boolean; result:CampusResult }
-  | { kind:'regulation'; text:string; simulation:boolean; cards:RegulationCard[]; status:RegulationsStatus }
-type ChatTurn = { id:number; question:string; reply?:ChatReply; error?:string; retryId?:string; retryable?:boolean }
+  | { kind:'regulation'; text:string; simulation:boolean; cards:RegulationCard[]; status:RegulationsStatus; highlights?:AnswerHighlight[] }
+type ChatTurn = { id:number; question:string; reply?:ChatReply; error?:string; retryId?:string; retryable?:boolean; statusText?:string }
 type SavedConversation = { id:string; title:string; updatedAt:string }
-type SavedMessage = { id:string; role:'user'|'assistant'; content:string; campusResult?:CampusResult; regulationCards?:RegulationCard[]; regulationsStatus?:RegulationsStatus }
-type Session = { serverId?:string; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[] }
+type SavedMessage = { id:string; role:'user'|'assistant'; content:string; campusResult?:CampusResult; regulationCards?:RegulationCard[]; regulationsStatus?:RegulationsStatus; answerHighlights?:AnswerHighlight[] }
+type Session = { serverId?:string; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[]; contextUsage?:ContextUsage }
 
 const router=useRouter(), route=useRoute()
 const loginOpen=computed(()=>route.name==='campus-login')
@@ -73,9 +78,9 @@ const chatSession=computed(()=>sessions.value.find(item=>item.id===selected.valu
 const chatLayout=computed(()=>chatSession.value?.turns.length?'active':'empty')
 const composer=ref<HTMLTextAreaElement>(), log=ref<HTMLElement>()
 const activeTurn=ref<number>()
-const dashscopeProbe=computed(()=>campusStatus.value.dashscopeProbe===true)
-const dashscopeLive=computed(()=>campusStatus.value.dashscopeLive===true)
-const dashscopeDirect=computed(()=>dashscopeLive.value&&campusStatus.value.dashscopeDirectSend===true)
+const dashscopeProbe=computed(()=>access.value==='authenticated'&&campusStatus.value.dashscopeProbe===true)
+const dashscopeLive=computed(()=>access.value==='authenticated'&&campusStatus.value.dashscopeLive===true)
+const dashscopeDirect=computed(()=>access.value==='authenticated'&&dashscopeLive.value&&campusStatus.value.dashscopeDirectSend===true)
 const consentDialog=ref<HTMLDialogElement>()
 const pendingConsent=shallowRef<{owner:number;epoch:number;text:string}>()
 let priorConsentFocus:HTMLElement|null=null
@@ -108,13 +113,25 @@ function confirmConsent(event:MouseEvent) {
 const probeSentence='请只回答：连接成功'
 const probeSent=ref(false)
 const usesFull=computed(()=>campusStatus.value.fullBackend===true)
-const canChat=computed(()=>access.value==='authenticated'&&connection.value==='ready'&&
-  (usesFull.value?campusStatus.value.chatAvailable===true:serviceMode.value==='synthetic-school'))
+const guestChatReady=computed(()=>access.value==='guest'&&campusScope.value==='public'&&
+  !campusStatus.value.authenticated&&campusStatus.value.configured&&campusStatus.value.guestChatAvailable===true&&connection.value!=='offline')
+const canChat=computed(()=>guestChatReady.value||(access.value==='authenticated'&&connection.value==='ready'&&
+  (usesFull.value?campusStatus.value.chatAvailable===true:serviceMode.value==='synthetic-school')))
 const historyError=ref('')
 const historyBusy=ref(0)
 const stopPending=ref(false)
 let loadedEpoch=-1
-const runRef=shallowRef<{streamId:string; epoch:number; owner:number; turn:number;received:boolean}>()
+type ChatRun = {streamId:string; epoch:number; owner:number; turn:number;received:boolean;guest?:true;guestFinal?:GuestReply;done?:true}
+const runRef=shallowRef<ChatRun>()
+function finalizeGuest(run:ChatRun, turn:ChatTurn, reply:GuestReply) {
+  if(run.done||runRef.value!==run||!mounted||run.epoch!==campusEpoch.value||
+     access.value!=='guest'||turn.id!==run.turn||typeof reply?.text!=='string')return
+  turn.reply=reply.regulation_cards?.length&&reply.regulations_status
+    ?{kind:'regulation',text:reply.text,simulation:false,cards:reply.regulation_cards,status:reply.regulations_status,highlights:reply.answer_highlights}
+    :{kind:'message',text:reply.text,simulation:false}
+  run.done=true
+}
+
 let unsubscribeChat:(()=>void)|undefined
 
 async function loadList() {
@@ -154,7 +171,7 @@ async function loadSaved(owner:number, serverId:string) {
     previous.reply=msg.campusResult
       ?{kind:'tool',tool:'empty_classroom',text:msg.content,simulation,result:msg.campusResult}
       :msg.regulationsStatus&&msg.regulationCards
-        ?{kind:'regulation',text:msg.content,simulation,cards:msg.regulationCards,status:msg.regulationsStatus}
+        ?{kind:'regulation',text:msg.content,simulation,cards:msg.regulationCards,status:msg.regulationsStatus,highlights:msg.answerHighlights}
         :{kind:'message',text:msg.content,simulation}
   }
   for(const turn of turns.slice(0,-1))turn.retryable=false
@@ -166,15 +183,19 @@ async function stopChat() {
   const run=runRef.value
   if(!run||stopPending.value)return
   stopPending.value=true
-  try {await campusRequest('cancelChatStream',{streamId:run.streamId})}
+  try {await campusRequest(run.guest?'cancelGuestChatStream':'cancelChatStream',{streamId:run.streamId})}
   catch {if(runRef.value===run)historyError.value='暂时无法停止，请稍后重试。'}
   finally {if(runRef.value===run)stopPending.value=false}
 }
+const promptLimit=computed(()=>guestChatReady.value?240:400)
 const prompt=computed({
   get:()=>chatSession.value?.draft??'',
-  set:(value:string)=>{if(chatSession.value)chatSession.value.draft=value.slice(0,400)},
+  set:(value:string)=>{if(chatSession.value)chatSession.value.draft=value.slice(0,promptLimit.value)},
 })
 const composerHint=computed(()=>{
+  if(guestChatReady.value)return campusStatus.value.guestCloudInterpretation===true
+    ? '游客可直接查公开校规。解读只发本条公开问题和最多三条公开原文给百炼；查个人事务才需登录。'
+    : '游客可查公开校规，个人校园业务需登录。'
   if(dashscopeProbe.value)return probeSent.value?'已提交单次测试，不会重试。':('仅可发送「'+probeSentence+'」，将调用百炼一次。')
   if(canChat.value)return ''
   if(connection.value==='expired')return '请重新登录'
@@ -254,6 +275,8 @@ async function selectChat(item: Session) {
   }
 }
 function resetSessionScope() {
+  const run=runRef.value
+  if(run?.guest)void campusRequest('cancelGuestChatStream',{streamId:run.streamId}).catch(()=>{})
   clearConsent()
   const item=create()
   sessions.value=[item]
@@ -272,16 +295,24 @@ function chatError(error:unknown) {
   return '查询暂未完成，没有返回教室结果。'
 }
 function scrollToReply() {
-  void nextTick(()=>{if(chatOpen.value&&log.value)log.value.scrollTop=log.value.scrollHeight})
+  void nextTick(()=>{
+    const pane=log.value
+    if(!chatOpen.value||!pane)return
+    const ranked=pane.querySelector('.campus-chat-turn:last-child [data-campus-ranked-answer]')
+    // Keep the start of a long inline evidence reply visible, not just its last line.
+    pane.scrollTop=ranked?pane.scrollTop+ranked.getBoundingClientRect().top-pane.getBoundingClientRect().top-12:pane.scrollHeight
+  })
 }
 async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event?:Event) {
   const session=chatSession.value, text=prompt.value.trim()
   if(!mounted||!chatOpen.value||!canChat.value||activeTurn.value||!session||!text)return
   if(dashscopeProbe.value&&(probeSent.value||prompt.value!==probeSentence))return
   if(historyBusy.value)return
+  const guest=guestChatReady.value
+  if(guest&&(!event?.isTrusted||text.length>promptLimit.value))return
   if(dashscopeDirect.value) {
     if(!event?.isTrusted||approved)return
-  } else if(dashscopeLive.value) {
+  } else if(!guest&&dashscopeLive.value) {
     if(!approved) {
       if(pendingConsent.value)return
       const dialog=consentDialog.value
@@ -305,6 +336,7 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
     {translate:'0 0',scale:'1',opacity:1},
   ],360,'chat-send')
   session.draft=''
+  session.contextUsage=undefined
   if(!dashscopeLive.value&&!session.turns.length&&session.title==='新建会话')session.title=text.replace(/\s+/g,' ').slice(0,30)
   session.turns.push({id,question:text})
   activeTurn.value=id;scrollToReply()
@@ -317,8 +349,24 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
       {translate:'0 0',scale:'1',opacity:1},
     ],350,'chat-outgoing')
   })
-  const current=()=>mounted&&epoch===campusEpoch.value?sessions.value.find(item=>item.id===owner)?.turns.find(turn=>turn.id===id):undefined
+  const current=()=>mounted&&epoch===campusEpoch.value&&(!guest||access.value==='guest')?sessions.value.find(item=>item.id===owner)?.turns.find(turn=>turn.id===id):undefined
   try {
+    if(guest) {
+      const run:ChatRun={streamId:crypto.randomUUID(),epoch,owner,turn:id,received:false,guest:true}
+      runRef.value=run
+      try {
+        const receipt=await campusRequest<{completed:true;result?:GuestReply}>('guestChatStream',{streamId:run.streamId,message:text})
+        const recent=current()
+        if(!recent||runRef.value!==run)return
+        // Native IPC invoke replies and delivered events use distinct channels.
+        // Either verified terminal path may arrive first; apply it only once.
+        if(receipt?.completed===true&&receipt.result)finalizeGuest(run,recent,receipt.result)
+        if(!run.done)throw new CampusRequestError('incomplete_stream')
+      } finally {
+        if(runRef.value===run){runRef.value=undefined;stopPending.value=false}
+      }
+      return
+    }
     if(usesFull.value) {
       await runFull(owner,id,session.serverId,{text,title:session.title,outboundConsent:approved?true:undefined,intentional:dashscopeDirect.value})
       return
@@ -328,7 +376,7 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
     if(recent)recent.reply=reply
   }catch(error) {
     const recent=current()
-    if(recent)recent.error=chatError(error)
+    if(recent){if(guest)recent.reply=undefined;recent.error=guest&&error instanceof CampusRequestError&&error.code==='cancelled'?'已停止回复。':guest?'\u8fd9\u6b21\u672a\u80fd\u5b8c\u6210\u6e38\u5ba2\u67e5\u8be2\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u3002':chatError(error)}
   }finally{
     if(activeTurn.value===id)activeTurn.value=undefined
     if(selected.value===owner)scrollToReply()
@@ -348,6 +396,7 @@ async function runFull(owner:number, turnId:number, serverId:string|undefined, r
     if(mounted&&run.epoch===campusEpoch.value) {
       const session=sessions.value.find(item=>item.id===owner)
       if(session) {
+        if(failure)session.contextUsage=undefined
         const optimistic=session.turns.find(turn=>turn.id===turnId)
         try {
           const serverConversation=session.serverId
@@ -372,13 +421,13 @@ async function runFull(owner:number, turnId:number, serverId:string|undefined, r
 async function retryTurn(turn:ChatTurn) {
   const session=chatSession.value
   if(dashscopeProbe.value||dashscopeLive.value||!session?.serverId||!turn.retryId||!turn.retryable||!canChat.value||activeTurn.value!==undefined||historyBusy.value)return
-  activeTurn.value=turn.id;historyError.value='';turn.error=undefined
+  activeTurn.value=turn.id;historyError.value='';turn.error=undefined;session.contextUsage=undefined
   try {await runFull(session.id,turn.id,session.serverId,{retryId:turn.retryId})}
   finally {if(activeTurn.value===turn.id)activeTurn.value=undefined}
 }
 
 function composerClick(event:MouseEvent){
-  if(!dashscopeDirect.value)return
+  if(!dashscopeDirect.value&&!guestChatReady.value)return
   event.preventDefault()
   if(event.button===0&&event.isTrusted)void sendTurn(undefined,event)
 }
@@ -492,12 +541,27 @@ onMounted(()=>{
     }
     const turn=session.turns.find(item=>item.id===run.turn)
     if(!turn)return
+    if(event.kind==='context_usage') {
+      if(!run.done)session.contextUsage=event.usage
+      return
+    }
+    if(run.guest) {
+      if(run.done)return
+      if(event.kind==='guest_status')turn.statusText=event.text
+      else if(event.kind==='delta'&&typeof event.text==='string') {
+        turn.reply={kind:'message',text:(turn.reply?.text??'')+event.text,simulation:false}
+      } else if(event.kind==='guest_result')run.guestFinal=event.result
+      else if(event.kind==='guest_done'&&run.guestFinal)finalizeGuest(run,turn,run.guestFinal)
+      if(run.owner===selected.value)scrollToReply()
+      return
+    }
+    if(event.kind==='guest_status'||event.kind==='guest_result'||event.kind==='guest_done')return
     if(!run.received&&event.kind!=='error'){run.received=true;turn.reply=undefined}
     const simulation=serviceMode.value==='synthetic-school'&&!dashscopeProbe.value&&!dashscopeLive.value
     if(event.kind==='campus_result') {
       turn.reply={kind:'tool',tool:'empty_classroom',text:turn.reply?.text??'',simulation,result:event.campusResult}
     } else if(event.kind==='regulation_cards') {
-      turn.reply={kind:'regulation',text:turn.reply?.text??'',simulation,cards:event.regulationCards,status:event.regulationsStatus}
+      turn.reply={kind:'regulation',text:turn.reply?.text??'',simulation,cards:event.regulationCards,status:event.regulationsStatus,highlights:event.answerHighlights}
     } else if(event.kind!=='error'&&typeof event.text==='string') {
       const text=event.kind==='replace'?event.text:(turn.reply?.text??'')+event.text
       turn.reply=turn.reply&&turn.reply.kind!=='message'?{...turn.reply,text}:{kind:'message',text,simulation}
@@ -614,8 +678,7 @@ onBeforeUnmount(()=>{
         </button>
         <div class="campus-chat-title"><Icon :name="routeIcon" :size="17" /><h1 v-if="!loginOpen">{{pageTitle}}</h1><span v-else>{{pageTitle}}</span></div>
         <div class="campus-chat-header-right">
-          <span v-if="!loginOpen&&dashscopeLive" class="campus-chat-connect" :title="dashscopeDirect?'仅发送当前消息':'发送前需要确认；校园资料检索未启用'">百炼已启用</span>
-          <span v-else-if="!loginOpen && serviceMode==='synthetic-school'" id="campus-chat-local-mode" class="campus-chat-connect"
+          <span v-if="!loginOpen && serviceMode==='synthetic-school'" id="campus-chat-local-mode" class="campus-chat-connect"
             :data-service-mode="serviceMode" title="仅使用合成数据，不访问真实学校">{{dashscopeProbe?'百炼连接测试':'模拟环境'}}</span>
           <span v-else-if="!loginOpen && connectionNotice" id="campus-chat-connection" class="campus-chat-connect"
             :data-connection="connection" role="status">{{connectionNotice}}</span>
@@ -624,6 +687,7 @@ onBeforeUnmount(()=>{
             <Icon name="calendar" :size="15" /><span>课表</span>
           </button>
           <CampusNotificationBell v-if="!loginOpen" :route-key="route.path" :requested-tab="browserInbox" @close="closeInbox" @sign-in="inboxLogin" />
+          <CampusDesktopSettings v-if="!loginOpen" />
           <DesktopWindowChrome />
         </div>
       </header>
@@ -643,42 +707,48 @@ onBeforeUnmount(()=>{
             <h2>向桂电校园提问</h2>
           </div>
           <div v-else class="campus-chat-thread">
-            <article v-for="turn in chatSession?.turns" :key="turn.id" class="campus-chat-turn">
+            <article v-for="turn in chatSession?.turns" :key="turn.id" class="campus-chat-turn" :aria-busy="activeTurn===turn.id">
               <p class="campus-chat-question" :data-desktop-motion-message="turn.id">{{turn.question}}</p>
               <div v-if="turn.reply" class="campus-chat-reply">
                 <span class="sr-only">{{dashscopeProbe?'百炼测试回复':turn.reply.simulation?'模拟回复':'校园回复'}}</span>
-                <p v-if="turn.reply.text" class="campus-chat-answer">{{turn.reply.text}}</p>
-                <div v-if="turn.reply.kind==='tool'" data-tool="empty_classroom">
-                  <MessageCampusResult :result="turn.reply.result" />
-                </div>
-                <div v-else-if="turn.reply.kind==='regulation'" class="campus-regulation-results" data-tool="campus_regulations">
-                  <p v-if="turn.reply.status==='partial'" class="campus-chat-answer">仅找到部分原文。</p>
-                  <RegulationEvidenceCard v-for="(card, i) in turn.reply.cards" :key="i" :card="card" />
-                </div>
+                <CampusRankedReply v-if="turn.reply.kind==='regulation' && turn.reply.cards.some(card=>card.rank_group==='primary')"
+                  :cards="turn.reply.cards" :interpretation="turn.reply.text" />
+                <template v-else>
+                  <CampusReplyBody v-if="turn.reply.text" :text="turn.reply.text" :highlights="turn.reply.kind==='regulation'&&activeTurn!==turn.id?turn.reply.highlights:undefined" />
+                  <div v-if="turn.reply.kind==='tool'" data-tool="empty_classroom">
+                    <MessageCampusResult :result="turn.reply.result" />
+                  </div>
+                  <p v-else-if="turn.reply.kind==='regulation'&&turn.reply.status==='partial'&&!turn.reply.text" class="campus-chat-answer">只找到部分原文。</p>
+                  <CampusSources v-if="turn.reply.kind==='regulation'&&activeTurn!==turn.id&&chatOpen&&turn.reply.cards.length" :cards="turn.reply.cards" />
+                </template>
               </div>
               <p v-else-if="turn.error" class="campus-chat-response-error" role="alert">{{turn.error}}</p>
-              <p v-else-if="activeTurn===turn.id" class="campus-chat-response-note" role="status">正在回复…</p>
+              <p v-else-if="activeTurn===turn.id" class="campus-chat-response-note" role="status">{{turn.statusText||'正在回复…'}}</p>
               <button v-if="turn.retryable&&canChat&&!dashscopeProbe&&!dashscopeLive" type="button" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
             </article>
           </div>
         </div>
 
         <footer class="campus-chat-dock">
-          <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="!dashscopeDirect&&sendTurn(undefined,$event)">
+          <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="!dashscopeDirect&&!guestChatReady&&sendTurn(undefined,$event)">
             <div class="campus-chat-field">
-              <textarea id="campus-chat-question" ref="composer" v-model="prompt" maxlength="400" rows="2"
+              <textarea id="campus-chat-question" ref="composer" v-model="prompt" :maxlength="promptLimit" rows="2"
                 placeholder=" " :disabled="!canChat" :aria-describedby="dashscopeDirect?'campus-direct-send-note':composerHint?'campus-chat-composer-hint':undefined" @keydown="composerKey" />
               <label for="campus-chat-question" class="campus-chat-field-label">输入问题</label>
             </div>
             <div class="campus-chat-composer-actions">
               <span v-if="prompt.length">{{prompt.length}} / 400</span>
+              <div class="campus-chat-composer-command">
+              <CampusContextMeter :key="selected" :usage="chatSession?.contextUsage"
+                :pending="activeTurn!==undefined&&chatSession?.turns.some(turn=>turn.id===activeTurn)===true" />
               <button v-if="runRef&&activeTurn!==undefined" type="button" :disabled="stopPending" @click="stopChat">停止</button>
-              <button id="campus-chat-send" data-desktop-motion="off" :type="dashscopeDirect?'button':'submit'" @click="composerClick" class="campus-chat-action" aria-label="发送消息"
+              <button id="campus-chat-send" data-desktop-motion="off" :type="dashscopeDirect||guestChatReady?'button':'submit'" @click="composerClick" class="campus-chat-action" aria-label="发送消息"
                 :disabled="!canChat||activeTurn!==undefined||historyBusy>0||!prompt.trim()||(dashscopeProbe&&(probeSent||prompt!==probeSentence))"><span id="campus-chat-send-motion" aria-hidden="true" class="campus-chat-send-motion"><Icon name="send" :size="19" /></span></button>
+              </div>
             </div>
           </form>
           <div id="campus-chat-scope" class="campus-chat-scope" :data-access="access">
-            <span v-if="dashscopeDirect" id="campus-direct-send-note">当前消息发送至阿里云百炼</span>
+            <span v-if="dashscopeDirect" id="campus-direct-send-note">公开校规解读会向阿里云百炼发送本条公开问题和最多三条原文。查询本人课表、通知或待办时，也会发送本轮所需的已授权结果以组织答复；公开追问或压缩时可附已核实的公开问答摘要，不发送整段聊天历史或账号凭据。</span>
             <span v-if="composerHint" id="campus-chat-composer-hint" role="status">{{composerHint}}</span>
             <button v-if="access==='guest'" id="campus-chat-guest-login" type="button" :disabled="accountBusy"
               @click="account">{{connection==='expired'?'重新登录':'校园登录'}}</button>
@@ -688,7 +758,7 @@ onBeforeUnmount(()=>{
       </div>
       <div v-if="!chatOpen" class="campus-nested-route">
         <RouterView v-slot="{ Component }">
-          <component :is="Component" :key="route.name" v-bind="route.name==='campus-profile'?{sessionCount:sessions.length}:{}" @sign-in="openLogin" />
+          <component :is="Component" :key="route.name" @sign-in="openLogin" />
         </RouterView>
       </div>
       </div>
@@ -698,7 +768,7 @@ onBeforeUnmount(()=>{
       <dialog v-if="!dashscopeDirect" ref="consentDialog" class="campus-consent" aria-labelledby="campus-consent-title"
         aria-describedby="campus-consent-description" @cancel.prevent="editConsent">
         <h2 id="campus-consent-title">确认发送到阿里云百炼</h2>
-        <p id="campus-consent-description">只发送下方这条问题，不发送历史、附件或校园账户资料。每条问题独立回答，校园资料检索未启用。请不要填写账号、验证码或其他个人信息。</p>
+        <p id="campus-consent-description">公开解读会发送本条公开问题与相关校规原文；查询本人校园事务时，发送本轮所需的已授权工具结果和读取状态以组织答复。公开追问或压缩时可附已核实的公开问答摘要。不会发送账号、验证码、登录凭据或整段聊天历史。</p>
         <blockquote class="campus-consent-question">{{pendingConsent?.text}}</blockquote>
         <div class="campus-consent-actions">
           <AppButton autofocus @click="editConsent">返回编辑</AppButton>

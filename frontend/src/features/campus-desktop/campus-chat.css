@@ -110,6 +110,7 @@
 .campus-chat-field textarea:focus + .campus-chat-field-label{color:var(--accent-ink)}
 @media(prefers-reduced-motion:reduce){.campus-chat-field-label{transition:none}}
 .campus-chat-composer-actions{display:grid;justify-items:end;gap:4px;flex:none;font-size:var(--fs-caption);color:var(--text-muted)}
+.campus-chat-composer-command{display:flex;gap:4px;align-items:center}
 .campus-chat-action{width:38px;height:38px;display:grid;place-items:center;border:0;border-radius:50%;color:var(--text-on-accent);background:var(--accent);cursor:pointer}
 .campus-chat-action:disabled,.campus-chat-new:disabled{opacity:.45;cursor:not-allowed}
 .campus-chat-shell button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

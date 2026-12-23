@@ -20,6 +20,7 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _NAME = "GUET-Campus-Gate-096"  # Stable app/data identity across package upgrades.
+_REQUIRE_SHARED_MODELS = False  # Set by the model-free packaging stage.
 
 
 def private_folder(folder):
@@ -145,7 +146,7 @@ def database(package, state):
             pg([pg_ctl,"stop","-D",data,"-m","fast","-w","-t","20"],ok=False)
 
 
-def ready_application(backend, demo):
+def ready_application(backend, demo, *, sai_check=False):
     queue = Queue()
     Thread(target=lambda: queue.put(backend.stdout.readline()), daemon=True).start()
     item = json.loads(queue.get(timeout=50) or "{}")
@@ -162,7 +163,7 @@ def ready_application(backend, demo):
     with opener.open(origin+"/api/desktop/health",timeout=5) as res:
         expected={"status":"ok","service":"guet-full-desktop-v1","mode":mode,
                   "rag":True,"school_auth":True,"schedule":True,"model":True}
-        if not demo:
+        if not demo or sai_check:
             expected.update(dashscope_live=True, dashscope_direct_send=True,
                             model_live=True, model_provider="dashscope")
         if json.load(res)!=expected:
@@ -180,17 +181,23 @@ def ready_application(backend, demo):
     return origin, cert
 
 
-def run(package, state, verify, *, demo=False):
+def run(package, state, verify, *, demo=False, sai_check=False):
     exe = package / "win-unpacked" / (_NAME + ".exe")
     api = Path(__file__).resolve().with_name("campus_full_local.py")
     with (exe.parent / "resources" / "BUILD-INFO.json").open(encoding="utf-8") as file:
         stamp=json.load(file)
-    if not exe.is_file() or stamp.get("version")!="0.9.7" or stamp.get("variant")!="campus-rag-097-local":
+    if not exe.is_file() or stamp.get("version")!="0.9.18" or stamp.get("variant")!="campus-rag-0918-local":
         raise RuntimeError("desktop_package_version_mismatch")
+    shared = stamp.get("regulations_models")
+    if _REQUIRE_SHARED_MODELS or shared is not None:
+        sys.path.insert(0, str(api.parent))  # -I deliberately excludes the entry directory.
+        from shared_regulations_models import stamp as shared_model_stamp
+        if shared != shared_model_stamp():
+            raise RuntimeError("shared_model_manifest_mismatch")
     service_root = api.parents[2]
     sys.path.insert(0, str(service_root / "backend"))
     provider = {}
-    if not demo:
+    if not demo or sai_check:
         from llm.dashscope_connection import ENV_KEY, KEY_FILE, read_key
         # Transfer no other private environment variables; the desktop never receives the key.
         provider[ENV_KEY] = read_key(service_root/"deploy/llm-api.json", os.environ.pop(ENV_KEY,None), KEY_FILE)
@@ -199,9 +206,16 @@ def run(package, state, verify, *, demo=False):
                    "PATHEXT", "PROGRAMDATA", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "USERNAME",
                    "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE"}
         clean_env = {k:v for k,v in os.environ.items() if k.upper() in allowed}
+        guest_token=token_hex(32) if not demo or sai_check else ""
         server_env = {**clean_env, **provider}
+        if guest_token:
+            server_env["GUET_CAMPUS_GUEST_CLOUD_TOKEN"]=guest_token
         options = (["--synthetic-test", "--minutes", "120"] if demo else
                    ["--keep-while-parent", "--dashscope-live", "--dashscope-direct-send"])
+        if sai_check:
+            options += ["--dashscope-sai-check","--dashscope-direct-send"]
+        if shared is not None:
+            options.append("--shared-regulation-models")
         assets = package / "runtime" / "regulations"
         deps = package / "runtime" / "rag-deps"
         backend = subprocess.Popen([sys.executable,"-I","-B",str(api),"--pg-config",str(spec),
@@ -213,26 +227,66 @@ def run(package, state, verify, *, demo=False):
         for name in provider:
             server_env.pop(name, None)
         provider.clear()
+        server_env.pop("GUET_CAMPUS_GUEST_CLOUD_TOKEN",None)
         try:
             try:
-                origin, ca = ready_application(backend, demo)
+                origin, ca = ready_application(backend, demo,sai_check=sai_check)
             except Exception:
                 if backend.poll() is not None:
-                    match = re.fullmatch(r"GUET_FULL_LOCAL_STARTUP_FAILED (dashscope_[a-z_]{1,52})\s*",
+                    match = re.fullmatch(r"GUET_FULL_LOCAL_STARTUP_FAILED ((?:dashscope|shared_model)_[a-z_]{1,52})\s*",
                                          backend.stderr.readline(120))
                     if match:
                         raise RuntimeError(match[1]) from None
                 raise
-            print("GUET_CAMPUS_097_READY TLS=verified DB=PostgreSQL model="
-                  + ("synthetic school=synthetic" if demo else "live send=direct classroom=off")
-                  + " RAG=local SMTP=off", flush=True)
+            print("GUET_CAMPUS_0918_READY TLS=verified DB=PostgreSQL model="
+                  + ("live SAI=two-synthetic-checks" if sai_check else
+                     "synthetic school=synthetic" if demo else "live SAI=public-and-authorized-results send=direct classroom=off")
+                  + " RAG=local SMTP=off" + (" models=shared-verified" if shared is not None else ""), flush=True)
             if not verify:
                 clean_env.update(GUET_CAMPUS_SERVICE_ORIGIN=origin,
                                  GUET_CAMPUS_EXPECT_MODE="synthetic-school" if demo else "real-school",
                                  GUET_CAMPUS_FULL_BACKEND="1", GUET_CAMPUS_LOCAL_REGULATIONS="1", NODE_EXTRA_CA_CERTS=str(ca), NO_PROXY="127.0.0.1")
-                if not demo:
+                if not demo or sai_check:
                     clean_env.update(GUET_CAMPUS_DASHSCOPE_LIVE="1", GUET_CAMPUS_DASHSCOPE_DIRECT_SEND="1")
-                subprocess.run([str(exe)],cwd=exe.parent,env=clean_env,check=True)
+                if guest_token:
+                    clean_env["GUET_CAMPUS_GUEST_CLOUD_TOKEN"]=guest_token
+                if sai_check:
+                    clean_env.update(GUET_CAMPUS_QA_BACKGROUND="1", GUET_CAMPUS_SAI_NATIVE_CHECK="1",
+                                     GUET_CAMPUS_SAI_QA_STATE=str(state))
+                try:
+                    subprocess.run([str(exe)],cwd=exe.parent,env=clean_env,check=True,
+                                   timeout=150 if sai_check else None)
+                except subprocess.SubprocessError:
+                    trace=state/"sai-native-stage.txt"
+                    if sai_check and trace.is_file():
+                        print(json.dumps({"synthetic_stage":trace.read_text(encoding="utf-8")[-1500:]}),file=sys.stderr,flush=True)
+                    raise
+                if sai_check:
+                    proof=state/"sai-native-proof.json"
+                    if not proof.is_file():
+                        trace=state/"sai-native-stage.txt"
+                        if trace.is_file():
+                            print(json.dumps({"synthetic_stage":trace.read_text(encoding="utf-8")[-1500:]}),file=sys.stderr,flush=True)
+                        raise RuntimeError("sai_native_proof_missing")
+                    row=json.loads(proof.read_text(encoding="utf-8"))
+                    print(json.dumps(row),flush=True)
+                    if not all(row.get(x) is True for x in ("computed_locally","blocked_mixed","signed_calculation")):
+                        raise RuntimeError("synthetic_application_boundary_not_verified")
+                    checks=[]
+                    for outcome in ("ok","insufficient"):
+                        receipt=Queue()
+                        Thread(target=lambda: receipt.put(backend.stdout.readline()),daemon=True).start()
+                        line=receipt.get(timeout=8)
+                        if not line or not line.startswith('{'):
+                            raise RuntimeError("sai_provider_receipt_missing")
+                        obs=json.loads(line)
+                        print(json.dumps(obs),flush=True)
+                        if obs.get("kind")!="sai_public_check" or obs.get("outcome")!=outcome:
+                            raise RuntimeError("sai_provider_receipt_not_ok")
+                        checks.append(obs)
+                    proof_path=package/"SAI-VERIFIED.json"
+                    write_config(proof_path,{"version":"0.9.18","native":row,"provider":checks[0],
+                                             "provider_checks":checks})
         finally:
             if backend.poll() is None:
                 backend.terminate()
@@ -243,15 +297,18 @@ def main():
     p=ArgumentParser(description=__doc__)
     p.add_argument("--verify-only",action="store_true")
     p.add_argument("--synthetic-classroom-demo",action="store_true")
+    p.add_argument("--sai-demo-check",action="store_true")
     o=p.parse_args()
     package=Path(__file__).resolve().parents[4]
     if os.name!="nt":
         raise RuntimeError("desktop_requires_windows")
-    if o.verify_only or o.synthetic_classroom_demo:
+    if o.verify_only and o.sai_demo_check:
+        p.error("SAI verification requires the synthetic desktop window")
+    if o.verify_only or o.synthetic_classroom_demo or o.sai_demo_check:
         with TemporaryDirectory(prefix="guet-campus-gate-096-") as temp:
             owned=Path(temp)/"database-state"
             private_folder(owned)
-            run(package,owned,o.verify_only,demo=o.synthetic_classroom_demo)
+            run(package,owned,o.verify_only,demo=o.synthetic_classroom_demo or o.sai_demo_check,sai_check=o.sai_demo_check)
     else:
         root=Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
         state=root/(_NAME+"-Data")
@@ -263,9 +320,9 @@ if __name__=="__main__":
     try:
         main()
     except ModuleNotFoundError as err:
-        print("GUET_CAMPUS_097_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
+        print("GUET_CAMPUS_0918_RUNTIME_DEPENDENCY " + str(err.name),file=sys.stderr)
         raise SystemExit(1) from None
     except Exception as err:
         reason = str(err) if type(err) is RuntimeError and re.fullmatch(r"[a-z0-9_]{1,72}",str(err)) else type(err).__name__
-        print("GUET_CAMPUS_097_START_FAILED " + reason,file=sys.stderr)
+        print("GUET_CAMPUS_0918_START_FAILED " + reason,file=sys.stderr)
         raise SystemExit(1) from None

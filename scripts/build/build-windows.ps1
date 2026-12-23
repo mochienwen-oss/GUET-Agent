@@ -78,7 +78,7 @@ try {
     [void](New-Item -Path $licenses -ItemType Directory)
     Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $licenses 'THIRD_PARTY_NOTICES.md')
     Invoke-Required 'Collect frontend dependency licenses' $Python @((Join-Path $packaging 'windows/release_files.py'),'licenses',$root,$licenses)
-    $buildInfo = [ordered]@{ version=$Version; commit=$revision; tree=$tree; architecture='x64'; development=[bool]$Development; signed=$false; variant='campus-rag-097-local'; local_host=$false; loopback_only=$true; fixture_server_bundled=$false; deployment_config_bundled=$false; rag=$false; delivery=$(if($Unpacked){'portable'}else{'setup'}) }
+    $buildInfo = [ordered]@{ version=$Version; commit=$revision; tree=$tree; architecture='x64'; development=[bool]$Development; signed=$false; variant='campus-rag-098-local'; local_host=$false; loopback_only=$true; fixture_server_bundled=$false; deployment_config_bundled=$false; rag=$false; delivery=$(if($Unpacked){'portable'}else{'setup'}) }
     [IO.File]::WriteAllText((Join-Path $stage 'BUILD-INFO.json'),($buildInfo | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
     Push-Location -LiteralPath $desktop
     try {

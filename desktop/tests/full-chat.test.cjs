@@ -72,6 +72,23 @@ test("does not start unconfigured model or count a stream without commit receipt
     assert.equal(f.calls.some(c=>c.path==="/api/chat"),opts.model!==false);
   }
 });
+test("context usage IPC publishes only numeric counts and known labels without disrupting a reply",async()=>{
+  const frame={type:"context_usage",scope:"local_history",mode:"estimated",used_tokens:130000,max_tokens:258000,
+    compression_threshold_tokens:206400,target_tokens:167700,compressed:true,compression_status:"committed",
+    compression_round:2,public_compression_round:1,public_compression_status:"committed",
+    raw_public_history:"not a telemetry field",system_message:"do not forward",breakdown:{system:5,tools:0,recent:123000,
+      summary:9,retrieval:12,question:20,output_reserve:4096,password:"do not forward"}};
+  const malformed={...frame,max_tokens:0};
+  const frames=[malformed,frame,{content:"reply"},{message_id:51}]
+    .map(value=>"data: "+JSON.stringify(value)+"\n\n").join("")+"data: [DONE]\n\n";
+  const f=setup({frames});await f.login();
+  const [row]=await f.client.conversationList({});
+  const streamId="abcdefghijklmnop",seen=[];
+  assert.deepEqual(await f.client.request("chatStream",{id:row.id,text:"fixture",streamId},v=>seen.push(v)),{saved:true});
+  const {type,system_message,raw_public_history,...usage}=frame;
+  const {password,...breakdown}=usage.breakdown;
+  assert.deepEqual(seen,[{streamId,kind:"context_usage",usage:{...usage,breakdown}},{streamId,kind:"delta",text:"reply"}]);
+});
 test("incremental UTF-8 and multiline SSE decode without concatenating distinct events",async()=>{
   const source=':keep\r\ndata: {\r\ndata: "content":"\u6d4b\u8bd5\ud83c\udf0a"}\r\n\r\ndata: [DONE]\r\n\r\n';
   const stream=new ReadableStream({start(c){for(const b of Buffer.from(source))c.enqueue(Uint8Array.of(b));c.close();}});
@@ -212,7 +229,7 @@ test("public evidence survives stream and history with exact code-point offsets"
   const text="开🌊头\n| 表头 | 原文 |";
   const receipt={message_id:51};
   const card={title:"学校规定",text,section_path:["第一章","第三条"],
-    doc_id:"opaque-only-server",source_file:"X:/private/never-emit",source_url:"https://fixture.invalid",
+    rank_group:"primary",doc_id:"opaque-only-server",source_file:"X:/private/never-emit",source_url:"https://fixture.invalid",
     highlights:[{start:1,end:2,text:"🌊",page:4},{start:6,end:8,text:"表头"}]};
   const data={regulations_status:"ok",reason:"partial_source_subsections",regulation_cards:[card]};
   const frames=[{content:"status hint"},data,receipt].map(x=>"data: "+JSON.stringify(x)+"\n\n").join("")+"data: [DONE]\n\n";
@@ -220,7 +237,7 @@ test("public evidence survives stream and history with exact code-point offsets"
   const f=setup({frames,messages});await f.login();
   const [row]=await f.client.conversationList({});
   const seen=[],streamId="abcdefghijklmnop";
-  const projected={title:card.title,text,heading_path:card.section_path,
+  const projected={title:card.title,text,heading_path:card.section_path,rank_group:"primary",
     highlights:[{start:1,end:2,text:"🌊"},{start:6,end:8,text:"表头"}]};
   assert.deepEqual(await f.client.request("chatStream",{id:row.id,text:"fixture",streamId},x=>seen.push(x)),{saved:true});
   assert.deepEqual(seen,[{streamId,kind:"delta",text:"status hint"},{streamId,kind:"regulation_cards",regulationsStatus:"partial",regulationCards:[projected]}]);
@@ -261,4 +278,39 @@ test("rejects malformed, repeated and post-receipt regulations frames",async()=>
     await assert.rejects(f.client.request("chatStream",{id:row.id,text:"fixture",streamId:"abcdefghijklmnop"},()=>{}),
       {code:"invalid_service_response"});
   }
+});
+
+test("signed-in regulation events expose only exact Unicode answer highlights",async()=>{
+  const answer="A𠀀 B";
+  for(const [highlights,expected] of [
+    [[{start:1,end:2,text:"𠀀",page:2}],[{start:1,end:2,text:"𠀀"}]],
+    [[{start:1,end:2,text:"wrong"}],undefined],
+  ]){
+    const data={regulations_status:"not_found",regulation_cards:[],answer_highlights:highlights};
+    const frames=[{content:answer},data,{message_id:51}].map(x=>"data: "+JSON.stringify(x)+"\n\n").join("")+"data: [DONE]\n\n";
+    const f=setup({frames});
+    await f.login();
+    const [row]=await f.client.conversationList({});
+    const seen=[];
+    await f.client.request("chatStream",{id:row.id,text:"fixture",streamId:"abcdefghijklmnop"},event=>seen.push(event));
+    assert.deepEqual(seen.find(event=>event.kind==="regulation_cards").answerHighlights,expected);
+  }
+});
+
+test("signed-in history restores only exact assistant evidence answer highlights",async()=>{
+  const content="A"+String.fromCodePoint(0x20000)+" B";
+  const exact=[{start:1,end:2,text:String.fromCodePoint(0x20000),privateExtra:"strip"}];
+  const evidence={regulations_status:"ok",regulation_cards:[{title:"Policy",text:content,heading_path:[]}]};
+  const messages=[
+    {id:50,role:"user",content,...evidence,answer_highlights:exact},
+    {id:51,role:"assistant",content,...evidence,answer_highlights:exact},
+    {id:52,role:"assistant",content,...evidence,answer_highlights:[{start:1,end:2,text:"wrong"}]},
+    {id:53,role:"assistant",content,answer_highlights:exact},
+  ];
+  const f=setup({messages});await f.login();
+  const [row]=await f.client.conversationList({});
+  const restored=await f.client.conversationMessages({id:row.id});
+  assert.deepEqual(restored.map(x=>x.answerHighlights),[undefined,[{start:1,end:2,text:String.fromCodePoint(0x20000)}],undefined,undefined]);
+  assert.equal(restored[1].content,content);
+  assert.equal(restored[1].regulationCards[0].text,content);
 });

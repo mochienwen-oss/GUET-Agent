@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 from agent.orchestration import chat_skills, model_tasks
 from agent.orchestration import graph as agent_graph
 from campus.classroom_dialog import ClassroomTurn, remember_pending, take_pending
+from conversations import campus_context
+from conversations.access import owned_conversation as _get_conv
 from campus.classroom_intent import classify_classroom_intent
 from agent.runtime import context_builder, cost_budget
 from agent.runtime.tools import results as tool_results
@@ -53,15 +55,6 @@ def _conv_dict(c: Conversation) -> dict:
     }
 
 
-def _get_conv(db: Session, user: User, conversation_id: int) -> Conversation:
-    c = (db.query(Conversation)
-         .filter(Conversation.id == conversation_id, Conversation.user_id == user.id)
-         .first())
-    if not c:
-        raise ApiError(404, "会话不存在")
-    return c
-
-
 async def _auto_title(conversation_id: int, question: str, placeholder: str,
                       enabled: bool) -> str:
     """首答定稿后，让模型给会话起一个短标题并落库；没做成则返回空串。"""
@@ -91,12 +84,10 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
     desktop = getattr(request.app.state, 'desktop_full', None)
     live = desktop.dashscope_live if desktop is not None else None
     if desktop is not None:
-        if not desktop.synthetic and live is None:
-            raise ApiError(503, 'campus_model_unavailable')
         if body.attachments or body.skill or len(body.message) > 400:
             raise ApiError(422, 'invalid_request')
     probe = desktop.dashscope_probe if desktop is not None else None
-    direct = live is not None and desktop.dashscope_direct_send
+    direct = desktop is not None and desktop.dashscope_direct_send
     if not direct and "intentional_desktop_send" in body.model_fields_set:
         raise ApiError(422, "direct_desktop_send_not_enabled")
     if live is not None:
@@ -111,7 +102,11 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
         if body.retry_message_id is not None or body.model_extra:
             raise ApiError(422, '请提交一条新的独立问题。')
         # Before storing anything or starting SSE, so blocked pasted data stays in the draft.
-        scan_approved_text(body.message, identity=(user.username, user.name))
+        scan_text = None
+        if not desktop.synthetic:
+            from conversations.campus_router import for_request_privacy_scan
+            scan_text = for_request_privacy_scan(body.message)
+        scan_approved_text(body.message, identity=(user.username, user.name), local_numeric_scan=scan_text)
     if probe:
         from llm.dashscope_probe import FIXTURE, QUESTION
         if user.username != FIXTURE or body.message != QUESTION or body.retry_message_id is not None:
@@ -136,7 +131,13 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
         return _chat(body, user, db, lease,
                      session_token=getattr(request.state, 'sai_session_token', ''),
                      desktop_local=desktop is not None, dashscope_probe=probe is not None,
-                     dashscope_live=live, synthetic_school=bool(desktop and desktop.synthetic))
+                     dashscope_live=live, synthetic_school=bool(desktop and desktop.synthetic),
+                     local_context_summarizer=(getattr(request.app.state, 'desktop_local_summarizer', None)
+                                               if desktop is not None and not probe else None),
+                     desktop_services=(
+                         getattr(request.app.state, 'desktop_chat_course', None),
+                         getattr(request.app.state, 'desktop_chat_alerts', None), request,
+                     ) if desktop is not None and not probe else None)
     except BaseException:
         if lease:
             lease.close()
@@ -144,10 +145,14 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
 
 
 def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashscope_probe=False,
-          dashscope_live=None, synthetic_school=False):
+          dashscope_live=None, synthetic_school=False, desktop_services=None, local_context_summarizer=None):
     conv = _get_conv(db, user, body.conversation_id)
     conversation_id, owner_id = conv.id, user.id
     school_account = user.role == 'user' and user.auth_source == 'school'
+    # The DB session is closed before streaming; carry only already-authenticated identity fields.
+    from types import SimpleNamespace
+    school_viewer = SimpleNamespace(id=owner_id, role=user.role, auth_source=user.auth_source)
+    cloud_identity = (user.username,user.name)
     file_ids = body.attachments or []
     user_message_id = replacement_id = None
     selected_skill = body.skill
@@ -184,6 +189,26 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
     previous_intent = previous_meta.get('intent') or previous_meta.get('skill')
     previous_answer = next((item for item in recent
                             if item.role == 'assistant' and previous_prompt and item.id > previous_prompt.id), None)
+    active_task = (campus_context.active_card(previous_answer.answer_json, token=session_token,
+                   owner=owner_id, conversation=conversation_id, source_id=previous_prompt.id)
+                   if school_account and previous_prompt and previous_answer and recent[0].id == previous_answer.id
+                   and user_message_id is None else None)
+    from agent.orchestration.campus_parameter_flow import campus_today
+    business_question = campus_context.query_after_switch(question)
+    local_routing = desktop_local and not synthetic_school and not dashscope_probe
+    from conversations import campus_router
+    local_plan = campus_router.plan(question, active_task) if local_routing else campus_router.Plan()
+    if local_routing and business_question != question and local_plan == campus_router.Plan():
+        local_plan = campus_router.plan(business_question, active_task)
+    from conversations import public_campus
+    policy_gate = public_campus.gate(business_question, local_plan) if local_routing else None
+    if policy_gate and policy_gate.public_part:
+        # Only an independently requested public clause survives. A negated
+        # private clause cannot launch a service or enter a retrieval query.
+        business_question=policy_gate.public_part
+        local_plan=campus_router.Plan()
+    elif local_plan.question:
+        business_question = local_plan.question
     has_table = bool(file_ids) or any(
         ref.get('filename', '').lower().endswith(('.xlsx', '.csv'))
         for item in recent for ref in (item.files or []))
@@ -194,18 +219,27 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
         (synthetic_school and dashscope_live is None and not dashscope_probe))
     pending = (take_pending(session_token, owner_id, conversation_id, recent[0].id if recent else None)
                if may_query_classroom and body.retry_message_id is None else None)
-    classroom_kind = classify_classroom_intent(question, has_owned_pending=pending is not None)
+    classroom_kind = classify_classroom_intent(business_question, has_owned_pending=pending is not None)
     classroom = None
     if body.retry_message_id is not None and (classroom_kind != "none" or
                                              retry_intent in {"classroom", "classroom_clarify", "classroom_document"}):
         raise ApiError(409, "classroom_send_new_request")
 
-    direct_intent = chat_skills.match_intent(question, has_table=has_table)
+    legacy_intent = chat_skills.match_intent(business_question, has_table=has_table)
+    if local_routing and legacy_intent in {"schedule", "campus_alerts"}:
+        legacy_intent = None  # Only the strict local request matcher can select private reads.
+    direct_intent = local_plan.intent or legacy_intent
+    schedule_question = (campus_context.schedule_followup(active_task, business_question)
+                         if not local_routing and direct_intent is None and business_question == question else None)
+    if schedule_question:
+        direct_intent = "schedule"
+    if desktop_services and direct_intent in {None, "conversation"} and campus_context.is_portal_read(business_question):
+        direct_intent = "campus_alerts"
     # A quoted/negated/meta mention must not fall through to the old substring rule.
     if direct_intent == "classroom":
         direct_intent = "conversation"
     # A previous completed classroom search never authorizes interpreting a bare date.
-    follow_up = None if direct_intent or previous_intent in {"classroom", "classroom_clarify", "classroom_document"} else (
+    follow_up = None if local_routing or direct_intent or previous_intent in {"classroom", "classroom_clarify", "classroom_document"} else (
         chat_skills.follow_up_intent(question, previous_intent))
     format_reply = chat_skills.requested_format(question) if previous_intent == 'clarify' else None
     intent = 'conversation' if dashscope_probe else (retry_intent or direct_intent or format_reply or follow_up or
@@ -229,6 +263,16 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                 intent = "classroom"
             elif classroom_kind == "clarify":
                 intent = "classroom_clarify"
+    task_day = campus_today() if school_account else None
+    read_plan = assisted_read_plan = composite_read = None
+    if local_routing and desktop_services and task_day is not None:
+        from conversations.business_plan import compile_reads, assisted_candidate, partition_public_read
+        compiled=compile_reads(question,active_task,task_day)
+        if compiled and (len(compiled.tasks)>1 or local_plan.intent is None or policy_gate.kind!="read"):
+            read_plan=compiled
+        elif compiled is None:
+            composite_read=partition_public_read(question,active_task,task_day) if not file_ids else None
+            if composite_read is None and dashscope_live is not None:assisted_read_plan=assisted_candidate(question,active_task,task_day)
     if may_query_classroom and (document_classroom or classroom_kind in {"query", "follow_up"}) and not file_ids:
         from agent.orchestration.campus_parameter_flow import campus_today
         def require_same_school():
@@ -251,10 +295,30 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
 
     classroom_clarification = "\u4f60\u662f\u8981\u67e5\u8be2\u7a7a\u6559\u5ba4\u5417\uff1f\u8bf7\u660e\u786e\u67e5\u8be2\u65e5\u671f\u548c\u8282\u6b21\uff0c\u4ee5\u53ca\u9700\u8981\u7684\u7b5b\u9009\u6761\u4ef6\u3002"
     live_refusal = None
-    if dashscope_live is not None:
-        from llm.dashscope_live import local_reply
+    local_context_reply = None
+    if desktop_local and not synthetic_school and not dashscope_probe:
+        if business_question == question:
+            local_context_reply = campus_context.policy_edition_followup(active_task, question)
+            if local_context_reply is None and campus_context.vague_business_followup(question, active_task):
+                local_context_reply = campus_context.CLARIFY_SCOPE
+        if local_plan.stored_day is not None and (task_day is None or task_day.isoformat() != local_plan.stored_day):
+            local_context_reply = "\u521a\u624d\u7684\u65e5\u671f\u9700\u8981\u91cd\u65b0\u786e\u8ba4\u3002\u4f60\u8981\u67e5\u54ea\u5929\u7684\u5168\u5929\u8bfe\u8868\uff1f"
+        elif policy_gate.kind not in {"read", "lookup", "hint"}:
+            local_context_reply = public_campus.signed_boundary(policy_gate)
+        elif intent in {"classroom", "classroom_clarify"} and policy_gate.kind != "lookup":
+            local_context_reply = "\u5f53\u524d\u684c\u9762\u7248\u672a\u5f00\u901a\u7a7a\u6559\u5ba4\u5b9e\u65f6\u67e5\u8be2\uff0c\u8fd9\u6b21\u6ca1\u6709\u67e5\u8be2\u6559\u52a1\u7cfb\u7edf\u3002"
+        elif intent in {"campus_email", "test_email"}:
+            local_context_reply = "\u5f53\u524d\u804a\u5929\u4e0d\u53d1\u9001\u90ae\u4ef6\uff0c\u8fd9\u6b21\u6ca1\u6709\u53d1\u9001\u3002"
+    if dashscope_live is not None or local_routing:
+        from llm.dashscope_live import LOCAL_REPLY, local_reply
         live_refusal = (classroom_clarification if intent == "classroom_clarify"
-                        else local_reply(question, intent, previous_intent))
+                        else campus_context.desktop_reply(business_question, intent)
+                        if desktop_local and not synthetic_school else None)
+        if live_refusal is None:
+            live_refusal = local_reply(question, intent, previous_intent)
+            if desktop_local and not synthetic_school and live_refusal == LOCAL_REPLY:
+                live_refusal = ("这项校务咨询未外发给模型。查校规请说出规定名称或事项；"
+                                "查个人课表请用侧栏，查通知或教学待办请用右上角铃铛。")
     if intent == 'test_email' and body.retry_message_id is not None:
         raise ApiError(409, "重新生成不会再次发送测试邮件，请发送一条新的测试指令")
     if intent == 'campus_email' and body.retry_message_id is not None:
@@ -305,15 +369,16 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
             after_id = max(after_id, covered_id(owner_id, conversation_id))
         except Exception:
             pass
-    history = [] if campus_parameter_turn else context_store.recent_history(
+    tracks_desktop_context = desktop_local and not dashscope_probe and school_account and bool(session_token)
+    history = [] if (campus_parameter_turn or (tracks_desktop_context and not synthetic_school)) else context_store.recent_history(
         db, conversation_id, after_id=after_id, before_id=user_message_id)
     if persistent_memory:
         from memory.history import history as prepare_history, _tokens
-        from agent.orchestration.tools.catalog import schemas
         from llm.llm_api_config import get_api_config
         from agent.orchestration.model_tasks import SYSTEM_PROMPT
-        # Reserve room for trusted instructions, schemas, recalled memory and the response.
-        reserve = (_tokens(SYSTEM_PROMPT) + _tokens(json.dumps(schemas(include_server_only=False), ensure_ascii=False))
+        # Stage-specific schemas are counted at dispatch, not during history loading.
+        from llm.campus_prompt import AGENT_TOOL_POLICY
+        reserve = (_tokens(SYSTEM_PROMPT) + _tokens(AGENT_TOOL_POLICY)
                    + settings.memory_recall_token_budget + get_api_config().tasks['planning'].max_output_tokens)
         history = prepare_history(history, question, owner_id, conversation_id, reserve_tokens=reserve)
     else:
@@ -347,28 +412,248 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
         current_ppt = None
         campus_result = None
         pending_reply = None
+        task_intent = None
+        completed_read = None
+        task_outcome = None
+        usage_mode = "local"
+        desktop_window = None
+        native_observation = None
+        public_proof = public_checkpoint = None
+        desktop_rows = []
+        from time import time as _now
+
+        def _prepare_desktop_context():
+            nonlocal desktop_rows
+            from database.db import SessionLocal
+            from conversations import desktop_context
+
+            with SessionLocal() as session:
+                records = (session.query(Message.id, Message.role, Message.content, Message.answer_json)
+                           .join(Conversation, Conversation.id == Message.conversation_id)
+                           .filter(Conversation.id == conversation_id, Conversation.user_id == owner_id,
+                                   Message.id < user_message_id).order_by(Message.id).all())
+            seal = desktop_context.scope(owner_id, conversation_id, session_token)
+            rows = desktop_context.signed_history(
+                ({"id": row.id, "role": row.role, "content": row.content, "meta": row.answer_json}
+                 for row in records), seal)
+            desktop_rows = rows
+            return desktop_context.prepare(rows, question, seal,
+                tool_pairs=desktop_context.native_pairs(rows,seal,current_intent),now=int(_now()),
+                local_summarizer=local_context_summarizer,
+            )
 
         async def _delta_source():
             nonlocal agent_done, agent_answer, terminal_reply, memory_eligible, current_intent, current_ppt
-            nonlocal campus_result, pending_reply
-            if desktop_local and settings.regulations_snapshot_path:
-                from knowledge.regulations.desktop_turn import answer_regulation_turn, should_check_regulations
-
-                if should_check_regulations(question, current_intent, previous_intent):
+            nonlocal campus_result, pending_reply, task_intent, task_outcome, usage_mode, native_observation
+            nonlocal public_proof, public_checkpoint, completed_read
+            explicitly_sent=(body.intentional_desktop_send is True or body.outbound_consent is True) and not attachment_refs
+            selected_plan=read_plan
+            if selected_plan is None and assisted_read_plan is not None and explicitly_sent:
+                resolve=getattr(dashscope_live,"resolve_school_plan",None)
+                if assisted_read_plan.mentions and callable(resolve):
+                    selected_plan=await resolve(assisted_read_plan)
+                if selected_plan is None:
+                    terminal_reply=agent_done=True
+                    message="没有核实要读取的项目和条件，本轮未读取校园记录。请分开说明要查的项目。"
+                    agent_answer={'status':'answer','text':message,'contexts':[]}
+                    yield ('delta',message)
+                    return
+            async def compose_items(items):
+                result="\n\n".join(v[1] for v in items)
+                compose=getattr(dashscope_live,"organize_school_reads",None)
+                if callable(compose) and explicitly_sent:
+                    req=desktop_services[2]
+                    req.app.state.desktop_school_token(req,school_viewer)
+                    generated=await compose(items,cloud_identity)
+                    check_cancelled()
+                    req.app.state.desktop_school_token(req,school_viewer)
+                    return generated or result
+                return result
+            if composite_read is not None and desktop_services and school_account and session_token and not attachment_refs:
+                from knowledge.regulations.desktop_turn import PublicReply
+                from conversations.business_plan import run_reads
+                course,alerts,req=desktop_services;steps=[];blocks=[];public_result=None
+                def assert_owner():req.app.state.desktop_school_token(req,school_viewer)
+                for segment in (composite_read.before,composite_read.public_question,composite_read.after):
+                    check_cancelled();assert_owner()
+                    if isinstance(segment,str):
+                        turn=await run_sync(lambda:PublicReply.lookup(segment))
+                        public_result=turn.display()
+                        if explicitly_sent and turn.has_ranked_evidence and callable(getattr(dashscope_live,"interpret_public",None)):
+                            from llm.dashscope_live import scan_approved_text
+                            try:scan_approved_text(segment,identity=cloud_identity)
+                            except ApiError:pass
+                            else:public_result=await turn.interpret(segment,dashscope_live.interpret_public)
+                        blocks.append(public_result["text"])
+                        steps.append({"id":len(steps)+1,"tool":"desktop_regulations","status":public_result.get("regulations_status")})
+                        completed_read=None;task_intent,task_outcome="desktop_regulations",public_result.get("regulations_status")
+                    elif segment.tasks:
+                        items=await run_sync(lambda:run_reads(segment,lambda a:course(req,school_viewer,conversation_id,a),lambda ss:alerts(req,school_viewer,ss)))
+                        blocks.append(await compose_items(items))
+                        for task,it in zip(segment.tasks,items):
+                            steps.append({"id":len(steps)+1,"tool":task.tool,"status":it[2]})
+                            if it[2] not in {"not_executed","skipped"}:completed_read=task;task_intent,task_outcome=task.tool,it[2]
+                    assert_owner()
+                terminal_reply=agent_done=True;message="\n\n".join(blocks)
+                render={k:v for k,v in public_result.items() if k in {"regulation_cards","regulations_status","source_conflict"}}
+                agent_answer={"status":"answer","text":message,"contexts":[],"read_tasks":steps,**render}
+                yield ("delta",message)
+                yield ("regulation_cards",render)
+                return
+            if selected_plan is not None and not selected_plan.tasks:
+                terminal_reply=agent_done=True
+                message="按你的要求，本轮没有读取校园记录。"
+                agent_answer={'status':'answer','text':message,'contexts':[]}
+                yield ('delta',message)
+                return
+            if selected_plan is not None and desktop_services and school_account and session_token:
+                from conversations.business_plan import run_reads
+                course,alerts,req=desktop_services
+                if callable(course) and callable(alerts):
+                    items=await run_sync(lambda:run_reads(selected_plan,
+                        lambda args:course(req,school_viewer,conversation_id,args),
+                        lambda sources:alerts(req,school_viewer,sources)))
+                    for last,record in reversed(list(zip(selected_plan.tasks,items))):
+                        if record[2] not in {"skipped","not_executed"}:
+                            completed_read=last;task_intent,task_outcome=last.tool,record[2]
+                            break
+                    message=await compose_items(items)
+                    terminal_reply=agent_done=True
+                    agent_answer={'status':'answer','text':message,'contexts':[],
+                        'read_tasks':[{'id':t.id,'tool':t.tool,'status':it[2]} for t,it in zip(selected_plan.tasks,items)]}
+                    yield ('delta',message)
+                    return
+            if local_context_reply is not None:
+                if local_plan.clarification_intent is not None:
+                    task_intent, task_outcome = local_plan.clarification_intent, "needs_user"
+                terminal_reply = agent_done = True
+                agent_answer = {'status': 'answer', 'text': local_context_reply, 'contexts': []}
+                yield ('delta', local_context_reply)
+                return
+            if desktop_services and school_account and session_token and current_intent in {'schedule', 'campus_alerts'}:
+                course, alerts, request = desktop_services
+                selected = course if current_intent == 'schedule' else alerts
+                if selected is not None:
+                    from conversations.campus_read import local_business_read
+                    message, outcome = await run_sync(lambda: local_business_read(
+                        current_intent, schedule_question or business_question,
+                        lambda args: course(request, school_viewer, conversation_id, args),
+                        lambda sources: alerts(request, school_viewer, sources), today=task_day,
+                        period=local_plan.period, time_band=local_plan.time_band, alert_sources=local_plan.alert_sources))
+                    if tracks_desktop_context:
+                        from conversations.desktop_context import observed
+                        native_observation = observed(current_intent, {
+                            "question":schedule_question or business_question, "date":task_day.isoformat(),
+                            "period":local_plan.period, "time_band":local_plan.time_band,
+                            "alert_sources":local_plan.alert_sources}, [message,outcome],observed_at=int(_now()))
+                    terminal_reply = agent_done = True
+                    task_intent, task_outcome = current_intent, outcome
+                    agent_answer = {'status': 'answer', 'text': message, 'contexts': []}
+                    message=await compose_items(((current_intent,message,outcome),))
+                    agent_answer["text"]=message
+                    yield ('delta', message)
+                    return
+            if desktop_local and not dashscope_probe:
+                from knowledge.regulations.desktop_turn import PublicReply
+                # The synthetic live-model smoke profile has independent, explicitly
+                # configured capabilities. Production always uses the shared gate.
+                eligible = policy_gate or (
+                    public_campus.gate(business_question, campus_router.plan(business_question))
+                    if settings.regulations_snapshot_path and synthetic_school else None)
+                business_switch = current_intent in {"schedule", "campus_alerts", "campus_email", "test_email", "word", "markdown", "ppt"}
+                if eligible and eligible.kind == "lookup" and not business_switch:
                     current_intent = "desktop_regulations"
                     from database.db import SessionLocal
                     with SessionLocal() as session:
                         prompt = session.get(Message, user_message_id)
                         prompt.answer_json = {"intent": current_intent}
                         session.commit()
-                    local = await run_sync(lambda: answer_regulation_turn(
-                        question, with_attachment=bool(attachment_refs)))
+                    turn = await run_sync(lambda: PublicReply.lookup(
+                        eligible.public_part or business_question, with_attachment=bool(attachment_refs)))
+                    evidence = turn.evidence
+                    if tracks_desktop_context:
+                        from conversations.desktop_context import observed
+                        native_observation = observed("public_regulations",{
+                            "public_query":eligible.public_part or business_question,
+                            "with_attachment":bool(attachment_refs)},evidence,observed_at=int(_now()))
+                    from conversations.answer_stream import answer_chunks, answer_highlights
+                    cards = evidence.get("regulation_cards") or []
+                    if eligible.application is None:
+                        local = turn.display(legacy_highlighter=answer_highlights)
+                    else:
+                        local = await run_sync(lambda: turn.display(application=eligible.application, legacy_highlighter=answer_highlights))
+                    use_cloud_sai = bool(
+                        eligible.application is None and school_account and session_token and not attachment_refs
+                        and business_question == question and body.intentional_desktop_send is True
+                        and callable(getattr(dashscope_live,"interpret_public",None))
+                        and turn.has_ranked_evidence
+                    )
+                    if use_cloud_sai:
+                        async def interpret_with_history(public_question, public_cards):
+                            nonlocal usage_mode, public_checkpoint
+                            usage_mode = 'estimated'
+                            from knowledge.regulations import public_history
+                            from conversations import desktop_context
+                            public_snapshot = None
+                            if desktop_window is not None:
+                                # The outgoing current question already passed the public
+                                # RAG gate; only add memory to a provenance-approved question.
+                                if public_history.safe_current(public_question,public_cards,cloud_identity):
+                                    seal = desktop_context.scope(owner_id,conversation_id,session_token)
+                                    prior, pending = await run_sync(lambda: public_history.load(desktop_rows,seal,cloud_identity))
+                                    one_turn=public_history.latest_followup(public_question,public_cards,prior,pending)
+                                    public_snapshot=one_turn or (prior if prior.pairs else None)
+                                    desktop_window.public_round=prior.round
+                                    if (desktop_window.status in {"fallback","committed"} and pending
+                                            and callable(getattr(dashscope_live,"compress_public_history",None))):
+                                        refreshed=await dashscope_live.compress_public_history(prior,pending)
+                                        if refreshed is not None:
+                                            public_checkpoint=refreshed.durable(seal)
+                                            public_snapshot=refreshed
+                                            desktop_window.public_round=refreshed.round
+                                            desktop_window.public_status="committed"
+                                        else:
+                                            desktop_window.public_status="fallback"
+                            if public_snapshot is None:
+                                return await dashscope_live.interpret_public(public_question, public_cards)
+                            return await dashscope_live.interpret_public(public_question, public_cards, public_snapshot=public_snapshot)
+                        local = await turn.interpret(question, interpret_with_history)
+                    if tracks_desktop_context and eligible.application is None and not attachment_refs and business_question==question:
+                        from knowledge.regulations import public_history
+                        public_proof = await run_sync(lambda:public_history.pair_from_answer(question,local["text"],cards,cloud_identity))
                     agent_done = terminal_reply = True
                     agent_answer = {"status": "answer", "contexts": [], **local}
-                    yield ("delta", local["text"])
+                    task_intent, task_outcome = "desktop_regulations", local.get("regulations_status", "unknown")
+                    for delta in answer_chunks(local["text"]):
+                        yield ("delta", delta)
+                        await asyncio.sleep(0.025)
                     yield ("regulation_cards", {k: v for k, v in local.items() if k != "text"})
                     return
-            if dashscope_live is not None:
+            if local_routing and local_plan.public_hint is not None:
+                hint = local_plan.public_hint
+                result = None
+                if dashscope_live is not None:
+                    from llm.campus_intent import classify_public_hint
+                    try:
+                        usage_mode = 'estimated'
+                        result = await classify_public_hint(dashscope_live, hint)
+                    except Exception:
+                        result = None
+                message = campus_router.hold_public_hint(hint, confirmed=result == hint)
+                terminal_reply = agent_done = True
+                agent_answer = {'status': 'answer', 'text': message, 'contexts': []}
+                yield ('delta', message)
+                return
+            if local_routing and (intent not in {"schedule", "campus_alerts"} or not live_refusal):
+                if campus_context.is_ambiguous_campus(business_question):
+                    live_fallback = campus_router.clarify(None)
+                else:
+                    live_fallback = public_campus.OUTSIDE_CAMPUS
+                terminal_reply = agent_done = True
+                agent_answer = {'status': 'answer', 'text': live_fallback, 'contexts': []}
+                yield ('delta', live_fallback)
+                return
+            if dashscope_live is not None or local_routing:
                 # Never call the context-rich Agent workflow or intent/title models in this profile.
                 # The existing route still owns auth, leases, SSE and persistent conversation state.
                 current_intent = 'desktop_local' if live_refusal else 'live_conversation'
@@ -380,9 +665,12 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                     session.commit()
                 parts = []
                 if live_refusal:
+                    if not synthetic_school:
+                        task_intent, task_outcome = intent, "not_executed"
                     parts.append(live_refusal)
                     yield ('delta', live_refusal)
-                else:
+                elif not local_routing and dashscope_live is not None:
+                    usage_mode = 'estimated'
                     async with aclosing(dashscope_live.stream(question)) as reply:
                         async for part in reply:
                             parts.append(part)
@@ -390,6 +678,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                 terminal_reply = agent_done = True
                 agent_answer = {'status': 'answer', 'text': ''.join(parts), 'contexts': []}
                 return
+            usage_mode = 'estimated'
             clarifying_question = ''
             if current_intent is None:
                 current_intent, clarifying_question = await run_sync(
@@ -506,7 +795,7 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                     from security.school_auth import has_session
                     authorized_school = await run_sync(has_session, session_token)
             async for ev, payload in agent_graph.run_stream(
-                    history, question, conversation_id=conversation_id,
+                    history, schedule_question or question, conversation_id=conversation_id,
                     owner_id=owner_id, user_message_id=user_message_id, attachments=tuple(attachments),
                     attachment_refs=tuple(attachment_refs), session_token=session_token, intent=current_intent,
                     search_query=search_query, previous_file_id=previous_file_id,
@@ -530,6 +819,11 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                     agent_done = True
                     agent_answer = payload.get("answer")
                     pending_reply = payload.get("classroom_pending")
+                    if current_intent in {'schedule', 'classroom', 'classroom_clarify', 'campus_alerts', 'word', 'markdown'}:
+                        outcomes = {item.get('status') for item in payload.get('calls', ())}
+                        task_intent = current_intent
+                        task_outcome = ("verified" if outcomes == {"success"} else
+                                        "needs_user" if "needs_user" in outcomes or pending_reply else "not_verified")
                     terminal_reply = bool(payload.get('terminal'))
                     memory_eligible = bool(payload.get('memory_eligible'))
                     contexts.extend(agent_answer["contexts"] if agent_answer else payload["contexts"])
@@ -540,6 +834,16 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
 
         try:
             yield f"data: {json.dumps({'user_message_id': user_message_id})}\n\n"
+            if tracks_desktop_context:
+                try:
+                    desktop_window = await run_sync(_prepare_desktop_context)
+                    if local_context_summarizer is not None:
+                        usage_mode = "estimated"
+                except (InterruptedError, asyncio.CancelledError):
+                    raise
+                except Exception as error:
+                    # A local context meter cannot block existing verified campus services.
+                    logger.warning("desktop_context_unavailable kind=%s", type(error).__name__)
             async for kind, val in _delta_source():
                 if kind == 'replace':
                     full = val
@@ -606,6 +910,29 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                                           **({'ppt_task_id': current_ppt} if current_ppt else {}),
                                           **({'campus_result': campus_result} if campus_result else {})}
                                          if agent_answer else None)
+                    if replacement_id is None and task_intent and school_account and session_token:
+                        card = campus_context.card_record(
+                            task_intent, token=session_token, owner=owner_id, conversation=conversation_id,
+                            source_id=user_message_id, outcome=task_outcome, question=schedule_question or business_question,
+                            today=task_day, period=completed_read.arguments.period if completed_read else local_plan.period,
+                            time_band=completed_read.arguments.time_band if completed_read else local_plan.time_band,
+                            course_slots=(completed_read.arguments.course.model_dump(exclude_none=True)
+                                          if completed_read and completed_read.arguments.course else None))
+                        saved.answer_json = campus_context.add_record(saved.answer_json, card)
+                    if tracks_desktop_context:
+                        from conversations.desktop_context import scope, SESSION_KEY, TOOLS_KEY
+                        saved.answer_json = {**(saved.answer_json or {}),
+                                             SESSION_KEY:scope(owner_id,conversation_id,session_token)}
+                        if native_observation is not None:
+                            saved.answer_json[TOOLS_KEY] = native_observation
+                        from knowledge.regulations import public_history
+                        if public_proof is not None:
+                            saved.answer_json[public_history.PAIR_KEY] = public_proof
+                        if public_checkpoint is not None:
+                            saved.answer_json[public_history.SNAPSHOT_KEY] = public_checkpoint
+                    if desktop_window is not None and desktop_window.checkpoint is not None:
+                        from conversations.desktop_context import SNAPSHOT_KEY
+                        saved.answer_json = {**(saved.answer_json or {}), SNAPSHOT_KEY: desktop_window.checkpoint}
                     saved.retrieved_docs = prepare_references(contexts, finalized, s)
                     saved.files = result_files or None
                     s.flush()
@@ -627,6 +954,8 @@ def _chat(body, user, db, lease, *, session_token='', desktop_local=False, dashs
                 finally:
                     s.close()
                 yield f"data: {json.dumps(saved_event, ensure_ascii=False)}\n\n"
+                if desktop_window is not None:
+                    yield f"data: {json.dumps(desktop_window.event(usage_mode))}\n\n"
             new_title = await _auto_title(conversation_id, question, placeholder,
                                           enabled=dashscope_live is None and replacement_id is None and bool(finalized)
                                           and not failed and agent_done and not terminal_reply)
@@ -681,12 +1010,14 @@ def get_messages(conversation_id: int, user: User = Depends(_conversation_user),
             .all())
     return [
         {"id": m.id, "role": m.role, "content": m.content,
-         **{key: m.answer_json[key] for key in ('skill', 'ppt_task_id', 'campus_result', 'regulation_cards', 'regulations_status')
+         **{key: m.answer_json[key] for key in ('skill', 'ppt_task_id', 'campus_result', 'regulation_cards', 'regulations_status', 'answer_highlights')
             if m.answer_json and key in m.answer_json
             and (key != 'skill' or m.answer_json[key] in chat_skills.VISIBLE_SKILLS)},
          "retrieved_docs": m.retrieved_docs,
-         "answer": ({key: value for key, value in m.answer_json.items() if key != '_classroom_task_id'}
-                    if m.answer_json else m.answer_json),
+         "answer": campus_context.public_answer({
+             key: value for key, value in m.answer_json.items() if key not in {"_desktop_context_v1","_desktop_turn_scope_v1","_desktop_native_tools_v1",
+                                 "_desktop_public_pair_v1","_desktop_public_summary_v1"}
+         } if isinstance(m.answer_json, dict) else m.answer_json),
          "files": m.files or [],
          "created_at": m.created_at.isoformat() if m.created_at else None}
         for m in msgs

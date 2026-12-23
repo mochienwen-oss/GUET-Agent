@@ -76,8 +76,17 @@ def _get_user(db: Session, token: str) -> User:
     return user
 
 
+def require_session_token(request: Request) -> str:
+    # Shared precondition for actual capability calls and the cookie-free
+    # guest composer. Rejects before looking up a user or fetching any data.
+    token=request.cookies.get(COOKIE_NAME, '')
+    if not token:
+        raise ApiError(401, '未登录')
+    return token
+
+
 def require_auth(request: Request, db: Session = Depends(get_db)) -> User:
-    token = request.cookies.get(COOKIE_NAME, '')
+    token = require_session_token(request)
     user = _get_user(db, token)
     if request.method.upper() not in SAFE_METHODS:
         check_origin(request)

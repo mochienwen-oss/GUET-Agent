@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notificationAutoRefresh as auto } from './desktop-settings'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppInput from '@/components/ui/AppInput.vue'
@@ -12,7 +13,9 @@ import type { InboxTab } from './desktop-panels'
 const props=defineProps<{ routeKey:string; requestedTab?:InboxTab }>()
 const emit=defineEmits<{ close:[]; 'sign-in':[tab:InboxTab,reauth:boolean] }>()
 const tabs=[{name:'notifications',label:'校园通知'},{name:'todos',label:'教学待办'}] as const
-type Snapshot={todos:ServicePortalItem[];notifications:ServicePortalItem[];bulletins:ServicePortalItem[];fetched_at:string}
+type PortalSource = 'todo'|'bulletin'|'notification'
+type PortalState = 'ok'|'needs_login'|'failed'
+type Snapshot={todos:ServicePortalItem[];notifications:ServicePortalItem[];bulletins:ServicePortalItem[];fetched_at:string;sources?:Record<PortalSource, PortalState>}
 type Stage='idle'|'ready'|'unavailable'|'failed'
 const anchor=ref<HTMLButtonElement>(), panel=ref<HTMLElement>()
 const open=ref(false), positioned=ref(false), tab=ref<InboxTab>('notifications')
@@ -20,7 +23,7 @@ const placement=ref({left:'12px',top:'60px',width:'420px',maxHeight:'450px'})
 const school=computed(()=>campusScope.value==='school'&&campusStatus.value.authenticated)
 const data=ref<Snapshot>(), state=ref<Stage>('idle'), busy=ref(false), note=ref('')
 const mfa=ref<'needed'|'code'|'school'|''>(''), otp=ref('')
-const auto=ref(false), foreground=ref(false)
+const foreground=ref(false)
 const reduceMotion=window.matchMedia('(prefers-reduced-motion: reduce)')
 let bellMotion:Animation|undefined
 let bellMotionSource:'activation'|'unread'|undefined
@@ -33,6 +36,15 @@ const unread=computed(()=>data.value?.notifications.filter(row=>row.unread===tru
 const fresh=computed(()=>data.value?.bulletins.filter(row=>time(row.at)>seenAnnouncementAt.value).length??0)
 const badge=computed(()=>school.value&&data.value?pending.value+unread.value+fresh.value:null)
 const label=computed(()=>badge.value===null?'校园通知与待办':`校园通知与待办，${unread.value} 条未读通知，${pending.value} 件待办，${fresh.value} 条新公告`)
+const tabSources=computed<PortalSource[]>(()=>tab.value==='todos'?['todo']:['notification','bulletin'])
+const unavailableSources=computed(()=>tabSources.value.filter(name=>data.value?.sources&&data.value.sources[name]!=='ok'))
+const listState=computed(()=>state.value==='ready'&&unavailableSources.value.length===tabSources.value.length?'failed':state.value)
+const listNote=computed(()=>{
+  const names={todo:'教学待办',notification:'校园通知',bulletin:'课程公告'}
+  return state.value==='ready'&&unavailableSources.value.length
+    ?unavailableSources.value.map(name=>names[name]+(data.value?.sources?.[name]==='needs_login'?'需要教学平台重新验证。':'暂未读到，不能判断是否有记录。')).join('')
+    :note.value
+})
 function displayCount(value:number){return value>99?'99+':String(value)}
 const rows=computed(()=>!data.value?undefined:tab.value==='todos'
   ?data.value.todos.map(row=>({...row,source:'todo' as const}))
@@ -101,7 +113,7 @@ function dismiss(returnFocus=false, notify=true) {
   pendingOpen=undefined
   if(!open.value)return
   rememberAnnouncements()
-  open.value=false;auto.value=false;otp.value='';busy.value=false;serial++
+  open.value=false;otp.value='';busy.value=false;serial++
   if(notify)emit('close')
   if(returnFocus)void nextTick(()=>anchor.value?.focus({preventScroll:true}))
 }
@@ -141,13 +153,14 @@ function resetMode(){
   stopBellMotion()
   dismiss(false,false)
   serial++;data.value=undefined;state.value='idle';note.value=mfa.value=otp.value=''
-  auto.value=false;busy.value=false;seenAnnouncementAt.value=viewCutoff.value=0
+  busy.value=false;seenAnnouncementAt.value=viewCutoff.value=0
 }
 
 function code(error:unknown){return error instanceof CampusRequestError?error.code:'service_unavailable'}
 function say(error:unknown){
   switch(code(error)){
-    case 'offline': case 'timeout': return '暂时无法联系教学平台，请稍后重试。'
+    case 'offline': case 'timeout': case 'portal_origin_unavailable': return '暂时无法联系教学平台，请稍后重试。'
+    case 'portal_read_unavailable': return '已登录校园，但教学平台记录读取失败，不代表没有通知或待办。'
     case 'portal_mfa_challenge_active': return '仍有一条有效验证码，请继续填写。'
     case 'portal_mfa_method_unavailable': return '当前教学平台验证方式暂不可用。'
     case 'portal_item_unavailable': case 'user_activation_required': return '这条记录的原页已失效，请刷新后本人点击。'
@@ -156,7 +169,7 @@ function say(error:unknown){
   }
 }
 function failPortal(error:unknown){
-  data.value=undefined;auto.value=false;otp.value=''
+  data.value=undefined;otp.value=''
   switch(code(error)){
     case 'portal_mfa_required':
       state.value='unavailable';mfa.value='needed';note.value='教学平台需单独验证，校园登录仍有效。';break
@@ -287,7 +300,7 @@ onBeforeUnmount(()=>{
             <AppButton id="campus-notification-login" type="button" size="sm" variant="primary" @click="login()">登录校园账号</AppButton>
           </div>
           <template v-else>
-            <CampusPortalList :key="tab" :section="tab" :items="rows" :loading="busy" :state="state" :note="note"
+            <CampusPortalList :key="tab" :section="tab" :items="rows" :loading="busy" :state="listState" :note="listNote"
               @refresh="refresh" @open="openItem">
               <template #refresh-options>
                 <label class="bell-refresh-pref" title="仅在此面板打开且处于前台时，每分钟刷新一次">

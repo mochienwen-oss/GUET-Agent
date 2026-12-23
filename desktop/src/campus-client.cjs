@@ -9,6 +9,8 @@ const PATHS = Object.freeze({
   requestCode: "/api/auth/school/reauth-code", verifyCode: "/api/auth/school/continue",
   cancelChallenge: "/api/auth/school/cancel", me: "/api/auth/me",
   signOut: "/api/auth/logout", health: "/api/health",
+  guestChat: "/api/campus/guest-chat",
+  guestChatStream: "/api/campus/guest-chat/stream",
   courseTable: "/api/campus/course-table", syncCourseTable: "/api/campus/course-table/sync"
 });
 const COOKIE = "sai_session";
@@ -94,6 +96,60 @@ function label(value, max) {
 function list(value,max) {
   if(!Array.isArray(value) || value.length>max) fail("invalid_service_response");
   return value;
+}
+function guestText(value, max, code="invalid_service_response", allowWhitespace=false) {
+  if(typeof value!=="string"||!value.length||(!allowWhitespace&&!value.trim())||value.length>max||
+      (typeof value.isWellFormed==="function"&&!value.isWellFormed())||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value))fail(code);
+  return value;
+}
+function guestProjection(raw) {
+  if(!object(raw)||Object.keys(raw).some(key=>!["text","regulation_cards","regulations_status","answer_highlights","source_conflict"].includes(key)))
+    fail("invalid_service_response");
+  const result={text:guestText(raw.text,1200)};
+  if(Object.hasOwn(raw,"source_conflict")){
+    if(typeof raw.source_conflict!=="boolean")fail("invalid_service_response");
+    result.source_conflict=raw.source_conflict;
+  }
+  if(Object.hasOwn(raw,"answer_highlights")){
+    const highlights=safeAnswerHighlights(result.text,raw.answer_highlights);
+    if(highlights.length)result.answer_highlights=highlights;
+  }
+  if(Object.hasOwn(raw,"regulations_status")){
+    if(!["ok","partial","clarify","not_found","out_of_scope","unavailable"].includes(raw.regulations_status))
+      fail("invalid_service_response");
+    result.regulations_status=raw.regulations_status;
+  }
+  if(Object.hasOwn(raw,"regulation_cards")){
+    let bytes=0;
+    result.regulation_cards=list(raw.regulation_cards,3).map(row=>{
+      if(!object(row)||Object.keys(row).some(key=>!["title","text","heading_path","highlights","rank_group"].includes(key)))
+        fail("invalid_service_response");
+      const title=guestText(row.title,400),text=guestText(row.text,8000);
+      const heading_path=list(row.heading_path,8).map(heading=>guestText(heading,400));
+      bytes+=Buffer.byteLength(title)+Buffer.byteLength(text)+heading_path.reduce((n,h)=>n+Buffer.byteLength(h),0);
+      if(bytes>60*1024)fail("response_too_large");
+      const offsets=[0];
+      for(const char of text)offsets.push(offsets[offsets.length-1]+char.length);
+      const highlights=[];
+      let end=0;
+      if(Array.isArray(row.highlights)&&row.highlights.length<=12){
+        for(const span of row.highlights){
+          if(!object(span)||!Number.isSafeInteger(span.start)||!Number.isSafeInteger(span.end)||
+             span.start<end||span.end<=span.start||span.end>=offsets.length||
+             typeof span.text!=="string"||text.slice(offsets[span.start],offsets[span.end])!==span.text) {
+            highlights.length=0;
+            break;
+          }
+          highlights.push({start:span.start,end:span.end,text:span.text});
+          end=span.end;
+        }
+      }
+      const rank_group=["primary","related"].includes(row.rank_group)?row.rank_group:undefined;
+      return {title,text,heading_path,highlights,...(rank_group?{rank_group}:{})};
+    });
+  }
+  return result;
 }
 function count(value,min,max) {
   if(!Number.isInteger(value) || value<min || value>max) fail("invalid_service_response");
@@ -199,7 +255,7 @@ function captchaImage(raw) {
   return raw;
 }
 
-const {createFullChat,readChatStream}=require("./full-chat.cjs");
+const {createFullChat,readChatStream,safeAnswerHighlights}=require("./full-chat.cjs");
 
 function createCampusClient({
   fullBackend=process.env.GUET_CAMPUS_FULL_BACKEND==="1",
@@ -207,11 +263,13 @@ function createCampusClient({
   dashscopeProbe=process.env.GUET_CAMPUS_DASHSCOPE_PROBE==="1",
   dashscopeLive=process.env.GUET_CAMPUS_DASHSCOPE_LIVE==="1",
   directSend=process.env.GUET_CAMPUS_DASHSCOPE_DIRECT_SEND==="1",
+  guestCloudToken=process.env.GUET_CAMPUS_GUEST_CLOUD_TOKEN,
   serviceOrigin = process.env.GUET_CAMPUS_SERVICE_ORIGIN,
   expectedMode = process.env.GUET_CAMPUS_EXPECT_MODE ?? "real-school",
   fetchImpl = globalThis.fetch, timeoutMs = 15000, now = Date.now,
 } = {}) {
   const origin=MODES.has(expectedMode)&&(!dashscopeProbe||(fullBackend&&expectedMode==="synthetic-school"&&!dashscopeLive))&&(!localRegulations||fullBackend)&&(!dashscopeLive||fullBackend)&&(!directSend||dashscopeLive)?parseOrigin(serviceOrigin):null;
+  const guestCloud=!!(origin&&dashscopeLive&&/^[a-f0-9]{64}$/.test(guestCloudToken??""));
   const privateOps=new Set(),services=createServices(fail);
   const network=new Set();
   let login=null, pending=null, authGeneration=0, authOp=null, dead=false, offline=false, expired=false;
@@ -243,7 +301,7 @@ function createCampusClient({
     expireIfNeeded();
     return {configured:!!origin,authAvailable:!!serviceMode,
       ...(origin?{authOrigin:origin}:{}),...(serviceMode?{serviceMode}:{}),
-      ...(fullBackend?{fullBackend:true,chatAvailable:!!serviceMode&&chatAvailable,...(dashscopeProbe&&serviceMode?{dashscopeProbe:true}:{}),...(dashscopeLive&&serviceMode?{dashscopeLive:true,...(directSend?{dashscopeDirectSend:true}:{})}:{})}:{}),
+      ...(fullBackend?{fullBackend:true,chatAvailable:!!serviceMode&&chatAvailable,...(serviceMode&&!dashscopeProbe?{guestChatAvailable:true,...(guestCloud?{guestCloudInterpretation:true}:{})}:{}),...(dashscopeProbe&&serviceMode?{dashscopeProbe:true}:{}),...(dashscopeLive&&serviceMode?{dashscopeLive:true,...(directSend?{dashscopeDirectSend:true}:{})}:{})}:{}),
       authenticated:!!login&&!!serviceMode,state:!origin?"unconfigured":!serviceMode||offline?"offline":login?"authenticated":expired?"expired":"guest",
       ...(login?.name?{name:login.name}:{})};
   }
@@ -308,12 +366,17 @@ function createCampusClient({
     }
   }
 
-  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null}={}) {
+  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null,guestComposer=false}={}) {
     ensureLive();
     if(controller.signal.aborted) fail("cancelled");
     if(new URL(endpoint).origin!==origin) fail("auth_unavailable");
     const headers={accept:stream?"text/event-stream":"application/json"};
     if(method!=="GET" && method!=="DELETE") headers["content-type"]="application/json";
+    if(guestComposer) {
+      if(auth||method!=="POST"||![origin+PATHS.guestChat,origin+PATHS.guestChatStream].includes(endpoint))fail("invalid_operation");
+      headers["X-GUET-Guest-Composer"]="v1";
+      if(guestCloud)headers["X-GUET-Guest-Cloud"]=guestCloudToken;
+    }
     if(auth) {
       headers.cookie=COOKIE+"="+auth.token;
       if(method!=="GET") headers["x-csrf-token"]=auth.csrf;
@@ -722,6 +785,75 @@ function createCampusClient({
       return result;
     }},input);
   }
+  let guestRun=null;
+  const guestId=id=>{
+    if(typeof id!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+      fail("invalid_input");
+    return id;
+  };
+  async function runGuest(input,emit,streamed=false) {
+    exactKeys(input,streamed?["message","streamId"]:["message"],
+      streamed?["message","streamId"]:["message"]);
+    const streamId=streamed?guestId(input.streamId):null;
+    if(streamed&&typeof emit!=="function")fail("invalid_input");
+    const message=guestText(input.message,480,"invalid_input");
+    if(message!==message.trim()||[...message].length>240)fail("invalid_input");
+    const body={message};
+    ensureLive();expireIfNeeded();
+    if(!origin||!fullBackend||dashscopeProbe)fail("service_unavailable");
+    if(login)fail("already_authenticated");
+    if(authOp||guestRun)fail("rate_limited");
+    const controller=new AbortController(),generation=authGeneration;
+    const check=()=>{
+      if(controller.signal.aborted||login||authOp||generation!==authGeneration)fail("cancelled");
+    };
+    const entry={streamId,controller},wait=guestCloud?82000:60000;
+    guestRun=entry;
+    privateOps.add(controller);
+    try {
+      await verifyService();check();
+      if(!streamed){
+        const {payload}=await send(origin+PATHS.guestChat,{body,controller,guestComposer:true,wait});
+        check();
+        return guestProjection(payload);
+      }
+      let result=null,answer="",statuses=0;
+      const publish=(kind,value={})=>emit({streamId,kind,...value});
+      await send(origin+PATHS.guestChatStream,{body,controller,guestComposer:true,wait,stream:frame=>{
+        check();
+        if(result||Object.keys(frame).length!==1)fail("invalid_service_response");
+        if(Object.hasOwn(frame,"status")){
+          if(++statuses>16)fail("invalid_service_response");
+          publish("guest_status",{text:guestText(frame.status,160)});
+        }else if(Object.hasOwn(frame,"delta")){
+          const text=guestText(frame.delta,1200,"invalid_service_response",true);
+          answer+=text;
+          if(answer.length>1200)fail("response_too_large");
+          publish("delta",{text});
+        }else if(Object.hasOwn(frame,"result")){
+          result=guestProjection(frame.result);
+          if(result.text!==answer)fail("invalid_service_response");
+        }else fail("invalid_service_response");
+      }});
+      check();
+      if(!result)fail("invalid_service_response");
+      publish("guest_result",{result});
+      publish("guest_done");
+      return {completed:true,result};
+    } finally {
+      if(guestRun===entry)guestRun=null;
+      privateOps.delete(controller);
+    }
+  }
+  const guestChat=(input={})=>runGuest(input,null);
+  const guestChatStream=(input={},emit)=>runGuest(input,emit,true);
+  function cancelGuestChatStream(input={}){
+    exactKeys(input,["streamId"]);
+    const streamId=guestId(input.streamId),entry=guestRun;
+    if(entry?.streamId!==streamId)return {cancelled:false};
+    entry.controller.abort();
+    return {cancelled:true};
+  }
   const parityMethods=Object.fromEntries(Object.entries(services).map(([name,service])=>[name,input=>invokeService(service,input,name)]));
   // Main's user-activated IPC handler is the sole caller. Never expose the URL
   // through the normal client request table or renderer payloads.
@@ -763,7 +895,7 @@ function createCampusClient({
     expiryReset(false);
     authOp=null;
   }
-  const methods={status,challenge,signIn,verifyCode,requestCode,cancelChallenge,signOut,courseTable,syncCourseTable,...parityMethods,...full.methods};
+  const methods={status,challenge,signIn,verifyCode,requestCode,cancelChallenge,signOut,courseTable,syncCourseTable,guestChat,guestChatStream,cancelGuestChatStream,...parityMethods,...full.methods};
   function request(op,args,onEvent) {
     if(fullBackend&&op==="chatTurn") fail("invalid_operation");
     if(!Object.hasOwn(methods,op)) fail("invalid_operation");

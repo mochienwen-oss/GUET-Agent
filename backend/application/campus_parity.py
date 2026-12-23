@@ -272,6 +272,8 @@ def register(app, portal, *, synthetic, school_token, text, exams=lambda token: 
             if incident.status_code == 428:
                 portal.clear(token)
                 raise ApiError(428, 'portal_school_login_required') from None
+            if incident.status_code == 403 and incident.message == 'portal_resource_denied':
+                raise
             raise ApiError(incident.status_code, 'portal_read_unavailable') from None
         except (AttributeError, TypeError, ValueError, OverflowError):
             raise ApiError(502, 'portal_read_unavailable') from None
@@ -282,16 +284,44 @@ def register(app, portal, *, synthetic, school_token, text, exams=lambda token: 
         return {'portal': True, 'classrooms': synthetic, 'timetable': True, 'grades': False,
                 'emailDelivery': availability}
 
+    def read_portal(token, requested):
+        portal.session_cookies(token)  # Preserve separate portal verification and upstream TLS checks.
+        values, sources, incidents = {}, {}, {}
+        readers = {
+            'todo': lambda key: [tronclass.todo_item(x) for x in tronclass.raw_todos(key, require_shape=True)],
+            'bulletin': lambda key: [tronclass.bulletin_item(x)
+                for x in tronclass.raw_bulletins(key, require_shape=True)['bulletins'] if isinstance(x, dict)],
+            'notification': lambda key: [tronclass.notification_item(x) for x in tronclass.raw_notifications(key, require_shape=True)],
+        }
+        for source in requested:
+            try:
+                values[source] = clean_items(school_read(token, readers[source]), source)
+                sources[source] = 'ok'
+            except ApiError as error:
+                incidents[source], values[source] = error, []
+                sources[source] = 'needs_login' if error.status_code in (401, 403, 428) else 'failed'
+        if sources and 'ok' not in sources.values():
+            first = next(iter(incidents.values()))
+            raise first
+        return values, sources
+
+    def chat_alerts(request, user, requested):
+        token = school_token(request, user)
+        result = read_portal(token, requested)
+        school_token(request, user)
+        return result
+
+    app.state.desktop_chat_alerts = chat_alerts
+
     @app.get('/api/portal/overview')
     def overview(request: Request, user: User = Depends(require_auth)):
         token = school_token(request, user)
-        raw = school_read(token, tronclass.overview)
-        todos = clean_items(raw['todos'], 'todo')
-        bulletins = clean_items(raw['bulletins'], 'bulletin')
-        notifications = clean_items(raw['notifications'], 'notification')
+        values, sources = read_portal(token, ('todo', 'bulletin', 'notification'))
+        todos, bulletins, notifications = values['todo'], values['bulletin'], values['notification']
         return {'identity': {}, 'todos': todos, 'bulletins': bulletins, 'notifications': notifications,
                 'counts': {'todos': len(todos), 'bulletins': len(bulletins),
                            'unread_notifications': sum(item['unread'] for item in notifications)},
+                **({'sources': sources} if any(v != 'ok' for v in sources.values()) else {}),
                 'fetched_at': datetime.now(UTC).isoformat()}
 
     @app.get('/api/portal/todos')

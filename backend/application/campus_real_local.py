@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from application import campus_chat_tool, campus_desktop_auth, campus_desktop_profile, campus_parity
+from application import campus_chat_tool, campus_desktop_auth, campus_desktop_profile, campus_guest_chat, campus_parity
 from campus import classrooms, schedule
 from campus.portal import tronclass
 from core.errors import ApiError
@@ -223,7 +223,7 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                 'https://bkjwtest.guet.edu.cn/student/sso/login') or not (
                     schedule.BASE == classrooms.BASE == 'https://bkjwtest.guet.edu.cn'):
             raise RuntimeError('unexpected_official_school_configuration')
-        tables, exam_candidates = {}, {}
+        tables, raw_tables, exam_candidates = {}, {}, {}
         serial_request = asyncio.Lock()
         portal = campus_parity.Portal(synthetic=synthetic)
     except Exception as error:
@@ -238,6 +238,7 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
         token = request.state.sai_session_token
         if not synthetic and not school_auth.has_session(token):
             tables.pop(short_session(token), None)
+            raw_tables.pop(short_session(token), None)
             exam_candidates.pop(short_session(token), None)
             raise ApiError(428, 'school_session_expired')
         return token
@@ -277,6 +278,7 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
             finally:
                 school_auth.clear_challenges()
                 tables.clear()
+                raw_tables.clear()
                 exam_candidates.clear()
                 portal.clear()
                 engine.dispose()
@@ -284,6 +286,8 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
     app = FastAPI(lifespan=lifespan, debug=False, docs_url=None, redoc_url=None, openapi_url=None)
     campus_desktop_auth.register(app, challenge_seconds if synthetic else school_auth.TTL)
     app.state.desktop_full = full_profile
+    if full_profile is not None:
+        campus_guest_chat.register(app)
     app.state.desktop_school_token = token_for_school
 
     def problem(status, code):
@@ -301,6 +305,7 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
     @app.middleware('http')
     async def local_only(request: Request, call_next):
         method_path = request.method, request.url.path
+        guest_request = full_profile is not None and method_path in campus_guest_chat.METHOD_PATHS
         fetch_site = request.headers.get('sec-fetch-site')
         source = request.headers.get('origin')
         if (not request.client or request.client.host != '127.0.0.1' or request.scope['scheme'] != 'https'
@@ -309,17 +314,26 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
             return problem(403, 'loopback_https_only')
         if full_profile is not None and method_path[1] == campus_chat_tool.CHAT_PATH:
             return problem(404, 'not_found')
-        if method_path not in _ALLOWED and not (full_profile and full_profile.allows(*method_path)):
+        if not guest_request and method_path not in _ALLOWED and not (full_profile and full_profile.allows(*method_path)):
             return problem(404, 'not_found')
         if request.url.query:
             return problem(400, 'invalid_request')
         if request.method in ('POST', 'PATCH', 'PUT'):
             body = bytearray()
+            max_input = campus_guest_chat.MAX_BODY if guest_request else _MAX_INPUT
             async for chunk in request.stream():
-                if len(body) + len(chunk) > _MAX_INPUT:
+                if len(body) + len(chunk) > max_input:
                     return problem(413, 'request_too_large')
                 body.extend(chunk)
             request._body = bytes(body)
+        if guest_request:
+            # Guest retrieval has its own lease and does not block signed-in operations.
+            response = await call_next(request)
+            response.headers['Cache-Control'] = 'no-store'
+            response.headers['X-Content-Type-Options'] = 'nosniff'
+            if synthetic and audit:
+                audit(*method_path, response.status_code)
+            return response
         try:
             async with serial_request:
                 response = await call_next(request)
@@ -330,11 +344,13 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                         (response.status_code == 428 and method_path not in campus_parity.PORTAL_ROUTES)) and (
                         isinstance(token, str) and re.fullmatch(r'[0-9a-f]{64}', token)):
                     tables.pop(short_session(token), None)
+                    raw_tables.pop(short_session(token), None)
                     exam_candidates.pop(short_session(token), None)
                     portal.clear(token)
                     clear_parity(token)
                 if method_path[1] in (campus_desktop_auth.LOGIN, campus_desktop_auth.CONTINUE) and response.headers.get('set-cookie'):
                     tables.clear()
+                    raw_tables.clear()
                     exam_candidates.clear()
                     portal.clear()
                     clear_parity()
@@ -358,17 +374,15 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
         token = token_for_school(request, user)
         return {'table': tables.get(short_session(token))}
 
-    @app.post(_SCHEDULE + '/sync')
-    def sync_table(request: Request, body: TermSelection | None = None, user: User = Depends(require_auth)):
-        token = token_for_school(request, user)
+    def refresh_owned_table(user, token, term):
         prior = tables.get(short_session(token)) or {}
-        term = body.semesterId if body else None
         if term is not None and all(option['id'] != term for option in prior.get('semesters', ())):
             raise ApiError(400, 'invalid_school_semester')
         raw = (_synthetic_table(term) if synthetic
                else schedule.synchronize_course_table(user.id, token, term, persist=False))
         result = table_wire(raw, verify_current=term is None)
         tables.clear()
+        raw_tables.clear()
         exam_candidates.clear()
         try:
             rows = extract_exam_events(raw, utcnow())[:20]
@@ -377,7 +391,29 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
         except (TypeError, ValueError, OverflowError):
             pass
         tables[short_session(token)] = result
+        raw_tables[short_session(token)] = raw
+        return raw, result
+
+    @app.post(_SCHEDULE + '/sync')
+    def sync_table(request: Request, body: TermSelection | None = None, user: User = Depends(require_auth)):
+        token = token_for_school(request, user)
+        _, result = refresh_owned_table(user, token, body.semesterId if body else None)
         return {'table': result}
+
+    def chat_course(request, user, conversation_id, arguments):
+        from agent.runtime.context import RuntimeContext
+        from campus.tool import get_course_table
+
+        token = token_for_school(request, user)
+        runtime = RuntimeContext(user_id=user.id, conversation_id=conversation_id,
+                                 session_token=token, school_course_read_only=True)
+        result = get_course_table(
+            runtime, **arguments, load_table=lambda _owner: raw_tables.get(short_session(token)),
+            sync_table=lambda _owner, _session, term, **_kw: refresh_owned_table(user, token, term)[0])
+        token_for_school(request, user)
+        return result
+
+    app.state.desktop_chat_course = chat_course
 
     clear_parity = campus_parity.register(app, portal, synthetic=synthetic,
                                           school_token=token_for_school, text=_text,
