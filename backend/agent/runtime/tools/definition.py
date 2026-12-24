@@ -10,7 +10,7 @@ class ToolSpec:
     name: str
     description: str
     args_schema: type[BaseModel]
-    handler: Callable
+    handler: Callable | None  # None: supplied by the scoped application at execution time.
     needs_context: bool = False
     effect: str = 'read_public'
     required_capability: str | None = None

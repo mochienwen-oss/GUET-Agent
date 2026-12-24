@@ -2,9 +2,13 @@
 const {contextBridge,ipcRenderer}=require('electron');
 
 // Only a trusted composer click or Enter opens a one-dispatch window for this draft.
-let pinnedDraft;
+let pinnedDraft, retryHandle, mailApproval;
 function pin(event){
   if(!event.isTrusted||navigator.userActivation?.isActive!==true)return;
+  if(event.type==='click'&&event.button===0){const handle=event.target?.closest?.('[data-retry-id]')?.dataset.retryId;if(handle){retryHandle=handle;setTimeout(()=>{if(retryHandle===handle)retryHandle=undefined},0);return}}
+  if(event.type==='click'&&event.button===0&&event.target?.closest?.('#campus-mail-confirm-send')){
+    const stamp=mailApproval={};setTimeout(()=>{if(mailApproval===stamp)mailApproval=undefined},0);
+  }
   const field=document.getElementById('campus-chat-question');
   const button=document.getElementById('campus-chat-send');
   if(!field||field.disabled||!button||button.disabled)return;
@@ -27,6 +31,8 @@ contextBridge.exposeInMainWorld('guetCampus',{
     return ()=>ipcRenderer.removeListener('guet:campus:chat-event',handler);
   },
   request:(operation,args={})=>{
+    if(operation==='sendReviewedEmail'){const approved=mailApproval;mailApproval=undefined;if(!approved||!navigator.userActivation?.isActive)return Promise.resolve({ok:false,error:{code:'user_activation_required'}})}
+    if(operation==='regenerateAnswer'){const id=retryHandle;retryHandle=undefined;if(!id||args?.retryId!==id||!navigator.userActivation?.isActive)return Promise.resolve({ok:false,error:{code:'user_activation_required'}})}
     if(operation==='chatIntentionalSend'||operation==='guestChat'||operation==='guestChatStream'){
       const pin=pinnedDraft;
       pinnedDraft=undefined;
@@ -35,7 +41,7 @@ contextBridge.exposeInMainWorld('guetCampus',{
         return Promise.resolve({ok:false,error:{code:'user_activation_required'}});
       return ipcRenderer.invoke('guet:campus:request',operation,args);
     }
-    if((operation==='openPortalItem'||operation==='chatTurn'||operation==='chatStream'||operation==='requestCode')&&globalThis.navigator?.userActivation?.isActive!==true)
+    if((['copyReply','exportAnswer','downloadArtifact'].includes(operation)||operation==='openPortalItem'||operation==='chatTurn'||operation==='chatStream'||operation==='requestCode')&&globalThis.navigator?.userActivation?.isActive!==true)
       return Promise.resolve({ok:false,error:{code:'user_activation_required'}});
     return ipcRenderer.invoke('guet:campus:request',operation,args);
   },

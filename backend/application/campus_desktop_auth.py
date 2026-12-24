@@ -44,6 +44,8 @@ def register(app, challenge_seconds):
     @app.post(LOGIN)
     def login(body: Credentials, request: Request, response: Response, db: Session = Depends(get_db)):
         result = routes.school_login(SchoolLoginBody(**body.model_dump()), request, response, db)
+        from application.campus_desktop_profile import record_login
+        if result.get('user'):record_login(db,result)
         return {**result, 'expires_in': challenge_seconds} if result.get('reauth_required') is True else result
 
     @app.post(SEND)
@@ -79,7 +81,9 @@ def register(app, challenge_seconds):
             raise ApiError(401, 'authentication_failed') from None
         except httpx.HTTPError:
             raise ApiError(503, 'authentication_failed') from None
-        return routes._enter_school(db, request, response, username, cookies)
+        from application.campus_desktop_profile import record_login
+        result=routes._enter_school(db,request,response,username,cookies)
+        record_login(db,result);return result
 
     @app.post(CANCEL)
     def cancel(body: Attempt, request: Request):

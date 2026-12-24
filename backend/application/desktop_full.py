@@ -41,6 +41,11 @@ class LocalDesktop:
                 **({"dashscope_direct_send": True} if self.dashscope_direct_send else {})}
 
     def allows(self, method, path):
+        from application.campus_artifacts import allows as allows_artifact
+        if allows_artifact(method,path):return True
+        from application.campus_memory import ROUTES
+        if (method, path) in ROUTES:
+            return True
         if (method, path) in {("POST", "/api/chat"), ("GET", "/api/desktop/health"),
                               ("GET", "/api/conversations"), ("POST", "/api/conversations")}:
             return True
@@ -64,7 +69,8 @@ class LocalDesktop:
                 raise ApiError(428, "学校登录已失效，请重新登录。")
             if query.building == "E教学楼":
                 raise ApiError(502, "教务系统查询失败，请稍后再查。")
-            result = {"date": query.date.isoformat(), **synthetic_rooms(query)}
+            result = {"date": query.date.isoformat(), "end_date": (query.end_date or query.date).isoformat(),
+                      "weekdays": [str(n) for n in query.weekdays], **synthetic_rooms(query)}
             if query.building == "F教学楼":
                 result["summary"] = {"total": 0, "buildings": []}
             return result

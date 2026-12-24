@@ -147,3 +147,42 @@ def classify_regulation_intent(query):
         if independently_public:
             return Intent("mixed", independently_public, "some_clauses_out_of_scope")
     return Intent("out_of_scope", reason="private_live_external_or_unresolved_mixture")
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class PublicScope:
+    """Local, exact public goal chosen by the host. Never deserialize a scope from wire data."""
+    clause:str
+    allow_cloud:bool
+    previous_clause:str
+    application:object=None
+    authorized_current:bool=False
+    retrieval_only:bool=False
+    keywords:tuple=()
+
+    def __init__(self,*args,**kwargs):
+        raise TypeError("bind a verified host action, not a free-standing query")
+
+    @classmethod
+    def from_tool(cls,query,*,allow_cloud,keywords=()):
+        """Host-selected native public search. This tool can read only the public index.
+
+        No person name, topic keyword, task plan or user-span matching establishes
+        authorization. The outbound scanner protects actual sensitive strings.
+        """
+        from llm.dashscope_live import scan_native_text
+        from core.errors import ApiError
+        if not isinstance(query,str) or type(allow_cloud) is not bool:return None
+        part=query.strip()
+        try:
+            scan_native_text(part,limit=400)
+            for word in keywords:scan_native_text(word,limit=32)
+        except ApiError:return None
+        scope=object.__new__(cls)
+        for key,value in (("clause",part),("allow_cloud",allow_cloud),("previous_clause",""),
+                          ("application",None),("authorized_current",True),("retrieval_only",True),("keywords",tuple(keywords))):
+            object.__setattr__(scope,key,value)
+        return scope
+
+    def permits(self,clause,*,cloud=False):
+        return self.clause==clause and (not cloud or self.allow_cloud)

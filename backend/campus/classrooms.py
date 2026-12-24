@@ -14,11 +14,10 @@
 """
 from __future__ import annotations
 
-from datetime import date as CalendarDate
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from campus.schemas import FreeClassroomRequest
 
 from core.errors import ApiError
 from database.db import User
@@ -42,21 +41,6 @@ PERIOD_UNITS = {
 # 与已抓包确认的桌面查询接口保持一致。
 ROOM_TYPES = {'普通': 1, '电教室': 2, '语音室': 3, '机房': 4, '实验室': 5,
               '专业实验室': 21, '基础实验室': 22, '实验场所': 23, '其他': 24}
-
-
-class FreeClassroomRequest(BaseModel):
-    date: CalendarDate
-    end_date: CalendarDate | None = None
-    weekdays: list[int] = Field(default_factory=list, max_length=7)
-    units: list[int] | None = Field(default=None, max_length=12)
-    period: str | None = Field(default=None, max_length=20)
-    buildingId: str | None = Field(default=None, max_length=128)
-    campusId: int = Field(default=3, ge=1)
-    roomId: str | None = Field(default=None, max_length=128)
-    seats: int | None = Field(default=None, ge=0, le=10000)
-    building: str | None = Field(default=None, max_length=128)
-    room: str | None = Field(default=None, max_length=128)
-    room_type: str | None = Field(default=None, max_length=40)
 
 
 def _cookie_jar(cookies):
@@ -175,17 +159,35 @@ def query_free_classrooms(body: FreeClassroomRequest, session_token: str):
     with httpx.Client(cookies=_cookie_jar(cookies), timeout=TIMEOUT,
                       follow_redirects=False, headers={'Content-Type': 'application/json',
                                                        'Accept': 'application/json'}) as client:
-        building_name = body.building or (body.buildingId if body.buildingId and not body.buildingId.isdecimal() else None)
-        if building_name:
+        def verified_id(items, identifier, kind):
+            if not isinstance(items,list):
+                raise ApiError(502,f'学校未返回有效的{kind}列表')
+            if len([v for v in items if isinstance(v,dict) and str(v.get('id'))==str(identifier)])!=1:
+                raise ApiError(400,f'学校列表中没有该{kind}标识')
+            return str(identifier)
+
+        if body.building or body.buildingId:
             buildings = _school_json(client, 'GET', BASE + '/student/ws/room/get-buildings', session_token,
                                     params={'campusId': body.campusId, 'hasDataPermission': 'false'})
-            payload['buildingId'] = _select_school_item(buildings, building_name, '教学楼')
-        if body.room:
+            chosen = _select_school_item(buildings, body.building, '教学楼') if body.building else None
+            if body.buildingId:
+                school_id = verified_id(buildings,body.buildingId,'教学楼')
+                if chosen and chosen != school_id:
+                    raise ApiError(400,'教学楼名称与标识不一致')
+                chosen=school_id
+            payload['buildingId']=chosen
+        if body.room or body.roomId:
             if not payload['buildingId']:
                 raise ApiError(400, '指定教室时请一并说明教学楼')
             rooms = _school_json(client, 'GET', BASE + '/student/ws/room/get-rooms', session_token,
                                 params={'buildingId': payload['buildingId'], 'hasDataPermission': 'false'})
-            payload['roomId'] = _select_school_item(rooms, body.room, '教室')
+            chosen = _select_school_item(rooms, body.room, '教室') if body.room else None
+            if body.roomId:
+                school_id=verified_id(rooms,body.roomId,'教室')
+                if chosen and chosen!=school_id:
+                    raise ApiError(400,'教室名称与标识不一致')
+                chosen=school_id
+            payload['roomId']=chosen
         if body.room_type:
             payload['roomType'] = ROOM_TYPES[body.room_type]
         data = _school_json(client, 'POST', FREE_LIST, session_token, json=payload)

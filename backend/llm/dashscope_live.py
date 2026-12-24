@@ -58,12 +58,44 @@ def scan_approved_text(value, *, identity=(), local_numeric_scan=None):
     folded = normalize("NFKC", value).casefold()
     numeric_view = folded if local_numeric_scan is None else normalize("NFKC", local_numeric_scan).casefold()
     if (any(category(ch).startswith("C") and ch not in "\r\n\t" for ch in value)
+            or re.search(r"[^\s@,，;；：:]+@[^\s@,，;；]+\.[^\s@,，;；]+",folded)
             or _RAW_PRIVATE.search(numeric_view) or re.fullmatch(r"[+\-() 0-9]{4,}", folded)):
         raise ApiError(422, _PRIVATE)
     for identifier in identity:
         exact = normalize("NFKC", identifier or "").strip().casefold()
         if len(exact) >= 2 and exact in folded:
             raise ApiError(422, _PRIVATE)
+    return folded
+
+
+# Only concrete secret/transport patterns are prohibited on the native campus path.
+# A topic such as "学号编制规则" is not itself a credential.
+_NATIVE_SECRET = re.compile(
+    r"(?i)\b(?:https?://|file://|postgres(?:ql)?://|redis://|bearer\s+)|"
+    r"\b(?:sk|ak|gh[pousr]|github_pat|xox[bprs])[-_][a-z0-9_-]{6,}\b|"
+    r"\b(?:st|tgt|pt)-[a-z0-9_-]{8,}\b|"
+    r"\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}|\bAKIA[A-Z0-9]{12,}|"
+    r"(?:[A-Z]:[\\/]|\\\\[^\\\s]+[\\/]|/(?:home|users|private|var|mnt)/)|"
+    r"(?<!\d)(?:\d[ .()\-–]*){6,}(?!\d)|"
+    r"\b[a-z0-9+/_=-]{32,}\b|"
+    r"(?:密码|验证码|令牌|password|passcode|api[-_ ]?key|otp|cookie|authorization)"
+    r"\s*(?:是|为|[:：=])?\s*[a-z0-9!@#$%^&*._+-]{4,}"
+)
+
+def scan_native_text(value, *, identity=(), limit=400):
+    if not isinstance(value,str) or not value.strip() or len(value)>limit:
+        raise ApiError(422,"invalid_campus_text")
+    folded=normalize("NFKC",value).casefold()
+    numeric=re.sub(r"(?<!\d)20\d{2}[-年](?:0?[1-9]|1[0-2])[-月](?:0?[1-9]|[12]\d|3[01])日?(?!\d)","日期",folded)
+    # Real identifier/secret patterns, not campus business names or guessed speech intent.
+    if (any(category(ch).startswith("C") and ch not in "\r\n\t" for ch in value)
+            or re.search(r"[^\s@,，;；：:]+@[^\s@,，;；]+\.[^\s@,，;；]+",folded)
+            or _NATIVE_SECRET.search(numeric)):
+        raise ApiError(422,_PRIVATE)
+    for identifier in identity:
+        exact=normalize("NFKC",identifier or "").strip().casefold()
+        if len(exact)>=2 and exact in folded:
+            raise ApiError(422,_PRIVATE)
     return folded
 
 
@@ -144,17 +176,9 @@ class LiveModel:
         except (ApiError,TimeoutError):
             return None
 
-    async def organize_school_reads(self, items, identity=()):
-        from llm.business_response import organize
-        return await organize(self,items,identity)
-
-    async def resolve_school_plan(self, menu):
-        from llm.business_response import resolve_plan
-        return await resolve_plan(self,menu)
-
-    async def approve_school_plan(self, plan):
-        from llm.business_response import approve_plan
-        return await approve_plan(self,plan)
+    async def rewrite_public(self, question):
+        from knowledge.regulations.semantic_search import generate
+        return await generate(self,question)
 
     async def compress_public_history(self, snapshot, pending):
         from knowledge.regulations import public_history
@@ -164,13 +188,13 @@ class LiveModel:
         async with self._slots:
             return await public_history.summarize(snapshot,pending,key=self._key,tls=self._tls,transport=self._transport)
 
-    async def interpret_public(self, question, cards, *, guest=False, public_snapshot=None):
+    async def interpret_public(self, question, cards, *, guest=False, public_snapshot=None,selection=None):
         from knowledge.regulations import dashscope_sai
 
         if self._one_call or (self._sai_check and (question in self._sai_attempts or question not in
                 {dashscope_sai.SAI_SMOKE_QUESTION,dashscope_sai.SAI_SMOKE_MISSING})):
             return None
-        payload = dashscope_sai.verified_payload(question,cards)
+        payload = dashscope_sai.verified_payload(question,cards,**({"selection":selection} if selection is not None else {}))
         if payload is None:
             return None
         if self._slots.locked():
@@ -181,9 +205,62 @@ class LiveModel:
             self._sai_attempts.add(question)
         check_cancelled()
         async with self._slots:
-            return await dashscope_sai.request(payload,cards,key=self._key,tls=self._tls,
+            draft=await dashscope_sai.request(payload,cards,key=self._key,tls=self._tls,
                                                transport=self._transport,observe=self._observe,
                                                public_snapshot=public_snapshot if not guest else None)
+        if isinstance(draft,tuple):
+            from knowledge.regulations.claim_delivery import finish
+            return await finish(self,draft,question,cards,**({"prior_public_subject":selection.previous_clause} if selection and selection.previous_clause else {}))
+        return draft
+
+
+    async def complete_agent(self, messages, *, task="planning", tools=None, tool_choice="auto"):
+        """Actual provider-native tool_calls and natural stop using the common response parser."""
+        from llm.llm_api_client import _result
+        from llm.campus_intent import _decode
+        from llm.campus_tokenizer import count
+        from agent.runtime import run_store
+        if self._one_call or self._sai_check:
+            raise ApiError(409,"native_campus_unavailable_in_probe")
+        body={"model":MODEL,"messages":messages,"temperature":0,"enable_thinking":False,
+              "stream":False,"max_tokens":4096}
+        if tools:
+            body.update(tools=tools,tool_choice=tool_choice)
+        if count(json.dumps(body,ensure_ascii=False))+body["max_tokens"]>258000:
+            raise ApiError(422,"campus_context_budget")
+        outcome="error";usage=None;started=monotonic()
+        try:
+            check_cancelled()
+            async with self._slots, timeout(50):
+                transport=self._transport or httpx.AsyncHTTPTransport(verify=self._tls,trust_env=False,retries=0)
+                async with httpx.AsyncClient(transport=transport,timeout=httpx.Timeout(connect=8,read=40,write=8,pool=8),
+                                             trust_env=False,follow_redirects=False) as client:
+                    async with client.stream("POST",BASE_URL+"/chat/completions",json=body,
+                                             headers={"Authorization":"Bearer "+self._key,"Accept-Encoding":"identity"}) as response:
+                        if response.status_code!=200:
+                            raise ApiError(503,"校园模型请求失败，本次未自动重试。")
+                        raw=bytearray()
+                        async for chunk in response.aiter_bytes():
+                            check_cancelled()
+                            if len(raw)+len(chunk)>1048576:raise _ProtocolError()
+                            raw.extend(chunk)
+            payload=_decode(raw);choices=payload["choices"]
+            if payload.get("model")!=MODEL or len(choices)!=1 or choices[0]["message"].get("role")!="assistant":
+                raise _ProtocolError()
+            parsed=_result(payload)
+            ids=[item["id"] for item in parsed["calls"]]
+            if len(ids)!=len(set(ids)) or (bool(ids)!=(parsed["finish_reason"]=="tool_calls")):
+                raise _ProtocolError()
+            if tool_choice=="none" and ids:raise _ProtocolError()
+            parsed["message"].pop("reasoning_content",None)
+            usage=payload.get("usage");outcome="returned"
+            return parsed
+        except (KeyError,TypeError,ValueError,httpx.HTTPError,TimeoutError) as error:
+            raise ApiError(503,"校园模型回复未完成或格式无法识别。") from None
+        finally:
+            run_store.record_llm_call(task=task,purpose="campus_react",attempt=1,status="success" if outcome=="returned" else "failed",
+                                      latency_ms=1000*(monotonic()-started),raw_usage=usage)
+            if self._observe:self._observe({"task":"campus_react","outcome":outcome,**(usage or {})})
 
     async def stream(self, question, *, verified_tool_result=False):
         # Only the current validated text and a trusted static prefix leave this adapter.

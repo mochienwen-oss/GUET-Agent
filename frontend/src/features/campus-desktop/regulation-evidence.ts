@@ -1,6 +1,9 @@
 export type RegulationsStatus = 'ok' | 'partial' | 'clarify' | 'not_found' | 'out_of_scope' | 'unavailable'
 
 export interface RegulationCard {
+  doc_id?: string
+  version_id?: string
+  section_id?: string
   title: string
   text: string
   heading_path: string[]

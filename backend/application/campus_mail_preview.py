@@ -1,4 +1,4 @@
-"""Review bounded campus digest drafts. This module never contacts an SMTP provider."""
+"""Review bounded campus digest drafts; a separate live adapter only sends reviewed content."""
 from base64 import b64decode
 from datetime import UTC, datetime
 from email import policy
@@ -119,11 +119,14 @@ def capture_synthetic(subject, body, *, synthetic):
             if child.poll() is None:
                 child.kill()
 
-def register(app, *, synthetic, school_token, clean, school_read, exams):
+def register(app, *, synthetic, school_token, clean, school_read, exams, full=False):
     from campus.portal import tronclass
     from notifications import campus as original
     from notifications.mail import utcnow
     from application.campus_parity import Draft, Sources
+    from application import campus_mail_live as live
+    from pydantic import ValidationError
+    use_live = full and not synthetic
 
     prefix = '/api/profile/email-notifications'
     drafts, deliveries, previews = {}, {}, {}
@@ -142,11 +145,14 @@ def register(app, *, synthetic, school_token, clean, school_read, exams):
 
     @app.get(prefix)
     def get_mail(request: Request, user: User = Depends(require_auth)):
-        return settings(user.id, school_token(request, user))
+        token = school_token(request, user)
+        return live.settings(user) if use_live else settings(user.id, token)
 
     @app.put(prefix)
     def save_mail(body: Draft, request: Request, user: User = Depends(require_auth)):
         token = school_token(request, user)
+        if use_live:
+            value=live.save(user,body);previews.pop(token,None);return value
         if body.enabled:
             raise ApiError(503, 'mail_not_configured')
         drafts[user.id] = body.model_dump()
@@ -156,7 +162,7 @@ def register(app, *, synthetic, school_token, clean, school_read, exams):
     @app.get(prefix + '/deliveries')
     def get_deliveries(request: Request, user: User = Depends(require_auth)):
         school_token(request, user)
-        return deliveries.get(user.id, [])
+        return live.deliveries(user) if use_live else deliveries.get(user.id, [])
 
     def requested_sources(body):
         if len(set(body.sources)) != len(body.sources):
@@ -166,6 +172,11 @@ def register(app, *, synthetic, school_token, clean, school_read, exams):
     @app.post(prefix + '/verification')
     def verify_start(body: FixtureAddress, request: Request, user: User = Depends(require_auth)):
         token = school_token(request, user)
+        if use_live:
+            try:
+                return live.start(user,body.email)
+            except ValidationError:
+                raise ApiError(422,'invalid_email_address') from None
         if not synthetic:
             raise ApiError(503, 'mail_not_configured')
         if body.email != FIXTURE_RECIPIENT:
@@ -184,6 +195,9 @@ def register(app, *, synthetic, school_token, clean, school_read, exams):
     @app.post(prefix + '/verify')
     def verify_fixture(body: FixtureCode, request: Request, user: User = Depends(require_auth)):
         token = school_token(request, user)
+        if use_live:
+            previews.pop(token,None)
+            return live.verify(user,body.code)
         if not synthetic:
             raise ApiError(503, 'mail_not_configured')
         pending = verification.get(token)
@@ -217,33 +231,39 @@ def register(app, *, synthetic, school_token, clean, school_read, exams):
                 states[source] = 'ok'
             except ApiError as error:
                 states[source] = original.school_error_status(error)
-        template = settings(user.id, token)['template']
+        options = live.settings(user) if use_live else settings(user.id,token)
+        template = options['template']
         try:
             subject, content, event_count = digest(template, grouped, clean)
         except (ValueError, OSError, OverflowError):
             raise ApiError(502, 'email_preview_unavailable') from None
         ident = token_hex(16)
         sources_ready = any(state == 'ok' for state in states.values())
-        ready = synthetic and token in verified and sources_ready and event_count > 0
+        recipient = options.get('verified_email')
+        ready = bool((synthetic or (use_live and options['mail_ready'])) and recipient and sources_ready and event_count > 0)
         if ready:
-            previews[token] = (ident, tuple(sources), monotonic() + 300, subject, content, states.copy())
+            previews[token] = (ident, tuple(sources), monotonic() + 300, subject, content, states.copy(), recipient, user.id)
         else:
             previews.pop(token, None)
         return {'previewId': ident, 'sources': sources, 'template': template, 'subject': subject, 'body': content,
-                'recipient': FIXTURE_RECIPIENT if token in verified else None, 'source_status': states,
+                'recipient': recipient, 'source_status': states,
                 'simulation': synthetic, 'delivery_available': ready,
-                'reason': reason or (None if ready else 'email_verification_required' if token not in verified
+                'reason': (options.get('reason') if use_live else reason) or (None if ready else 'email_verification_required' if not recipient
                                      else 'email_no_content' if sources_ready else 'email_sources_unavailable')}
 
     @app.post(prefix + '/send', status_code=202)
     def simulate_mail(body: PreviewConfirmation, request: Request, user: User = Depends(require_auth)):
         token = school_token(request, user)
-        if not synthetic:
+        if not (synthetic or use_live):
             raise ApiError(503, 'mail_not_configured')
         sources = requested_sources(body)
-        prior = previews.pop(token, None)
-        if not prior or prior[:2] != (body.previewId, tuple(sources)) or prior[2] <= monotonic() or token not in verified:
+        prior = previews.get(token)
+        if (not prior or prior[:2] != (body.previewId, tuple(sources)) or prior[2] <= monotonic()
+                or prior[7]!=user.id or (not use_live and token not in verified)):
             raise ApiError(409, 'email_preview_required')
+        previews.pop(token,None)
+        if use_live:
+            return live.send_reviewed(user,token,prior[6],prior[3],prior[4],sources)
         try:
             sha = capture_synthetic(prior[3], prior[4], synthetic=synthetic)
         except Exception:
@@ -265,4 +285,6 @@ def register(app, *, synthetic, school_token, clean, school_read, exams):
             verification.clear()
             verified.clear()
 
+    app.state.desktop_mail_settings = get_mail
+    app.state.desktop_mail_preview = lambda request,user,src: preview_mail(Sources(sources=src),request,user)
     return clear

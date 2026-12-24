@@ -78,7 +78,7 @@ def _safe_name(filename: str, suffix: str) -> str:
         name = "上传文件" + suffix
     if not name.lower().endswith(suffix):
         name += suffix
-    return name[:120]
+    return name[:-len(suffix)][:120-len(suffix)] + suffix
 
 
 def save_bytes(db, *, user_id: int, conversation_id: int, filename: str,

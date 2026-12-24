@@ -137,10 +137,33 @@ class Gate:
     capability: str | None = None
 
 
+def requests_unsupported_write(question):
+    """A requested side effect is not a regulation lookup or a read-only tool.
+    Mere discussion of a rule on sending or deletion stays a policy question.
+    """
+    for part in re.split(r"[，,；;。!?！？]|然后|随后|顺便|顺手|同时|再帮我",question):
+        if _NORMATIVE.search(part):continue
+        if re.search(r"(?:请|帮我|替我|给我|再|并|顺便|^)(?:把.{0,28})?(?:发(?:一封)?(?:邮件|短信|消息)|发送|转发|删除|提交待办|改密码|代登录)",part):
+            return True
+    return False
+
+
+def needs_read_resolution(question,gate,card=None,*,include_unresolved=False):
+    """A resource mention can require clarification/planning, never authorizes a read or makes the whole message public."""
+    _FOLLOW=re.compile(r"同一|同样|照旧|刚才|刚刚|上一|上次|那[天次个项些]|改(?:为|成|到)|换(?:为|成|到)|更正|说错|不对|还是")
+    if gate.public_part or gate.application or gate.kind=="stop":return False
+    if gate.kind=="out" and gate.text not in {NO_ACCOUNT_READ,UNSUPPORTED}:return False
+    if _NORMATIVE.search(question) or requests_unsupported_write(question) or _THIRD_PARTY_READ.search(question):return False
+    if card and card.get("domain") in {"schedule","alerts"} and _FOLLOW.search(question):return True
+    if include_unresolved and gate.kind in {"lookup","clarify"} and not _NORMATIVE.search(question):return True
+    return bool(re.search(r"课表|日程|课程表|(?:什么|哪几|哪些|有|没|下节)课|(?:上|排)课|(?:节|堂)(?:课|要上)|上课安排|课.{0,5}(?:排|安排)|(?:处理|查|看|翻|读|几条|未读).{0,12}(?:通知|公告|[待代]办|作业)",question))
+
 def gate(question, plan):
     """Pure routing. Only an exact signed-in service plan may execute a private read."""
     if plan.no_lookup:
         return Gate("stop", plan.reply or NO_LOOKUP)
+    if requests_unsupported_write(question) and not plan.intent:
+        return Gate("out",plan.reply or UNSUPPORTED)
     split, part = _partition_actions(question)
     if split == "stop":
         return Gate("stop",NO_LOOKUP)
@@ -195,8 +218,8 @@ def gate(question, plan):
         return Gate("out", plan.reply or NO_ACCOUNT_READ)
     if contains_numeric_application(question):
         return Gate("clarify","请单独写出要换算的一项数值，以及它对应的考试或规则。")
-    if _LIVE_ROOM.search(question) and (not _NORMATIVE.search(question) or (
-            _REALTIME.search(question) and re.search(r"空着|可用|在哪|有空|实时|能去|剩几|还有空",question))):
+    from knowledge.regulations.search import is_live_room_query
+    if is_live_room_query(question):
         return Gate("live", plan.reply or LIVE)
     if _OPERATE.fullmatch(question):
         return Gate("service", plan.reply or UNSUPPORTED)

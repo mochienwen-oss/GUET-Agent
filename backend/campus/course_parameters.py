@@ -69,16 +69,16 @@ def _display(value, limit):
     return re.sub(r"([\\<>[\]()*_\x60|])", r"\\\1", plain)
 
 
-def render_course_result(result):
-    """Render a private, bounded result locally; never pass it to a model."""
+def interpret_course_result(result):
+    """Single source for displayed facts, read status, and downstream conditions."""
     if not isinstance(result, dict) or result.get("status") != "success":
         err = result.get("error") if isinstance(result, dict) else None
         if isinstance(err, dict) and err.get("code") == "school_login_required":
-            return "学校会话已失效，请重新登录后查询课表。"
-        return "课表查询未完成，暂时无法确认课程安排。"
+            return "学校会话已失效，请重新登录后查询课表。", "needs_user", None
+        return "课表查询未完成，暂时无法确认课程安排。", "not_verified", None
     data = result.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("activities"), list):
-        return "课表数据不完整，暂时无法确认课程安排。"
+        return "课表数据不完整，暂时无法确认课程安排。", "not_verified", None
     rows = data["activities"]
     missing_coverage = bool(data.get("warning") or data.get("warnings") or data.get("scope_note") or data.get("unplaced"))
     period = data.get("date_range")
@@ -93,7 +93,7 @@ def render_course_result(result):
     else:
         missing_coverage |= not isinstance(semester, dict) or not semester.get("id")
     lines = []
-    for row in rows[:12]:
+    for idx, row in enumerate(rows):
         if not isinstance(row, dict):
             missing_coverage = True
             continue
@@ -105,11 +105,18 @@ def render_course_result(result):
         dates = row.get("dates")
         day = _display(dates[0], 10) if isinstance(dates, list) and dates else ""
         missing_coverage |= row.get("date_filter_unknown") is True
-        lines.append("- " + "，".join(filter(None, (day, time, name, room))))
+        if idx < 12:
+            lines.append("- " + "，".join(filter(None, (day, time, name, room))))
     if len(rows) > 12:
         lines.append("仅列出前 12 条，完整安排请查看课表。")
     if missing_coverage:
         lines.append("当前结果未覆盖全部查询范围或课表信息，不能据此断言无课。")
     if not lines:
-        return "所返回课表在查询范围内没有课程安排。"
-    return "课表结果：\n" + "\n".join(lines)
+        return "所返回课表在查询范围内没有课程安排。", "verified", False
+    return ("课表结果：\n" + "\n".join(lines),
+            "not_verified" if missing_coverage else "verified",
+            None if missing_coverage else bool(rows))
+
+
+def render_course_result(result):
+    return interpret_course_result(result)[0]

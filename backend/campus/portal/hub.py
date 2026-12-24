@@ -91,7 +91,7 @@ async def _pump(token, cookie):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # 网络/鉴权/协议异常统一重试，超过退避上限后继续
-            logger.info('portal_ws_down reason=%s token=%s…', type(exc).__name__, token[:6])
+            logger.info('portal_ws_down reason=%s', type(exc).__name__)
             if isinstance(exc, InvalidStatus) and exc.response.status_code in (401, 403):
                 # 会话失效：不再空转，交给前端提示重新登录。
                 tronclass.drop_session(token)

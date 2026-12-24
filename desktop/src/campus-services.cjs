@@ -31,6 +31,7 @@ const CHAT_ERRORS=new Set(["campus_model_unavailable","invalid_campus_tool_call"
 const COURSE_ERRORS=new Set(["current_semester_unverified","invalid_school_schedule"]);
 
 function createServices(fail){
+  let mailAvailability=null; // Server-advertised availability is not a send authorization.
   const object=(v,code="invalid_service_response")=>{
     if(!v||typeof v!=="object"||Array.isArray(v)) fail(code);
     return v;
@@ -79,14 +80,23 @@ function createServices(fail){
     return {enabled:bool(value.enabled,code),mode:enumValue(value.mode,["scheduled","model"],code),send_time:value.send_time,
       template:enumValue(value.template,["compact","grouped","deadline"],code),scheduled_sources:sourceChoices(value.scheduled_sources,code)};
   }
+  function address(value,mode,code="invalid_service_response"){
+    if(value===null)return null;
+    if(mode==="synthetic-school")return fixtureAddress(value,mode);
+    if(mode!=="real-school"||typeof value!=="string"||value.length>254||
+      !/^[A-Za-z0-9.!#$%&'*+/=?^_{}|~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value))fail(code);
+    return value;
+  }
   function settings(value,mode){
     const data=prefs(value,"invalid_service_response");
-    const availability=mode==="synthetic-school"?"simulation":"unavailable";
-    if(value.availability!==availability||value.mail_ready!==false||
-        value.reason!==(mode==="synthetic-school"?null:"mail_not_configured")) fail("invalid_service_response");
-    const verified_email=fixtureAddress(value.verified_email,mode),pending_email=fixtureAddress(value.pending_email,mode);
-    if(data.enabled) fail("invalid_service_response");
-    return {...data,availability,mail_ready:false,verified_email,pending_email,
+    const availability=enumValue(value.availability,mode==="synthetic-school"?["simulation"]:["ready","unavailable"]);
+    const ready=availability==="ready";
+    if(value.mail_ready!==ready||value.reason!==(availability==="unavailable"?"mail_not_configured":null))
+      fail("invalid_service_response");
+    const verified_email=address(value.verified_email,mode),pending_email=address(value.pending_email,mode);
+    if(data.enabled && (mode==="synthetic-school"||!verified_email))fail("invalid_service_response");
+    mailAvailability=availability;
+    return {...data,availability,mail_ready:ready,verified_email,pending_email,
       school_login_required:bool(value.school_login_required),reason:value.reason};
   }
   function fixtureAddress(value,mode){
@@ -190,10 +200,11 @@ function createServices(fail){
       keys(input,["displayName"]);return {displayName:profileName(input.displayName,"invalid_input")};
     },project:profile},
     capabilities:{method:"GET",path:CAPABILITIES,parse:noArgs,project:(v,mode)=>{
-      const emailDelivery=mode==="synthetic-school"?"simulation":"unavailable";
-      if(v.portal!==true||v.classrooms!==(mode==="synthetic-school")||v.timetable!==true||v.grades!==false||v.emailDelivery!==emailDelivery)
+      const emailDelivery=enumValue(v.emailDelivery,mode==="synthetic-school"?["simulation"]:["ready","unavailable"]);
+      if(v.portal!==true||v.timetable!==true||v.grades!==false||(mode==="synthetic-school"&&v.classrooms!==true))
         fail("invalid_service_response");
-      return {portal:true,classrooms:mode==="synthetic-school",timetable:true,grades:false,emailDelivery};
+      mailAvailability=emailDelivery;
+      return {portal:true,classrooms:bool(v.classrooms),timetable:true,grades:false,emailDelivery};
     }},
     portalOverview:{method:"GET",path:PORTAL+"/overview",scopes:PORTAL_SOURCES,parse:noArgs,project:(value,_mode,bind)=>{
       const counts=object(value.counts);
@@ -237,47 +248,52 @@ function createServices(fail){
     saveEmailSettings:{method:"PUT",path:MAIL,parse:(input,mode)=>{
       keys(input,["enabled","mode","send_time","template","scheduled_sources"]);
       const data=prefs(input,"invalid_input");
-      if(data.enabled) fail("mail_not_configured");
+      if(data.enabled && (mode==="synthetic-school"||mailAvailability==="unavailable")) fail("mail_not_configured");
       return data;
     },project:settings},
     emailDeliveries:{method:"GET",path:MAIL+"/deliveries",array:true,parse:noArgs,project:(value,mode)=>{
       const rows=list(value,50);
-      if(rows.length) mockOnly(mode);
       return rows.map(raw=>{
         const r=object(raw);
+        if(mode==="real-school")return {id:string(r.id,80,1),trigger:enumValue(r.trigger,["manual","scheduled","model"]),
+          status:enumValue(r.status,["sent","pending","sending","retry","unknown","failed","cancelled"]),sources:sourceList(r.sources,"invalid_service_response"),updated_at:string(r.updated_at,80,1)};
         if(r.status!=="simulated"||r.trigger!=="manual") fail("invalid_service_response");
         return {...captureMeta(r),id:string(r.id,80,1),trigger:"manual",status:"simulated",sources:sourceList(r.sources,"invalid_service_response"),
           updated_at:string(r.updated_at,80,1)};
       });
     }},
     requestEmailVerification:{method:"POST",path:MAIL+"/verification",parse:(input,mode)=>{
-      noArgs(input);mockOnly(mode);return {email:FIXTURE_EMAIL};
+      if(mode==="synthetic-school"){noArgs(input);return {email:FIXTURE_EMAIL};}
+      if(mailAvailability==="unavailable")fail("mail_not_configured");
+      keys(input,["email"]);return {email:address(input.email,mode,"invalid_input")};
     },project:(v,mode)=>{
-      if(v.simulation!==true||fixtureAddress(v.pending_email,mode)!==FIXTURE_EMAIL) fail("invalid_service_response");
+      const simulation=mode==="synthetic-school",pending_email=address(v.pending_email,mode);
+      if(!pending_email||simulation!==Boolean(v.simulation))fail("invalid_service_response");
       const expires_in=integer(v.expires_in,1800);
       if(!expires_in) fail("invalid_service_response");
-      return {pending_email:FIXTURE_EMAIL,expires_in,simulation:true};
+      return {pending_email,expires_in,simulation};
     }},
     verifyEmail:{method:"POST",path:MAIL+"/verify",parse:(input,mode)=>{
-      keys(input,["code"]);mockOnly(mode);
+      keys(input,["code"]);
+      if(mode==="real-school"&&mailAvailability==="unavailable")fail("mail_not_configured");
       if(typeof input.code!=="string"||!/^\d{6}$/.test(input.code)) fail("invalid_input");
       return {code:input.code};
     },project:(value,mode)=>{
       const result=settings(value,mode);
-      if(result.verified_email!==FIXTURE_EMAIL||result.pending_email!==null) fail("invalid_service_response");
+      if(!result.verified_email||result.pending_email!==null) fail("invalid_service_response");
       return result;
     }},
     previewEmail:{method:"POST",path:MAIL+"/preview",parse:mailBody,project:(v,mode)=>{
-      const synthetic=mode==="synthetic-school",recipient=fixtureAddress(v.recipient,mode);
+      const synthetic=mode==="synthetic-school",recipient=address(v.recipient,mode);
       const sources=sourceList(v.sources,"invalid_service_response"),source_status=sourceStatus(v.source_status);
       if(Object.keys(source_status).length!==sources.length||!sources.every(k=>Object.hasOwn(source_status,k)))
         fail("invalid_service_response");
       const hasOkSource=Object.values(source_status).includes("ok");
       if(typeof v.delivery_available!=="boolean"||v.simulation!==synthetic||
-         (v.delivery_available&&(!synthetic||!recipient||!hasOkSource)))
+         (v.delivery_available&&(!recipient||!hasOkSource)))
         fail("invalid_service_response");
       const delivery_available=v.delivery_available;
-      const reason=!synthetic?"mail_not_configured":!recipient?"email_verification_required":
+      const reason=!synthetic&&v.reason==="mail_not_configured"&&!delivery_available?"mail_not_configured":!recipient?"email_verification_required":
         delivery_available?null:hasOkSource?"email_no_content":"email_sources_unavailable";
       if(v.reason!==reason) fail("invalid_service_response");
       const previewId=hex(v.previewId,32);
@@ -297,6 +313,22 @@ function createServices(fail){
       return {...captureMeta(v),id:string(v.id,80,1),sources:sourceStatus(v.sources),status:"simulated"};
     }},
   };
+  services.portalRefresh={...services.portalOverview,method:"POST",path:PORTAL+"/overview/refresh"};
+  services.portalStatus={method:"GET",path:PORTAL+"/status",parse:noArgs,project:(v,mode)=>{
+    const p=object(v.push);return {session_ready:bool(v.session_ready),push:{
+      connected:bool(p.connected),subscribers:integer(p.subscribers,2048),state:enumValue(p.state,
+        mode==="synthetic-school"?["simulation"]:["live","idle","connecting","retry","expired"])}};}};
+  services.upcomingExams={method:"GET",path:"/api/campus/exams",parse:noArgs,project:v=>{
+    if(v.source!=="term_timetable"||v.scope!=="upcoming_marked")fail("invalid_service_response");
+    const rows=list(v.items,1000);if(integer(v.count,1000)!==rows.length)fail("invalid_service_response");
+    return {source:v.source,scope:v.scope,count:v.count,items:rows.map(r=>({title:string(r.title,180,1),
+      detail:nullable(r.detail,180),course:nullable(r.course,180),when:nullable(r.when,80),due:nullable(r.due,80)}))};}};
+  services.sendReviewedEmail={method:"POST",path:MAIL+"/send",parse:(input,mode)=>{
+    if(mode!=="real-school")fail("invalid_input");
+    keys(input,["sources","previewId"]);return {...mailBody({sources:input.sources}),previewId:hex(input.previewId,32,"invalid_input")};
+    },project:(v,mode)=>{
+      if(mode!=="real-school"||v.simulation!==false||v.phase!==v.status)fail("invalid_service_response");
+      return {id:hex(v.id,32),status:enumValue(v.status,["sent","unknown","failed"]),phase:v.phase,sources:sourceList(v.sources,"invalid_service_response")};}};
   Object.defineProperty(services,"projectFullClassroom",{value:v=>classroomResult(v,true)});
   return Object.freeze(services);
 }

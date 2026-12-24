@@ -1,46 +1,31 @@
 """One public policy answerer for both local desktop transports."""
 from dataclasses import dataclass
-import re
 
+from .regulation_intent import PublicScope
 from .public_evidence import select
+from .policy_coverage import public_identity,incomplete_identity,unresolved_source
 
 RELATED_PARENT_POOL = 8
 
-_OLD = re.compile(r"旧版|老版|当时版本|最新版|现行版|(?:最新|最近一次)修订|当前有效|现行有效")
-_VERSION = re.compile(r"(?:19|20)\d{2}\s*年?(?:修订)?版|[〔【(\[]\s*(?:19|20)\d{2}\s*[〕】)\]]\s*\d+号")
-
-
-def answer_regulation_turn(question, *, with_attachment=False, related=True):
+def answer_regulation_turn(question, *, with_attachment=False, related=True, subquestions=(),selection=None):
     from .service import query_regulations
 
     if with_attachment:
         return {"text":"本机只检索公开规章，不会读取附件。","regulation_cards":[],"regulations_status":"out_of_scope"}
-    # The public index has edition identities, not an audited live register.
-    # A later repeal cannot be ruled out by a historical enactment/repeal clause.
-    current=re.search(r"(?:现在|当前|目前|如今|至今|仍(?:然)?|最近|现在还).{0,16}(?:有效|生效|执行|施行|适用|实施|废止|作废|取代)|"
-                      r"(?:还(?:在|能|算|是)?|是否|有没有).{0,5}(?:有效|管用|生效|废止|作废|失效)|现行有效|当前效力",question)
-    # “某年级是否适用此条” is an object/scope inquiry, not proof that the historical
-    # document remains legally current. Do not pre-empt a verifiable transition clause.
-    from .policy_coverage import _COHORT
-    vague_scope=not _COHORT.search(question) and re.search(r"(?:还(?:在|能|算|是)?|是否|有没有).{0,5}适用",question)
-    if current or vague_scope:
-        return {"text":"这些是已收录的历史文本，没有经核实的现行效力记录，不能据此断定目前仍有效或已废止。",
-                "regulation_cards":[],"regulations_status":"clarify","reason":"current_applicability_unverified"}
-    if _OLD.search(question) and not _VERSION.search(question):
-        year=re.search(r"(?:19|20)\d{2}",question)
-        hint=(f"请补充要查的 {year[0]} 年版本的文件名或文号，不会用其他年份代替。"
-              if year else "请提供要查版本的文号或年份。收录了文件不等于已核实它仍然有效。")
-        return {"text":hint,
-                "regulation_cards":[],"regulations_status":"clarify"}
+    if selection is not None and (not isinstance(selection,PublicScope) or not selection.permits(question)):
+        return {"text":"本轮没有绑定这项公开查询。","regulation_cards":[],"regulations_status":"out_of_scope"}
+    if selection is not None:
+        from .service import selected_regulations
+        from .related import related_materials
+        raw=selected_regulations(question,selection,limit=RELATED_PARENT_POOL,ranking_queries=tuple(subquestions))
+        return related_materials(question,raw,selection=selection)
     if not related:  # Frozen answer-selection experiments only; no desktop caller sets it.
         return select(question,query_regulations(question,limit=16))
     from .related import related_materials
-    from .policy_coverage import compose_coverage, cover_reviewed_conflicts, general_coverage
-    def lookup(q,preferred=None):
-        raw=query_regulations(q,limit=RELATED_PARENT_POOL,related=True)
-        return related_materials(q,raw,preferred=preferred) if preferred else related_materials(q,raw)
-    base=compose_coverage(question,lookup(question),lookup)
-    return cover_reviewed_conflicts(question,general_coverage(question,base,lookup),lookup)
+    # All three channels use the original admission, edition and scope constraints.
+    # Only the embedding / lexical ranking input varies. Parents are never truncated.
+    options={"ranking_queries":tuple(subquestions)} if subquestions else {}
+    return related_materials(question,query_regulations(question,limit=RELATED_PARENT_POOL,related=True,**options))
 
 
 def public_payload(result,question=None):
@@ -53,29 +38,31 @@ def public_payload(result,question=None):
     if status not in {"ok","partial"}:
         return {"text":result["text"][:1000],"regulations_status":status,"regulation_cards":[]}
     output=[]
-    for row in result.get("regulation_cards",[])[:3]:
-        full=row["text"]
-        if len(full)>4000:
-            # Retain an actual contiguous window around the selected excerpt.
-            match=next(((full.find(t),len(t)) for t in result["text"].splitlines() if len(t)>5 and t in full),None)
-            offset=max(0,min(len(full)-4000,match[0]-120)) if match else 0
-        else:
-            offset=0
-        body=full[offset:offset+4000]
+    oversized=False
+    for row in result.get("regulation_cards",[])[:8]:
+        if incomplete_identity(row):return unresolved_source()
+        body=row["text"]
+        if len(body)>4000:
+            oversized=True
+            continue
         verified=[]
         for span in (row.get("highlights") or [])[:12]:
             if not isinstance(span,dict):
                 continue
             a,b,part=(span.get(k) for k in ("start","end","text"))
-            if (type(a) is int and type(b) is int and offset<=a<b<=offset+len(body)
-                    and isinstance(part,str) and len(part)<=160 and full[a:b]==part
-                    and (not verified or a-offset>=verified[-1]["end"])):
-                verified.append(dict(start=a-offset,end=b-offset,text=part))
-        card={"title":row["title"][:200],"text":body,"heading_path":
+            if (type(a) is int and type(b) is int and 0<=a<b<=len(body)
+                    and isinstance(part,str) and len(part)<=160 and body[a:b]==part
+                    and (not verified or a>=verified[-1]["end"])):
+                verified.append(dict(start=a,end=b,text=part))
+        card={**public_identity(row),"title":row["title"][:200],"text":body,"heading_path":
               [h[:200] for h in (row.get("heading_path") or [])[:8]],"highlights":verified}
         if row.get("rank_group") in {"primary","related"}:
             card["rank_group"]=row["rank_group"]
         output.append(card)
+    if oversized:
+        if not output:
+            return {"text":"原文超过传输上限，不能提供完整条款。","regulations_status":"unavailable","regulation_cards":[]}
+        result={**result,"text":"部分原文无法完整传输。"+result["text"]};status="partial"
     if not output:
         return {"text":"暂未找到相关原文。","regulations_status":"not_found","regulation_cards":[]}
     payload={"text":result["text"][:1000],"regulations_status":status,"regulation_cards":output}
@@ -91,11 +78,25 @@ class PublicReply:
     Only a caller that has authorized this turn may supply an interpreter.
     """
     evidence: dict
+    rewrite_state: str = "local"
+    selection: PublicScope | None = None
 
     @classmethod
-    def lookup(cls, question, *, with_attachment=False):
-        found = answer_regulation_turn(question, with_attachment=with_attachment)
-        return cls(public_payload(found,question))
+    def lookup(cls, question, *, with_attachment=False, subquestions=(),selection=None):
+        options={}
+        if subquestions:options["subquestions"]=subquestions
+        if selection is not None:options["selection"]=selection
+        found=answer_regulation_turn(question,with_attachment=with_attachment,**options)
+        return cls(public_payload(found,question),selection=selection)
+
+    @classmethod
+    async def acquire(cls,question,*,provider,run_sync,with_attachment=False,selection=None):
+        from .semantic_search import rewrite
+        options={"selection":selection} if selection is not None else {}
+        variants,state=await rewrite(question,None if with_attachment else provider,**options)
+        result=await run_sync(lambda: cls.lookup(question,with_attachment=with_attachment,**options,
+                                                **({"subquestions":variants} if variants else {})))
+        return cls(result.evidence,state,selection)
 
     def display(self, *, application=None, legacy_highlighter=None):
         """Preserve the original evidence for local history; render a separate view."""
@@ -106,6 +107,7 @@ class PublicReply:
             spans = legacy_highlighter(answer["text"], cards)
             if spans:
                 answer = {**answer, "answer_highlights": spans}
+        if self.selection is not None:application=self.selection.application
         if application is not None:
             from .policy_values import render_application
             return render_application(application, answer)
@@ -118,6 +120,10 @@ class PublicReply:
 
     async def interpret(self, question, authorized_interpreter):
         """Offer only ranked display cards; keep cancellation distinct from provider failure."""
+        if self.selection is not None:
+            if not isinstance(self.selection,PublicScope) or not self.selection.permits(question):
+                return {"text":"本轮没有绑定这项公开查询。","regulation_cards":[],"regulations_status":"out_of_scope"}
+            if not self.selection.allow_cloud:return self.display()
         if not self.has_ranked_evidence:
             return self.evidence
         from .dashscope_sai import UNAVAILABLE, apply_answer
@@ -128,3 +134,38 @@ class PublicReply:
         except Exception:
             interpretation = UNAVAILABLE
         return apply_answer(self.evidence, interpretation,question=question)
+
+
+async def retrieve_public_tool(query,*,provider,run_sync,allow_cloud=True,identity=(),keywords=()):
+    """Return observed source facts, not a nested generated answer.
+
+    The native tool invocation selects the query. The approved immutable public
+    snapshot, not the caller's account identity or a model opinion, owns sources.
+    The outer agent receives the full observation and retains the original cards.
+    """
+    from .dashscope_sai import edition_metadata,verified_source
+    from .policy_coverage import source_key
+    scope=PublicScope.from_tool(query,allow_cloud=allow_cloud,keywords=keywords)
+    def result(display,sources=(),rewrite_state="local"):
+        return {"observation":{"status":display["regulations_status"],"sources":list(sources),
+                               "current_register_verified":False,"source_conflict":bool(display.get("source_conflict")),
+                               "rewrite_state":rewrite_state,"detail":display["text"]},
+                "display":display}
+    if scope is None:
+        return result({"text":"公共检索参数无法安全处理。","regulations_status":"out_of_scope","regulation_cards":[]})
+    turn=await PublicReply.acquire(scope.clause,provider=provider if allow_cloud else None,run_sync=run_sync,selection=scope)
+    display=dict(turn.evidence);cards=[];sources=[];used=set();unverified=False
+    for card in display["regulation_cards"]:
+        ident=source_key(card)
+        if not public_identity(card) or not verified_source(card):
+            unverified=True;continue
+        if ident in used:continue
+        used.add(ident);cards.append(card)
+        sources.append({**public_identity(card),"title":card["title"],"heading_path":list(card["heading_path"]),
+                        "original":card["text"],"rank_group":card.get("rank_group"),
+                        "edition_metadata":edition_metadata(card)})
+    display["regulation_cards"]=cards
+    if unverified:
+        display["regulations_status"]="partial" if cards else "unavailable"
+        display["text"]+="\n部分原文未通过批准的来源身份核验。" if cards else "\n本轮没有通过来源身份核验的原文。"
+    return result(display,sources,turn.rewrite_state)

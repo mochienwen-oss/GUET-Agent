@@ -24,6 +24,12 @@ const school=computed(()=>campusScope.value==='school'&&campusStatus.value.authe
 const data=ref<Snapshot>(), state=ref<Stage>('idle'), busy=ref(false), note=ref('')
 const mfa=ref<'needed'|'code'|'school'|''>(''), otp=ref('')
 const foreground=ref(false)
+const exams=ref<{title:string;when?:string;due?:string;detail?:string}[]>(),examNote=ref(''),examBusy=ref(false)
+async function showExams(){if(examBusy.value||!school.value)return;const epoch=campusEpoch.value;examBusy.value=true;examNote.value=''
+ try{const out=await campusRequest<{items:NonNullable<typeof exams.value>}>('upcomingExams')
+   if(epoch===campusEpoch.value)exams.value=out.items
+ }catch{if(epoch===campusEpoch.value)examNote.value='课表考试标记暂时读不到。'}
+ finally{if(epoch===campusEpoch.value)examBusy.value=false}}
 const reduceMotion=window.matchMedia('(prefers-reduced-motion: reduce)')
 let bellMotion:Animation|undefined
 let bellMotionSource:'activation'|'unread'|undefined
@@ -153,7 +159,7 @@ function resetMode(){
   stopBellMotion()
   dismiss(false,false)
   serial++;data.value=undefined;state.value='idle';note.value=mfa.value=otp.value=''
-  busy.value=false;seenAnnouncementAt.value=viewCutoff.value=0
+  busy.value=false;exams.value=undefined;examNote.value='';examBusy.value=false;seenAnnouncementAt.value=viewCutoff.value=0
 }
 
 function code(error:unknown){return error instanceof CampusRequestError?error.code:'service_unavailable'}
@@ -187,14 +193,15 @@ async function action(work:(active:()=>boolean)=>Promise<void>, onError:(reason:
   try{await work(active)}catch(error){if(active())onError(error)}
   finally{if(active())busy.value=false}
 }
-async function read(active:()=>boolean){
-  const overview=await campusRequest<Snapshot>('portalOverview')
+async function read(active:()=>boolean,force=false){
+  const overview=await campusRequest<Snapshot>(force?'portalRefresh':'portalOverview')
   if(!active())return
   if(!overview||![overview.todos,overview.notifications,overview.bulletins].every(Array.isArray))throw new Error('invalid overview')
   data.value=overview
   currentTime.value=Date.now();state.value='ready';mfa.value='';note.value=''
 }
 function refresh(){return action(read)}
+function manualRefresh(){return action(active=>read(active,true))}
 function startMfa(){
   return action(async active=>{
     const reply=await campusRequest<{required:boolean}>('portalMfaStart')
@@ -237,6 +244,18 @@ watch([open,auto,foreground,school,state,mfa],([shown,enabled,focused,allowed,re
     if(open.value&&auto.value&&school.value&&document.visibilityState==='visible'&&document.hasFocus()&&!mfa.value)void refresh()
   },60000)
   clean(()=>window.clearInterval(timer))
+})
+watch([open,foreground,school,auto,mfa],([shown,front,logged,enabled,verification],_,cleanup)=>{
+ if(!shown||!front||!logged||!enabled||verification)return
+ let stopped=false,timer=0
+ async function listen(){try{
+   const ev=await campusRequest<{kind:string}>('portalWait')
+   if(stopped)return
+   if(ev.kind==='expired'){await refresh();return}
+   if(['portal','resync'].includes(ev.kind))await manualRefresh()
+   if(!stopped)timer=window.setTimeout(listen,1000)
+ }catch{if(!stopped)timer=window.setTimeout(listen,15000)}}
+ void listen();cleanup(()=>{stopped=true;window.clearTimeout(timer);void campusRequest('cancelPortalWait').catch(()=>{})})
 })
 watch(badge,(count,previous)=>{
   if(!count||count<=(previous??0))return
@@ -301,7 +320,7 @@ onBeforeUnmount(()=>{
           </div>
           <template v-else>
             <CampusPortalList :key="tab" :section="tab" :items="rows" :loading="busy" :state="listState" :note="listNote"
-              @refresh="refresh" @open="openItem">
+              @refresh="manualRefresh" @open="openItem">
               <template #refresh-options>
                 <label class="bell-refresh-pref" title="仅在此面板打开且处于前台时，每分钟刷新一次">
                   <input id="campus-portal-auto-refresh" v-model="auto" type="checkbox"
@@ -310,6 +329,7 @@ onBeforeUnmount(()=>{
                 </label>
               </template>
             </CampusPortalList>
+            <details v-if="tab==='todos'" class="bell-exams" @toggle="e=>{if((e.target as HTMLDetailsElement).open)showExams()}"><summary>课表中的近期考试</summary><p v-if="examBusy">正在读取…</p><p v-else-if="examNote" role="status">{{examNote}}</p><ul v-else-if="exams?.length"><li v-for="(exam,i) in exams" :key="i">{{exam.title}} <span>{{exam.when||exam.due}} {{exam.detail}}</span></li></ul><p v-else-if="exams">当前课表没有近期考试标记。</p></details>
             <div v-if="mfa" class="bell-notice">
               <AppButton v-if="mfa==='needed'" id="campus-portal-mfa-start" type="button" size="sm" :disabled="busy"
                 @click="startMfa">获取教学平台验证码</AppButton>
@@ -329,7 +349,7 @@ onBeforeUnmount(()=>{
 </template>
 
 <style scoped>
-.campus-bell-button{width:36px;height:34px;position:relative;display:grid;place-items:center;flex:none;padding:0;border:1px solid var(--border);
+.bell-exams{padding:8px 18px;color:var(--text-muted)}.bell-exams summary{cursor:pointer}.bell-exams li{margin:6px 0}.campus-bell-button{width:36px;height:34px;position:relative;display:grid;place-items:center;flex:none;padding:0;border:1px solid var(--border);
   border-radius:var(--radius-pill);background:var(--surface-2);color:var(--text-muted);cursor:pointer;-webkit-app-region:no-drag;app-region:no-drag;
   transition:background-color 140ms var(--ease),color 140ms var(--ease),border-color 140ms var(--ease),box-shadow 140ms var(--ease),transform 150ms var(--ease)}
 .campus-bell-button:hover,.campus-bell-button[aria-expanded=true]{color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent-border)}

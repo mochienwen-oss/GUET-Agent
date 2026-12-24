@@ -35,7 +35,8 @@ def _diagnostic(error):
 
 def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
              on_progress=None, requests_left=None, on_tool_result=None, on_output=None, on_usage=None,
-             prepare=None):
+             prepare=None, complete_request=None):
+    complete_request = complete_request or complete_sync
     calls, results, usage = [], [], []
     for step in range(max_steps):
         check_cancelled()
@@ -69,7 +70,7 @@ def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
 
         try:
             streaming = {'on_delta': delta, 'on_tick': tick} if on_output else {}
-            response = complete_sync(messages, task=task, tools=tools,
+            response = complete_request(messages, task=task, tools=tools,
                                      tool_choice="auto" if max_calls is None or len(calls) < max_calls else "none", **streaming)
         except BaseException as error:
             code, reason, http_status = _diagnostic(error)

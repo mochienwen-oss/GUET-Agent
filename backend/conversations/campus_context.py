@@ -49,6 +49,12 @@ def _scope(token, owner, conversation):
     return digest(_KEY, f"{owner}:{conversation}:{token}".encode(), "sha256").hex()
 
 
+def agent_record(token, owner, conversation, source_id, outcome, goals):
+    """Persist verified goal records without inferring a second intent from the user text."""
+    return {"scope": _scope(token, owner, conversation), "domain": "agent", "slots": {},
+            "source": source_id, "status": outcome, "goals": list(goals.values())}
+
+
 def card_record(intent, *, token, owner, conversation, source_id, outcome, question="", today=None, period=None, time_band=None, course_slots=None):
     """The only persisted data are bounded slots, status and source message ID."""
     if intent not in _DOMAINS or not token or type(source_id) is not int or source_id <= 0:
@@ -86,7 +92,7 @@ def active_card(answer_metadata, *, token, owner, conversation, source_id):
     seal = card.get("scope")
     if not isinstance(seal, str) or not compare_digest(seal, _scope(token, owner, conversation)):
         return None
-    return card if card.get("domain") in _DOMAINS.values() and isinstance(card.get("slots"), dict) else None
+    return card if (card.get('domain')=='agent' or card.get('domain') in _DOMAINS.values()) and isinstance(card.get('slots'),dict) else None
 
 
 def add_record(answer, card):

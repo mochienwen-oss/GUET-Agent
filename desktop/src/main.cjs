@@ -1,6 +1,6 @@
 'use strict';
 
-const {app,BrowserWindow,ipcMain,protocol,net,nativeTheme,screen,shell}=require('electron');
+const {app,BrowserWindow,ipcMain,protocol,net,nativeTheme,screen,shell,dialog,clipboard}=require('electron');
 const {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,renameSync}=require('node:fs');
 const path=require('node:path');
 const {setTimeout:sleep}=require('node:timers/promises');
@@ -79,9 +79,22 @@ const campusOps=Object.freeze({
     return {semesterId:a.semesterId};
   },
   capabilities:noArgs,
+  copyReply:a=>{checkKeys(a,["text"]);return a;},
+  attachTable:a=>{checkKeys(a,["id","name","bytes"]);return a;},
+  describeTable:a=>{checkKeys(a,["id","handle","sheet"]);return a;},
+  computeTable:a=>{checkKeys(a,["id","handle","sheet","operation","group_by","values","weights","id_column"]);return a;},
+  exportAnswer:a=>{checkKeys(a,["id","handle","format"]);return a;},
+  downloadArtifact:a=>{checkKeys(a,["id","handle"]);return a;},
+  avatarGet:noArgs,
+  avatarPut:a=>{checkKeys(a,["bytes","mime"]);return a;},
+  avatarDelete:noArgs,
+  loginHistory:noArgs,
+  memoryList:noArgs,
+  memorySet:a=>{checkKeys(a,["key","value"]);return a;},
+  memoryForget:a=>{checkKeys(a,["key"]);return a;},
   profileIdentity:noArgs,
   updateProfileName:a=>{checkKeys(a,['displayName']);return {displayName:a.displayName};},
-  portalOverview:noArgs,
+  portalOverview:noArgs, portalRefresh:noArgs, upcomingExams:noArgs, portalStatus:noArgs, portalWait:noArgs, cancelPortalWait:noArgs,
   portalTodos:noArgs,
   portalNotifications:noArgs,
   portalBulletins:noArgs,
@@ -96,17 +109,18 @@ const campusOps=Object.freeze({
   guestChat:a=>{checkKeys(a,['message']);return a;},
   guestChatStream:a=>{checkKeys(a,['streamId','message']);return a;},
   cancelGuestChatStream:a=>{checkKeys(a,['streamId']);return a;},
-  chatIntentionalSend:a=>{checkKeys(a,['id','streamId','text','title']);return a;},
-  chatStream:a=>{checkKeys(a,['id','streamId','text','retryId','title','outboundConsent']);return a;},
+  regenerateAnswer:a=>{checkKeys(a,['id','streamId','retryId']);return a;},
+  chatIntentionalSend:a=>{checkKeys(a,['id','streamId','text','title','fileHandles']);return a;},
+  chatStream:a=>{checkKeys(a,['id','streamId','text','retryId','title','outboundConsent','fileHandles']);return a;},
   cancelChatStream:a=>{checkKeys(a,['streamId']);return a;},
   chatTurn:a=>{checkKeys(a,["text"]);return {text:a.text};},
   emailSettings:noArgs,
   saveEmailSettings:a=>a,
   emailDeliveries:noArgs,
-  requestEmailVerification:noArgs,
+  requestEmailVerification:a=>{checkKeys(a,['email']);return a;},
   verifyEmail:a=>{checkKeys(a,['code']);return {code:a.code};},
   previewEmail:a=>a,
-  simulateEmail:a=>a,
+  simulateEmail:a=>a, sendReviewedEmail:a=>{checkKeys(a,['sources','previewId']);return a;},
 });
 function isEntry(url){return typeof url==='string'&&url.split('#',1)[0]===entry;}
 function trusted(event) {
@@ -136,6 +150,21 @@ ipcMain.handle('guet:campus:request',async(event,operation,args)=>{
     if(typeof operation!=='string'||!Object.hasOwn(campusOps,operation)||args===null||typeof args!=='object'||Array.isArray(args))throw new Error('invalid_arguments');
     const data=campusOps[operation](args);
     const epoch=rendererEpoch;
+    if(operation==='copyReply'){
+      const content=text(data.text,65000);clipboard.writeText(content);return {ok:true,value:{copied:true}};
+    }
+    if(operation==='exportAnswer'||operation==='downloadArtifact'){
+      const out=await client.request(operation,data);
+      if(!trusted(event)||epoch!==rendererEpoch)throw Error('cancelled');
+      const ext=path.extname(out.name).slice(1).toLowerCase();
+      if(!['md','docx','xlsx','csv'].includes(ext))throw Error('access_denied');
+      const dest=await dialog.showSaveDialog(win,{title:'保存文件',defaultPath:'校园资料.'+ext,filters:[{name:ext.toUpperCase(),extensions:[ext]}]});
+      if(dest.canceled||!dest.filePath)return {ok:true,value:{saved:false}};
+      if(!trusted(event)||epoch!==rendererEpoch||path.extname(dest.filePath).toLowerCase()!=='.'+ext)throw Error('cancelled');
+      const checked=await client.request(operation,data);if(epoch!==rendererEpoch||!trusted(event))throw Error('cancelled');
+      await require('node:fs/promises').writeFile(dest.filePath,checked.bytes);
+      return {ok:true,value:{saved:true}};
+    }
     if(operation==='openPortalItem'){
       const intent=await client.preparePortalOpen(data);
       if(epoch!==rendererEpoch||!trusted(event))throw new Error('cancelled');
@@ -143,7 +172,7 @@ ipcMain.handle('guet:campus:request',async(event,operation,args)=>{
       try {await shell.openExternal(intent.target);} catch {throw new Error('portal_open_failed');}
       return {ok:true,value:{opened:true,simulated:false}};
     }
-    const value=await client.request(operation,data,(operation==='chatStream'||operation==='chatIntentionalSend'||operation==='guestChatStream')?payload=>{
+    const value=await client.request(operation,data,(operation==='chatStream'||operation==='regenerateAnswer'||operation==='chatIntentionalSend'||operation==='guestChatStream')?payload=>{
       if(epoch===rendererEpoch&&trusted(event))event.senderFrame.send('guet:campus:chat-event',payload);
     }:undefined);
     if(epoch!==rendererEpoch)throw new Error('cancelled');

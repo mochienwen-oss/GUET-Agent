@@ -2,16 +2,16 @@
 import { computed } from 'vue'
 import { evidenceBlocks, type RegulationCard } from './regulation-evidence'
 
-const props = defineProps<{card: RegulationCard; inline?: boolean}>()
+const props = defineProps<{card: RegulationCard; inline?: boolean; editionLabel?: string}>()
 const blocks = computed(() => evidenceBlocks(props.card.text, props.card.highlights))
 const source = computed(() => {
   const { title, heading_path } = props.card
-  return [title, ...(heading_path[0] === title ? heading_path.slice(1) : heading_path)].join(' › ')
+  return [title, ...(heading_path[0] === title ? heading_path.slice(1) : heading_path), ...(props.editionLabel ? [props.editionLabel] : [])].join(' › ')
 })
 </script>
 
 <template>
-  <section class="regulation-card" :class="{ 'regulation-card--inline': inline }">
+  <section class="regulation-card" :data-source-document="card.doc_id" :data-source-version="card.version_id" :data-source-section="card.section_id" :class="{ 'regulation-card--inline': inline }">
     <h4 v-if="inline" class="regulation-card-title">{{ source }}</h4>
     <h3 v-else class="regulation-card-title">{{ source }}</h3>
     <template v-for="(block, index) in blocks" :key="index">

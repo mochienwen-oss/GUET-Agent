@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CampusTableTools from './CampusTableTools.vue'
 import CampusDesktopSettings from './CampusDesktopSettings.vue'
 import CampusContextMeter from './CampusContextMeter.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -29,7 +30,7 @@ type ChatReply = { kind:'message'; text:string; simulation:boolean }
 type ChatTurn = { id:number; question:string; reply?:ChatReply; error?:string; retryId?:string; retryable?:boolean; statusText?:string }
 type SavedConversation = { id:string; title:string; updatedAt:string }
 type SavedMessage = { id:string; role:'user'|'assistant'; content:string; campusResult?:CampusResult; regulationCards?:RegulationCard[]; regulationsStatus?:RegulationsStatus; answerHighlights?:AnswerHighlight[] }
-type Session = { serverId?:string; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[]; contextUsage?:ContextUsage }
+type Session = { serverId?:string; attached?:{name:string;handle:string}; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[]; contextUsage?:ContextUsage }
 
 const router=useRouter(), route=useRoute()
 const loginOpen=computed(()=>route.name==='campus-login')
@@ -368,7 +369,7 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
       return
     }
     if(usesFull.value) {
-      await runFull(owner,id,session.serverId,{text,title:session.title,outboundConsent:approved?true:undefined,intentional:dashscopeDirect.value})
+      await runFull(owner,id,session.serverId,{text,title:session.title,fileHandles:session.attached?[session.attached.handle]:undefined,outboundConsent:approved?true:undefined,intentional:dashscopeDirect.value})
       return
     }
     const reply=await campusRequest<ChatReply>('chatTurn',{text})
@@ -382,13 +383,13 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
     if(selected.value===owner)scrollToReply()
   }
 }
-async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string;outboundConsent?:true;intentional?:boolean}|{retryId:string}) {
+async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string;fileHandles?:string[];outboundConsent?:true;intentional?:boolean}|{retryId:string}) {
   const run={streamId:crypto.randomUUID(),epoch:campusEpoch.value,owner,turn:turnId,received:false}
   runRef.value=run
   let failure:unknown
   const body='retryId' in request?{id:serverId,retryId:request.retryId}
-    :serverId?{id:serverId,text:request.text}:{text:request.text,title:request.title}
-  try {await campusRequest('intentional' in request&&request.intentional?'chatIntentionalSend':'chatStream',{streamId:run.streamId,...body,
+    :serverId?{id:serverId,text:request.text,...(request.fileHandles?{fileHandles:request.fileHandles}:{})}:{text:request.text,title:request.title}
+  try {await campusRequest('retryId' in request?'regenerateAnswer':'intentional' in request&&request.intentional?'chatIntentionalSend':'chatStream',{streamId:run.streamId,...body,
     ...('outboundConsent' in request&&request.outboundConsent===true?{outboundConsent:true}:{})})}
   catch(error) {failure=error}
   finally {
@@ -418,9 +419,22 @@ async function runFull(owner:number, turnId:number, serverId:string|undefined, r
   }
 }
 
+async function ensureConversation(){const session=chatSession.value,epoch=campusEpoch.value
+  if(!session||access.value!=='authenticated')throw Error('sign_in_required')
+  if(session.serverId)return session.serverId
+  const r=await campusRequest<SavedConversation>('conversationCreate',{title:session.title})
+  if(chatSession.value!==session||epoch!==campusEpoch.value)throw Error('cancelled')
+  session.serverId=r.id;return r.id
+}
+const actionFeedback=ref('')
+async function messageAction(turn:ChatTurn,format:'md'|'docx'|'copy'){if(!turn.reply)return
+  try{if(format==='copy'){await campusRequest('copyReply',{text:turn.reply.text});actionFeedback.value='已复制'}
+      else{const status=await campusRequest<{saved:boolean}>('exportAnswer',{id:chatSession.value?.serverId,handle:turn.retryId,format});actionFeedback.value=status.saved?'已保存文件':'已取消保存'}}
+  catch{actionFeedback.value='操作未完成，请重试。'}
+}
 async function retryTurn(turn:ChatTurn) {
   const session=chatSession.value
-  if(dashscopeProbe.value||dashscopeLive.value||!session?.serverId||!turn.retryId||!turn.retryable||!canChat.value||activeTurn.value!==undefined||historyBusy.value)return
+  if(dashscopeProbe.value||!session?.serverId||!turn.retryId||!turn.retryable||!canChat.value||activeTurn.value!==undefined||historyBusy.value)return
   activeTurn.value=turn.id;historyError.value='';turn.error=undefined;session.contextUsage=undefined
   try {await runFull(session.id,turn.id,session.serverId,{retryId:turn.retryId})}
   finally {if(activeTurn.value===turn.id)activeTurn.value=undefined}
@@ -591,6 +605,7 @@ onBeforeUnmount(()=>{
   window.removeEventListener('campus-startup-revealed',focusAfterStartup)
 })
 </script>
+<style scoped>.campus-turn-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px}.campus-turn-actions button{font:inherit;font-size:var(--fs-small);border:1px solid var(--border);border-radius:var(--radius-pill);padding:4px 10px;background:var(--surface);color:var(--text-muted);cursor:pointer}.campus-turn-actions button:hover{color:var(--accent-ink);border-color:var(--accent-border)}.campus-turn-actions button:active{transform:scale(.95)}</style>
 
 <template>
   <div id="campus-chat-shell" :data-route="route.name" class="campus-chat-shell" :data-layout="chatLayout" :data-sidebar="sidebarState"
@@ -724,11 +739,18 @@ onBeforeUnmount(()=>{
               </div>
               <p v-else-if="turn.error" class="campus-chat-response-error" role="alert">{{turn.error}}</p>
               <p v-else-if="activeTurn===turn.id" class="campus-chat-response-note" role="status">{{turn.statusText||'正在回复…'}}</p>
-              <button v-if="turn.retryable&&canChat&&!dashscopeProbe&&!dashscopeLive" type="button" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
+              <div v-if="activeTurn!==turn.id && (turn.reply||turn.retryable)" class="campus-turn-actions">
+                <button v-if="turn.reply?.text" type="button" @click="messageAction(turn,'copy')">复制</button>
+                <template v-if="access==='authenticated' && chatSession?.serverId && turn.reply && turn.retryId">
+                  <button type="button" @click="messageAction(turn,'md')">Markdown</button><button type="button" @click="messageAction(turn,'docx')">Word</button>
+                </template>
+                <button v-if="turn.retryable&&canChat&&!dashscopeProbe" type="button" :data-retry-id="turn.retryId" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
+              </div>
             </article>
           </div>
         </div>
 
+        <p v-if="actionFeedback" role="status" class="campus-action-feedback">{{actionFeedback}}</p>
         <footer class="campus-chat-dock">
           <form class="campus-chat-composer" aria-label="提问" :aria-busy="activeTurn!==undefined" @submit.prevent="!dashscopeDirect&&!guestChatReady&&sendTurn(undefined,$event)">
             <div class="campus-chat-field">
@@ -736,6 +758,7 @@ onBeforeUnmount(()=>{
                 placeholder=" " :disabled="!canChat" :aria-describedby="dashscopeDirect?'campus-direct-send-note':composerHint?'campus-chat-composer-hint':undefined" @keydown="composerKey" />
               <label for="campus-chat-question" class="campus-chat-field-label">输入问题</label>
             </div>
+            <CampusTableTools v-if="access==='authenticated'&&usesFull&&chatSession" :key="chatSession.id" :conversation="chatSession.serverId" :attached="chatSession.attached" :ensure-conversation="ensureConversation" @attached="f=>{if(chatSession)chatSession.attached=f}" />
             <div class="campus-chat-composer-actions">
               <span v-if="prompt.length">{{prompt.length}} / 400</span>
               <div class="campus-chat-composer-command">

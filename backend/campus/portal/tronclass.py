@@ -41,6 +41,17 @@ _cache = {}
 
 # ---------------------------------------------------------------- 会话管理
 
+def read_error_state(error):
+    """Bounded status for a portal failure; never project upstream text or credentials."""
+    if error.status_code == 428 and error.message == 'portal_mfa_required':
+        return 'needs_mfa'
+    if error.status_code == 403:
+        return 'denied'
+    if error.status_code in (401, 428):
+        return 'needs_login'
+    return 'failed'
+
+
 def _jar(cookies):
     jar = httpx.Cookies()
     for cookie in cookies or ():
@@ -294,7 +305,7 @@ _NOTIFICATION_KINDS = {
 }
 
 
-def notification_item(item):
+def notification_item(item, *, keep_read_state=False):
     payload = item.get('payload') if isinstance(item.get('payload'), dict) else {}
     kind = _NOTIFICATION_KINDS.get(str(item.get('type') or ''), 'other')
     title = (payload.get('bulletin_title') or payload.get('homework_title')
@@ -314,7 +325,8 @@ def notification_item(item):
         'course_id': course_id,
         'at': _iso(item.get('timestamp') or payload.get('created_at')),
         'url': url,
-        'unread': bool(item.get('unread')),
+        'unread': (item.get('unread') if type(item.get('unread')) is bool else None)
+                  if keep_read_state else bool(item.get('unread')),
         'type': str(item.get('type') or ''),
         'source': 'notification',
     }

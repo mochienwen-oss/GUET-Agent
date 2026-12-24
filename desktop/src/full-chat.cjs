@@ -59,11 +59,17 @@ function projectContextUsage(frame){
   if(typeof frame.compressed==="boolean")result.compressed=frame.compressed;
   if(["estimated","provider","local"].includes(frame.mode))result.mode=frame.mode;
   if(frame.scope==="local_history")result.scope=frame.scope;
+  if(frame.scope==="local_history" && ["model_tokenizer_estimate","utf8_conservative_estimate"].includes(frame.count_source)){
+    result.count_source=frame.count_source;
+    result.count_exact=false;
+    result.tokenizer_verified=frame.count_source==="model_tokenizer_estimate" && frame.tokenizer_verified===true;
+    if(typeof frame.count_model==="string" && /^[a-z0-9_.-]{1,70}$/.test(frame.count_model))result.count_model=frame.count_model;
+  }
   if(["none","committed","fallback"].includes(frame.compression_status))result.compression_status=frame.compression_status;
   if(["none","committed","fallback"].includes(frame.public_compression_status))result.public_compression_status=frame.public_compression_status;
   if(frame.breakdown&&typeof frame.breakdown==="object"&&!Array.isArray(frame.breakdown)){
     const breakdown={};
-    for(const key of ["system","tools","recent","summary","retrieval","question","output_reserve"])
+    for(const key of ["system","tools","tool_results","preferences","recent","summary","retrieval","question","output_reserve","overhead","pending"])
       if(validCount(frame.breakdown[key]))breakdown[key]=frame.breakdown[key];
     if(Object.keys(breakdown).length)result.breakdown=breakdown;
   }
@@ -87,6 +93,56 @@ function safeAnswerHighlights(text, spans){
     cursor=span.end;
   }
   return result;
+}
+
+
+const sourceIdKeys=["doc_id","version_id","section_id"];
+function projectSourceCards(rows,{guest=false,fail}){
+  const invalid=()=>fail("invalid_service_response");
+  if(!Array.isArray(rows)||rows.length>8)invalid();
+  const allowed=new Set(["title","text","heading_path","highlights","rank_group",...sourceIdKeys]);
+  const seen=new Set();
+  let bytes=0;
+  function text(x,max){
+    if(typeof x!=="string"||!x.trim()||x.length>max||!x.isWellFormed()||
+       /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(x))invalid();
+    bytes+=Buffer.byteLength(x);
+    return x;
+  }
+  return rows.map(row=>{
+    if(!row||typeof row!=="object"||Array.isArray(row)||(guest&&Object.keys(row).some(k=>!allowed.has(k))))invalid();
+    const title=text(row.title,guest?400:2048),body=text(row.text,guest?8000:60000);
+    const path=guest?row.heading_path:row.section_path??row.heading_path;
+    if(!Array.isArray(path)||path.length>(guest?8:32))invalid();
+    const heading_path=path.map(h=>text(h,guest?400:2048)),identity={};
+    if(sourceIdKeys.some(k=>Object.hasOwn(row,k))){
+      for(const k of sourceIdKeys){
+        const v=text(row[k],512);
+        if(v.trim()!==v||Array.from(v).length>256||/\s/.test(v))invalid();
+        identity[k]=v;
+      }
+    }
+    // Repeated identities are malformed, but equal text in different editions is valid.
+    const key=Object.keys(identity).length ? JSON.stringify(["id",...sourceIdKeys.map(k=>identity[k])]) : JSON.stringify(["legacy",title,heading_path,body]);
+    if(seen.has(key))invalid();
+    seen.add(key);
+    const offsets=[0],highlights=[];
+    let end=0;
+    if(Array.isArray(row.highlights)&&row.highlights.length<=12){
+      for(const char of body)offsets.push(offsets.at(-1)+char.length);
+      for(const s of row.highlights){
+        if(!s||!Number.isSafeInteger(s.start)||!Number.isSafeInteger(s.end)||s.start<end||
+           s.end<=s.start||s.end>=offsets.length||s.text!==body.slice(offsets[s.start],offsets[s.end])){
+          highlights.length=0;break;
+        }
+        highlights.push({start:s.start,end:s.end,text:s.text});end=s.end;
+        bytes+=Buffer.byteLength(s.text);
+      }
+    }
+    if(bytes>(guest?60:640)*1024)fail("response_too_large");
+    const group=["primary","related"].includes(row.rank_group)?{rank_group:row.rank_group}:{};
+    return {title,text:body,heading_path,highlights,...group,...identity};
+  });
 }
 
 function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,directSend=false,fail,services,withSession}){
@@ -126,42 +182,10 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
     if(!Object.hasOwn(source,"regulation_cards")&&!Object.hasOwn(source,"regulations_status"))return undefined;
     const statuses=["ok","partial","clarify","not_found","out_of_scope","unavailable"];
     const state=source.regulations_status, rows=source.regulation_cards;
-    if(!statuses.includes(state)||!Array.isArray(rows)||rows.length>5)fail("invalid_service_response");
+    if(!statuses.includes(state)||!Array.isArray(rows)||rows.length>8)fail("invalid_service_response");
     const regulationsStatus=state==="ok"&&source.reason==="partial_source_subsections"?"partial":state;
     if((regulationsStatus==="ok"||regulationsStatus==="partial")!==Boolean(rows.length))fail("invalid_service_response");
-    let bytes=0;
-    const regulationCards=rows.map(row=>{
-      if(!row||typeof row!=="object"||Array.isArray(row))fail("invalid_service_response");
-      const title=safeText(row.title,2048), text=safeText(row.text,60000);
-      const headings=row.section_path??row.heading_path;
-      if(!title.trim()||!text.trim()||!Array.isArray(headings)||headings.length>32)fail("invalid_service_response");
-      const heading_path=headings.map(value=>{
-        const heading=safeText(value,2048);
-        if(!heading.trim())fail("invalid_service_response");
-        return heading;
-      });
-      bytes+=Buffer.byteLength(text)+Buffer.byteLength(title)+heading_path.reduce((n,h)=>n+Buffer.byteLength(h),0);
-      if(bytes>640*1024)fail("response_too_large");
-      const spans=row.highlights, highlights=[];
-      if(Array.isArray(spans)&&spans.length&&spans.length<=12){
-        const offsets=[0];
-        for(const char of text)offsets.push(offsets[offsets.length-1]+char.length);
-        let cursor=0;
-        for(const span of spans){
-          if(!span||typeof span!=="object"||Array.isArray(span)||
-             !Number.isSafeInteger(span.start)||!Number.isSafeInteger(span.end)||
-             span.start<cursor||span.end<=span.start||span.end>=offsets.length||
-             typeof span.text!=="string"||text.slice(offsets[span.start],offsets[span.end])!==span.text){
-            highlights.length=0;
-            break;
-          }
-          highlights.push({start:span.start,end:span.end,text:span.text});
-          cursor=span.end;
-        }
-      }
-      const rank_group=["primary","related"].includes(row.rank_group)?row.rank_group:undefined;
-      return {title,text,heading_path,highlights,...(rank_group?{rank_group}:{})};
-    });
+    const regulationCards=projectSourceCards(rows,{fail});
     return {regulationsStatus,regulationCards};
   }
   function messages(rows,item){
@@ -181,18 +205,20 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
       return {id,role:row.role,content,...(campusResult?{campusResult}:{}),...evidence,
         ...(answerHighlights.length?{answerHighlights}:{})};
     });
+    item.assistants=new Set(projected.filter(r=>r.role==="assistant").map(r=>r.id));
     item.messages=next;
     return projected;
   }
   const route=item=>"/api/conversations/"+item.server;
-  async function sendStream(args, emit, intentional){
-      requireFull();check(args,["id","text","retryId","streamId","title","outboundConsent"]);
+  async function sendStream(args, emit, intentional, retry=false){
+      requireFull();check(args,["id","text","retryId","streamId","title","outboundConsent","fileHandles"]);
       if(!/^[a-zA-Z0-9_-]{16,80}$/.test(typeof args.streamId==="string"?args.streamId:"")
         || streams.has(args.streamId)||streams.size>=1||typeof emit!=="function"
         || (Object.hasOwn(args,"text")===Object.hasOwn(args,"retryId")))fail("invalid_input");
-      if(intentional!==directSend||intentional&&(!dashscopeLive||Object.hasOwn(args,"outboundConsent")||Object.hasOwn(args,"retryId")))fail("request_rejected");
+      if((Object.hasOwn(args,"retryId")&&!retry&&dashscopeLive)||intentional!==directSend||intentional&&(!dashscopeLive||Object.hasOwn(args,"outboundConsent")))fail("request_rejected");
+      if(retry&&(!Object.hasOwn(args,"retryId")||dashscopeProbe))fail("request_rejected");
       if(dashscopeLive&&!intentional){
-        if(args.outboundConsent!==true||Object.hasOwn(args,"retryId"))fail("request_rejected");
+        if(!retry&&args.outboundConsent!==true)fail("request_rejected");
       }else if(Object.hasOwn(args,"outboundConsent"))fail("invalid_input");
       if(dashscopeProbe&&(probeDispatched||args.text!=="请只回答：连接成功"||Object.hasOwn(args,"retryId")))fail("request_rejected");
       const controller=new AbortController(), entry={id:args.id,controller};
@@ -220,6 +246,7 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
           }else{
             body.message=text;
           }
+          if(args.fileHandles!==undefined){if(!Array.isArray(args.fileHandles)||args.fileHandles.length!==1||Object.hasOwn(args,"retryId"))fail("invalid_input");const f=item.assets?.get(args.fileHandles[0]);if(f?.role!=="table")fail("access_denied");body.attachments=[f.id];}
           let saved=false,failed=false,courseFrame=false,evidenceFrame=false,total=0,answerText="";
           if(intentional)body.intentional_desktop_send=true;
           else if(dashscopeLive)body.outbound_consent=true;
@@ -275,6 +302,7 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
   }
 
   const methods={
+    ...require("./desk-workbench.cjs").createWorkbench({known,withSession,fail}),
     conversationList(args){
       requireFull();check(args,[]);
       return withSession(async(send,live)=>{
@@ -318,6 +346,7 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
     },
     chatStream:(args,emit)=>sendStream(args,emit,false),
     chatIntentionalSend:(args,emit)=>sendStream(args,emit,true),
+    regenerateAnswer:(args,emit)=>sendStream(args,emit,directSend,true),
     cancelChatStream(args){
       requireFull();check(args,["streamId"]);
       const entry=streams.get(args.streamId);
@@ -331,4 +360,4 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
   }};
 }
 
-module.exports={createFullChat,readChatStream,safeAnswerHighlights};
+module.exports={createFullChat,readChatStream,safeAnswerHighlights,projectSourceCards};

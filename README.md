@@ -25,16 +25,15 @@ npm.cmd --prefix frontend run build:desktop
 
 输出 `frontend/dist-desktop`，供 Electron 打包。桌面资源通过 `guet://app` 加载，只有用户端的原生桥接处理允许的本机 API 操作。本项目不提供独立的浏览器单页应用或前端开发服务地址。
 
-## 独立的校园 API 服务
+## 校园 API 服务
 
-需要维护现有后端时，使用 Python 3.13 和 [requirements.txt](requirements.txt)，在开发或专用服务环境配置专用的 PostgreSQL/pgvector、Redis 及各自需要的读写权限。从 `.env.example` 参考变量；本地 [deploy/](deploy/) 下的模型与反代配置保留。请先确认目标数据库与启动初始化范围，不要对生产库直接做本地测试。
+桌面客户端与 API 服务进程分开运行，桌面启动器会初始化受限的校园服务配置。维护时可在源码根目录运行以下命令查看独立服务入口需要的参数：
 
 ```powershell
-Set-Location backend
-python -m uvicorn main:app --host 127.0.0.1 --port 8080
+python scripts/runtime/campus_full_local.py --help
 ```
 
-连到 `/api/health` 验证 JSON 健康状态。根路径和老网页路由返回 404；FastAPI 不再回退到任何历史 `frontend/dist`。如有 Nginx，[deploy/nginx.conf](deploy/nginx.conf) 仅转发 `/api/`，保留 SSE 连接和认证所需的代理行为。源码更新不会自动替换已运行的服务。
+当前启动器仅监听 HTTPS 回环地址，需要专用 PostgreSQL 配置；不要用生产数据库做本地测试。服务与桌面使用同一 FastAPI 应用和校园对话接口，未初始化配置时直接执行 `uvicorn main:app` 会停止，不会开放旧网页版、PPT 或管理后台。此入口不是可直接暴露到公网的部署配置。
 
 ## 代码与数据边界
 

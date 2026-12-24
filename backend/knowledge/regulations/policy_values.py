@@ -191,7 +191,7 @@ def render_application(case, local):
     interpreter with an unrestricted expression grammar.
     """
     from core.config import settings
-    from .dashscope_sai import _approved_sections, _key
+    from .dashscope_sai import _approved_sections, _key, _source_key
     try:
         cards=local.get("regulation_cards") or []
         if not cards:
@@ -199,7 +199,7 @@ def render_application(case, local):
         approved=_approved_sections(_key(settings.regulations_snapshot_path))
         for i,card in enumerate(cards):
             original=card["text"]
-            if original!=approved.get((card["title"],tuple(card["heading_path"]))):
+            if not _source_key(card,approved):
                 continue
             rows=_table(original)
             if not rows:

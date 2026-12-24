@@ -8,16 +8,19 @@ from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from fastapi import Depends, Request
+from fastapi import Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from application import campus_mail_preview as mail_preview
 
 from campus.portal import tronclass
+from campus.schemas import Source, Sources
 from core.errors import ApiError
 from database.db import User
 from security import school_auth
 from security.auth import require_auth
 
+FULL_PORTAL={('GET','/api/portal/status'),('GET','/api/portal/stream'),('POST','/api/portal/overview/refresh')}
+FULL_ROUTES=FULL_PORTAL | {('GET','/api/campus/exams')}
 _EMAIL = '/api/profile/email-notifications'
 PORTAL_ROUTES = {('GET', '/api/portal/' + name) for name in ('overview', 'todos', 'notifications', 'bulletins')} | {
     ('POST', '/api/portal/mfa/start'), ('POST', '/api/portal/mfa/verify')}
@@ -28,7 +31,6 @@ PARITY_ROUTES = PORTAL_ROUTES | {
     ('POST', _EMAIL + '/verification'), ('POST', _EMAIL + '/verify')}
 _PORTAL = 'https://courses.guet.edu.cn'
 _CAS = 'https://cas.guet.edu.cn'
-Source = Literal['notification', 'todo', 'exam']
 
 
 class DigestSources(BaseModel):
@@ -45,11 +47,6 @@ class Draft(BaseModel):
     send_time: str = Field(pattern=r'^(?:[01]\d|2[0-3]):[0-5]\d$')
     template: Literal['compact', 'grouped', 'deadline']
     scheduled_sources: DigestSources
-
-
-class Sources(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    sources: list[Source] = Field(min_length=1, max_length=3)
 
 
 class PortalCode(BaseModel):
@@ -243,24 +240,26 @@ class Portal:
         return httpx.Response(404)
 
 
-def register(app, portal, *, synthetic, school_token, text, exams=lambda token: None):
+def register(app, portal, *, synthetic, school_token, text, exams=lambda token: None, full=False):
     availability = 'simulation' if synthetic else 'unavailable'
 
-    def clean_items(values, source):
+    def clean_items(values, source, *, for_chat=False, limit=20):
         items = []
-        for item in values[:20]:
+        for item in values[:limit]:
             if not isinstance(item, dict):
                 continue
             ident = text(item.get('id'), 80)
             title = text(item.get('title'), 180)
             if not ident or not title:
+                if for_chat:
+                    items.append(None)  # unverified row, not evidence of absence
                 continue
             kind = item.get('kind')
             items.append({'id': ident, 'title': title, 'kind': kind if kind in (
                 'homework', 'bulletin', 'activity', 'grade') else 'other', 'source': source,
                 'course_name': text(item.get('course_name'), 120) or None,
                 'at': text(item.get('at'), 45) or None, 'due': text(item.get('due'), 45) or None,
-                'unread': item.get('unread') is True, 'link': mail_preview.campus_link(item.get('url'))})
+                'unread': item.get('unread') if for_chat else item.get('unread') is True, 'link': mail_preview.campus_link(item.get('url'))})
         return items
 
     def school_read(token, reader):
@@ -281,37 +280,76 @@ def register(app, portal, *, synthetic, school_token, text, exams=lambda token: 
     @app.get('/api/campus/capabilities')
     def capabilities(request: Request, user: User = Depends(require_auth)):
         school_token(request, user)
-        return {'portal': True, 'classrooms': synthetic, 'timetable': True, 'grades': False,
-                'emailDelivery': availability}
+        from notifications import mail
+        return {'portal': True, 'classrooms': bool(full or synthetic), 'timetable': True, 'grades': False,
+                'emailDelivery': 'ready' if full and not synthetic and mail.configured() else availability}
 
-    def read_portal(token, requested):
+    def read_portal(token, requested, *, for_chat=False):
         portal.session_cookies(token)  # Preserve separate portal verification and upstream TLS checks.
         values, sources, incidents = {}, {}, {}
         readers = {
             'todo': lambda key: [tronclass.todo_item(x) for x in tronclass.raw_todos(key, require_shape=True)],
             'bulletin': lambda key: [tronclass.bulletin_item(x)
                 for x in tronclass.raw_bulletins(key, require_shape=True)['bulletins'] if isinstance(x, dict)],
-            'notification': lambda key: [tronclass.notification_item(x) for x in tronclass.raw_notifications(key, require_shape=True)],
+            'notification': lambda key: [tronclass.notification_item(x, keep_read_state=for_chat) for x in tronclass.raw_notifications(key, require_shape=True)],
         }
         for source in requested:
             try:
-                values[source] = clean_items(school_read(token, readers[source]), source)
+                values[source] = clean_items(school_read(token, readers[source]), source, for_chat=for_chat)
                 sources[source] = 'ok'
             except ApiError as error:
                 incidents[source], values[source] = error, []
-                sources[source] = 'needs_login' if error.status_code in (401, 403, 428) else 'failed'
-        if sources and 'ok' not in sources.values():
+                if for_chat:
+                    sources[source] = tronclass.read_error_state(error)
+                else:
+                    sources[source] = 'needs_login' if error.status_code in (401, 403, 428) else 'failed'
+        if not for_chat and sources and 'ok' not in sources.values():
             first = next(iter(incidents.values()))
             raise first
         return values, sources
 
     def chat_alerts(request, user, requested):
         token = school_token(request, user)
-        result = read_portal(token, requested)
+        result = read_portal(token, requested, for_chat=True)
         school_token(request, user)
         return result
 
     app.state.desktop_chat_alerts = chat_alerts
+
+    def native_portal(request,user,tool,args):
+        token = school_token(request,user)
+        names = {'read_notifications':'notification','read_todos':'todo','read_bulletins':'bulletin'}
+        requested = ('notification','todo') if tool == 'read_campus_alerts' else (names[tool],)
+        values, sources = {}, {}
+        for source in requested:
+            try:
+                if source == 'notification':
+                    limit = args.get('limit',20)
+                    raw = school_read(token,lambda k:tronclass.raw_notifications(k,limit=limit,require_shape=True))
+                    rows = [tronclass.notification_item(x,keep_read_state=True) for x in raw[:limit]]
+                elif source == 'todo':
+                    limit = 20
+                    raw = school_read(token,lambda k:tronclass.raw_todos(k,require_shape=True))
+                    rows = [tronclass.todo_item(x) for x in raw[:limit]]
+                else:
+                    page, limit = args.get('page',1),args.get('page_size',20)
+                    raw = school_read(token,lambda k:tronclass.raw_bulletins(k,page=page,page_size=limit,require_shape=True))
+                    rows = [tronclass.bulletin_item(x) for x in raw['bulletins'][:limit]]
+                cleaned = clean_items(rows,source,for_chat=True,limit=limit)
+                values[source] = [{k:v for k,v in row.items() if k not in ('id','link')} for row in cleaned if row is not None]
+                sources[source] = 'ok' if len(cleaned)==len(values[source]) else 'partial'
+                if source == 'bulletin':
+                    values['page'] = page
+                    values['total'] = raw.get('total') if type(raw.get('total')) is int else None
+            except ApiError as error:
+                values[source], sources[source] = [], tronclass.read_error_state(error)
+            except (ValueError,TypeError,AttributeError,KeyError):
+                values[source], sources[source] = [], 'failed'
+        school_token(request,user)
+        return {'status':'success' if any(v in ('ok','partial') for v in sources.values()) else 'needs_user',
+                'data':{'sources':sources, **values}}
+
+    app.state.desktop_native_portal = native_portal
 
     @app.get('/api/portal/overview')
     def overview(request: Request, user: User = Depends(require_auth)):
@@ -331,21 +369,19 @@ def register(app, portal, *, synthetic, school_token, text, exams=lambda token: 
         return {'todos': clean_items(values, 'todo')}
 
     @app.get('/api/portal/notifications')
-    def notifications(request: Request, user: User = Depends(require_auth)):
+    def notifications(request: Request, limit: int = Query(20,ge=1,le=50), user: User = Depends(require_auth)):
         token = school_token(request, user)
         values = school_read(token, lambda key: [tronclass.notification_item(item)
-                                                for item in tronclass.raw_notifications(key)[:20]])
-        return {'notifications': clean_items(values, 'notification')}
+                                                for item in tronclass.raw_notifications(key,limit=limit,require_shape=True)[:limit]])
+        return {'notifications': clean_items(values, 'notification',limit=limit)}
 
     @app.get('/api/portal/bulletins')
-    def bulletins(request: Request, user: User = Depends(require_auth)):
-        token = school_token(request, user)
-
-        def get_items(key):
-            items = tronclass.raw_bulletins(key).get('bulletins') or []
-            return [tronclass.bulletin_item(x) for x in items[:20] if isinstance(x, dict)]
-
-        return {'bulletins': clean_items(school_read(token, get_items), 'bulletin')}
+    def bulletins(request: Request, page:int=Query(1,ge=1,le=99999),page_size:int=Query(20,ge=1,le=50),user: User = Depends(require_auth)):
+        token=school_token(request,user)
+        result=school_read(token,lambda key:tronclass.raw_bulletins(key,page=page,page_size=page_size,require_shape=True))
+        rows=[tronclass.bulletin_item(x) for x in result['bulletins'][:page_size] if isinstance(x,dict)]
+        return {'bulletins': clean_items(rows,'bulletin',limit=page_size),**({
+            'page':page,'total':result.get('total') if type(result.get('total')) is int else None} if full else {})}
 
     @app.post('/api/portal/mfa/start')
     def mfa_start(request: Request, user: User = Depends(require_auth)):
@@ -355,5 +391,8 @@ def register(app, portal, *, synthetic, school_token, text, exams=lambda token: 
     def mfa_verify(body: PortalCode, request: Request, user: User = Depends(require_auth)):
         return portal.verify(school_token(request, user), body.code)
 
+    if full:
+        from application.campus_portal_live import register as register_live
+        register_live(app,portal,synthetic=synthetic,school_token=school_token,overview=overview)
     return mail_preview.register(app, synthetic=synthetic, school_token=school_token, clean=text,
-                                 school_read=school_read, exams=exams)
+                                 school_read=school_read, exams=exams, full=full)

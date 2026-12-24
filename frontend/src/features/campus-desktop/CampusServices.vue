@@ -6,7 +6,7 @@ import { campusEpoch, CampusRequestError, campusRequest, campusScope, campusStat
 import type { MailSource } from '@/features/notifications/api'
 
 const emit = defineEmits<{ 'sign-in': [] }>()
-type MailSettings = ServicePreferences & {availability:'unavailable'|'simulation';mail_ready:boolean;verified_email?:string|null;pending_email?:string|null}
+type MailSettings = ServicePreferences & {availability:'unavailable'|'simulation'|'ready';mail_ready:boolean;verified_email?:string|null;pending_email?:string|null}
 type PreviewReply = {
   previewId:string|null; sources:MailSource[]; simulation:boolean; delivery_available:boolean; reason?:string|null
   recipient?:string|null; subject:string; body:string; template:string
@@ -45,8 +45,8 @@ function explain(error: unknown) {
   switch (code(error)) {
     case 'offline': return '本地校园服务暂不可连接，请稍后重试。'
     case 'rate_limited': return '操作太频繁，请稍后重试。'
-    case 'email_verification_required': return '请先验证合成演示收件邮箱。'
-    case 'email_verification_invalid': return '合成验证码无效或已过期。'
+    case 'email_verification_required': return '请先验证收件邮箱。'
+    case 'email_verification_invalid': return '验证码无效或已过期。'
     case 'email_preview_required': return '预览已失效，请重新生成草稿后确认。'
     case 'mail_not_configured': return '实际邮件服务未配置，没有发送任何邮件。'
     case 'invalid_input': return '请检查输入内容后重试。'
@@ -66,7 +66,7 @@ async function history(active:()=>boolean) {
   try {
     const result = await campusRequest<ServiceDelivery[]>('emailDeliveries')
     if(active()) {
-      deliveries.value = (Array.isArray(result) ? result : []).filter(item=>item.status==='simulated')
+      deliveries.value = (Array.isArray(result) ? result : []).filter(item=>(synthetic.value ? item.status==='simulated' : ['sent','unknown','failed'].includes(item.status)))
       historyNote.value = ''
     }
   } catch(error) {
@@ -81,25 +81,26 @@ function initEmail() {
     await history(active)
   })
 }
-function requestMailVerification() {
-  if (!synthetic.value || settings.value?.availability !== 'simulation') return
-  return run(async active => {
-    const reply = await campusRequest<{pending_email?:string;simulation?:boolean}>('requestEmailVerification')
-    if(!active()) return
-    if(reply.simulation !== true || reply.pending_email !== fixtureMailbox || !settings.value) throw new Error('invalid simulation')
-    settings.value = {...settings.value, pending_email:fixtureMailbox}
-    note.value = '已准备合成验证码，不会向任何邮箱发送。'
+function requestMailVerification(email:string) {
+  const sim=synthetic.value
+  if(sim ? settings.value?.availability!=='simulation' : settings.value?.availability!=='ready') return
+  return run(async active=>{
+    const reply=await campusRequest<{pending_email:string;simulation:boolean}>('requestEmailVerification',sim?{}:{email})
+    if(!active()||!settings.value)return
+    if(reply.simulation!==sim||!reply.pending_email|| (sim&&reply.pending_email!==fixtureMailbox))throw new Error('invalid verification')
+    settings.value={...settings.value,pending_email:reply.pending_email}
+    note.value=sim?'已准备合成验证码，不会向任何邮箱发送。':'验证码已发送，请检查刚才填写的邮箱。'
   })
 }
 function verifyMail(entered:string) {
-  if(!synthetic.value || settings.value?.pending_email !== fixtureMailbox || !/^\d{6}$/.test(entered)) return
-  return run(async active => {
-    const result = await campusRequest<MailSettings>('verifyEmail',{code:entered})
-    if(!active()) return
-    if(result.verified_email !== fixtureMailbox) throw new Error('invalid recipient simulation')
-    settings.value = result
-    closePreview()
-    note.value = '已验证合成演示邮箱，不代表真实邮箱可用。'
+  if(!settings.value?.pending_email||!/^\d{6}$/.test(entered))return
+  const pending=settings.value.pending_email
+  return run(async active=>{
+    const result=await campusRequest<MailSettings>('verifyEmail',{code:entered})
+    if(!active())return
+    if(result.verified_email!==pending)throw new Error('invalid verified recipient')
+    settings.value=result;closePreview()
+    note.value=synthetic.value?'已验证合成演示邮箱，不代表真实邮箱可用。':'邮箱已验证。'
   })
 }
 function saveEmail(draft: ServicePreferences) {
@@ -118,7 +119,7 @@ function saveEmail(draft: ServicePreferences) {
     })
     if(active()) {
       settings.value = result
-      note.value = '本次会话的草稿偏好已保存。'
+      note.value = '草稿偏好已保存。'
       closePreview()
     }
   })
@@ -134,25 +135,26 @@ function previewEmail(sources:MailSource[]) {
         typeof result.template !== 'string' || !result.subject || !result.body) throw new Error('invalid preview')
     reviewed.value = [...result.sources]
     reviewId.value = result.previewId ?? ''
-    canSimulate.value = synthetic.value && result.simulation === true && result.delivery_available === true &&
-      result.recipient === fixtureMailbox && settings.value?.verified_email === fixtureMailbox && !!reviewId.value
+    canSimulate.value = result.simulation===synthetic.value && result.delivery_available && !!reviewId.value &&
+      !!result.recipient && result.recipient===settings.value?.verified_email &&
+      (synthetic.value ? result.recipient===fixtureMailbox : settings.value?.availability==='ready')
     preview.value = {subject:result.subject, body:result.body,
       sources:[...result.sources], template:result.template,
-      recipient:synthetic.value && result.recipient===fixtureMailbox ? fixtureMailbox : undefined,
+      recipient:result.recipient===settings.value?.verified_email ? (result.recipient||undefined) : undefined,
       source_status:result.source_status,reason:result.reason}
     note.value = ''
   })
 }
 function simulateEmail(sources:MailSource[]) {
   const accepted = reviewed.value
-  if(!synthetic.value || !canSimulate.value || !accepted ||
+  if(!canSimulate.value || !accepted ||
     !reviewId.value || JSON.stringify(accepted) !== JSON.stringify(sources)) return
   return run(async active=>{
-    const result = await campusRequest<{status:string}>('simulateEmail',{sources:[...accepted],previewId:reviewId.value})
+    const result = await campusRequest<{status:string}>(synthetic.value?'simulateEmail':'sendReviewedEmail',{sources:[...accepted],previewId:reviewId.value})
     if(!active()) return
-    if(result.status!=='simulated') throw new Error('invalid simulated result')
+    if(synthetic.value ? result.status!=='simulated' : !['sent','failed','unknown'].includes(result.status))throw new Error('invalid receipt')
     closePreview()
-    note.value = '已添加模拟发送记录，未发送邮件。'
+    note.value = synthetic.value?'已添加模拟发送记录，未发送邮件。':result.status==='sent'?'邮件服务已接收该邮件。':result.status==='failed'?'邮件服务报告发送失败。':'未收到可靠的投递回执，请勿重复发送。'
     await history(active)
   }, error => {
     // The server may have consumed the single-use preview even if the response

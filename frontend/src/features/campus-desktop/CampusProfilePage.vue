@@ -9,13 +9,15 @@ import AppInput from '@/components/ui/AppInput.vue'
 import Icon from '@/components/common/Icon.vue'
 import { campusEpoch, campusRequest, campusStatus, campusScope, leaveCampus, refreshCampusStatus } from './runtime'
 import { desktopLogin, desktopPanel, inboxLink } from './desktop-panels'
-import { desktopAvatar, setDesktopAvatar, removeDesktopAvatar } from './desktop-avatar'
+import { desktopAvatar, setDesktopAvatar, resetServerAvatar } from './desktop-avatar'
 import { playDesktopMotion } from './desktop-motion'
 
 type Identity = { displayName:string; maskedAccount:string; sessionRemainingSeconds:number|null }
 const router=useRouter()
 const school=computed(()=>campusScope.value==='school'&&campusStatus.value.authenticated)
 const identity=ref<Identity>()
+const loginHistory=ref<string[]>([]),historyState=ref('')
+async function loadLogins(){const t=campusEpoch.value;try{const r=await campusRequest<{items:{at:string}[]}>('loginHistory');if(t===campusEpoch.value){loginHistory.value=r.items.map(i=>i.at);historyState.value=loginHistory.value.length?'':'没有已记录的登录。'}}catch{if(t===campusEpoch.value)historyState.value='登录记录暂时不可用。'}}
 const reading=ref(false), saving=ref(false), editing=ref(false), reauthOpen=ref(false)
 const draft=ref(''), feedback=ref(''), avatarFeedback=ref('')
 const avatarInput=ref<HTMLInputElement>(), avatarBusy=ref(false)
@@ -45,6 +47,7 @@ async function readProfile(){
 watch(campusEpoch,()=>{
   revision++;identity.value=undefined;draft.value='';feedback.value='';avatarFeedback.value=''
   editing.value=false;reauthOpen.value=false;reading.value=false;saving.value=false;avatarBusy.value=false
+  loginHistory.value=[];historyState.value='';if(school.value)void loadLogins()
   void readProfile()
 }, {immediate:true,flush:'post'})
 onBeforeUnmount(()=>{revision++})
@@ -98,7 +101,7 @@ async function changeAvatar(event:Event){
   const scope=campusEpoch.value
   avatarFeedback.value='';avatarBusy.value=true
   try{
-    if(await setDesktopAvatar(photo)&&scope===campusEpoch.value)avatarFeedback.value='本地头像已更新，未上传。'
+    if(await setDesktopAvatar(photo)&&scope===campusEpoch.value)avatarFeedback.value='账号头像已更新。'
   }catch{
     if(scope===campusEpoch.value)avatarFeedback.value='无法使用这张图片。请选择不超过 4 MB 的 PNG 或 JPEG 图片。'
   }finally{
@@ -106,9 +109,7 @@ async function changeAvatar(event:Event){
     if(scope===campusEpoch.value)avatarBusy.value=false
   }
 }
-function resetAvatar(){
-  removeDesktopAvatar();avatarFeedback.value='已恢复本窗口的默认头像。'
-}
+async function resetAvatar(){try{await resetServerAvatar();avatarFeedback.value='已恢复默认头像。'}catch{avatarFeedback.value='头像未修改。'}}
 async function renew(){
   reauthOpen.value=false
   await leaveCampus('relogin')
@@ -145,7 +146,7 @@ async function renew(){
       <div v-if="school" class="profile-avatar-actions">
         <input id="campus-profile-avatar-input" ref="avatarInput" class="sr-only" type="file"
           aria-label="选择本地 PNG 或 JPEG 头像" accept="image/png,image/jpeg" :disabled="avatarBusy" tabindex="-1" @change="changeAvatar" />
-        <button id="campus-profile-avatar-pick" class="profile-edit" type="button" :disabled="avatarBusy" title="仅在本机显示，不上传" @click="avatarInput?.click()">更换头像</button>
+        <button id="campus-profile-avatar-pick" class="profile-edit" type="button" :disabled="avatarBusy" title="同步到当前校园助手账号" @click="avatarInput?.click()">更换头像</button>
         <button v-if="desktopAvatar" id="campus-profile-avatar-restore" type="button" class="profile-edit" @click="resetAvatar">恢复默认</button>
         <span v-if="avatarFeedback" class="desktop-profile-muted" role="status">{{avatarFeedback}}</span>
       </div>
@@ -164,6 +165,7 @@ async function renew(){
         </div>
       </div>
     </section>
+    <AppSection v-if="school" id="campus-profile-history" title="最近登录"><ul v-if="loginHistory.length"><li v-for="(at,i) in loginHistory" :key="i">{{new Date(at).toLocaleString('zh-CN')}}</li></ul><p v-else>{{historyState||'读取中…'}}</p></AppSection>
     <AppSection id="campus-profile-email" title="通知与邮件">
       <AppRow label="教学平台">
         <RouterLink :to="inboxLink('notifications')">校园通知</RouterLink>

@@ -14,8 +14,8 @@ const related = computed(() => props.cards.filter(card => card.rank_group === 'r
     <p class="campus-ranked-label">SAI 解读</p>
     <CampusReplyBody :text="interpretation || '正在核对原文…'" />
     <div class="campus-ranked-sources" role="group" aria-label="查看校规依据">
-      <CampusSources :cards="primary" kind="primary" label="原文依据" />
-      <CampusSources :cards="related" kind="related" label="相关条例" />
+      <CampusSources :editions="cards" :cards="primary" kind="primary" label="原文依据" />
+      <CampusSources :editions="cards" :cards="related" kind="related" label="相关条例" />
     </div>
   </div>
 </template>

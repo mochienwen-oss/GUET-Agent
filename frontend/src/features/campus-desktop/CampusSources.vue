@@ -2,7 +2,7 @@
 import { computed, ref, nextTick, onBeforeUnmount } from 'vue'
 import RegulationEvidenceCard from './RegulationEvidenceCard.vue'
 import type { RegulationCard } from './regulation-evidence'
-const props = defineProps<{cards:RegulationCard[]; label?:string; kind?:'primary'|'related'}>()
+const props = defineProps<{cards:RegulationCard[]; editions?:RegulationCard[]; label?:string; kind?:'primary'|'related'}>()
 const groups = computed(() => {
   if (props.label || !props.cards.some(card => card.rank_group === 'primary')) return [{name:'',cards:props.cards}]
   return [
@@ -10,6 +10,13 @@ const groups = computed(() => {
     {name:'相关条款',cards:props.cards.filter(card => card.rank_group !== 'primary')},
   ].filter(group => group.cards.length)
 })
+function editionLabel(card:RegulationCard) {
+  const path=JSON.stringify(card.heading_path)
+  const siblings=(props.editions || props.cards).filter(c=>c.title===card.title && JSON.stringify(c.heading_path)===path)
+  const versions=[...new Set(siblings.map(c=>c.version_id).filter(Boolean))]
+  if(versions.length<2 || !card.version_id)return undefined
+  return `收录版本 ${versions.indexOf(card.version_id)+1}/${versions.length}（先后未核实）`
+}
 const trigger=ref<HTMLButtonElement>()
 const dialog=ref<HTMLDialogElement>()
 const shown=ref(false)
@@ -43,7 +50,7 @@ onBeforeUnmount(close)
       <section class="campus-source-excerpts">
         <section v-for="group in groups" :key="group.name" class="campus-source-group">
           <h3 v-if="group.name">{{ group.name }}</h3>
-          <RegulationEvidenceCard v-for="(card,index) in group.cards" :key="index" :card="card" />
+          <RegulationEvidenceCard v-for="(card,index) in group.cards" :key="card.section_id ? JSON.stringify([card.doc_id,card.version_id,card.section_id]) : index" :card="card" :edition-label="editionLabel(card)" />
         </section>
       </section>
     </dialog>

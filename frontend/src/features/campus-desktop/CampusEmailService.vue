@@ -18,7 +18,7 @@ export interface ServicePreferences {
   template: keyof typeof templates
 }
 interface ServiceEmailState extends ServicePreferences {
-  availability?: 'unavailable' | 'simulation'
+  availability?: 'unavailable' | 'simulation' | 'ready'
   mail_ready: boolean
   pending_email?: string | null
   verified_email?: string | null
@@ -54,7 +54,7 @@ const emit = defineEmits<{
   preview: [sources: MailSource[]]
   send: [sources: MailSource[]]
   cancel: []
-  'request-verification': []
+  'request-verification': [email:string]
   verify: [code:string]
 }>()
 const draft = ref<ServicePreferences>()
@@ -82,8 +82,11 @@ async function cancelConfirmation() {
   document.getElementById('campus-mail-request-confirm')?.focus()
 }
 const mailbox = 'fixture@example.invalid'
-const checkedMailbox = computed(()=>props.synthetic && props.settings?.verified_email===mailbox)
-const pendingMailbox = computed(()=>props.synthetic && props.settings?.pending_email===mailbox)
+const recipient=ref('')
+const real=computed(()=>!props.synthetic&&props.settings?.availability==='ready'&&props.settings.mail_ready)
+const checkedMailbox=computed(()=>props.synthetic?props.settings?.verified_email===mailbox:!!recipient.value.trim()&&recipient.value.trim()===props.settings?.verified_email)
+const pendingMailbox=computed(()=>props.synthetic?props.settings?.pending_email===mailbox:!!recipient.value.trim()&&recipient.value.trim()===props.settings?.pending_email)
+watch(()=>props.settings?.verified_email,(email)=>{if(email)recipient.value=email},{immediate:true})
 function verifyMailbox() {
   if(!/^\d{6}$/.test(verificationCode.value) || !pendingMailbox.value || props.busy) return
   const entered = verificationCode.value
@@ -112,7 +115,7 @@ function time(value: string) {
 </script>
 
 <template>
-  <p class="mail-availability">{{simulation?'模拟发信，不会投递邮件':'仅支持草稿与预览 · 邮件投递与自动发送未启用'}}</p>
+  <p class="mail-availability">{{simulation?'模拟发信，不会投递邮件':real?'邮件发送前须核对预览并确认':'仅可预览 · 邮件投递未启用'}}</p>
   <AppSection id="campus-services-email-notifications" title="草稿偏好">
     <template v-if="draft">
       <AppRow label="草稿模式">
@@ -139,14 +142,15 @@ function time(value: string) {
         </div>
       </AppRow>
       <AppRow label="收件邮箱">
-        <template v-if="simulation">
+        <template v-if="simulation || real">
           <div class="verify-box">
-            <AppInput id="campus-mail-recipient" :model-value="mailbox" label="合成演示收件邮箱" type="email" disabled />
-            <span v-if="checkedMailbox" id="campus-mail-verified" class="muted">模拟邮箱已验证</span>
+            <AppInput v-if="simulation" id="campus-mail-recipient" :model-value="mailbox" label="合成演示收件邮箱" type="email" disabled />
+            <AppInput v-else id="campus-mail-recipient" v-model="recipient" label="收件邮箱" type="email" autocomplete="email" :disabled="busy" />
+            <span v-if="checkedMailbox" id="campus-mail-verified" class="muted">{{simulation?'模拟邮箱已验证':'邮箱已验证'}}</span>
             <AppButton v-else id="campus-mail-request-verification" size="sm" variant="secondary"
-              :disabled="busy" @click="emit('request-verification')">{{ pendingMailbox ? '重新获取模拟验证码' : '获取模拟验证码' }}</AppButton>
+              :disabled="busy || (!simulation && !/^[^@ ]+@[^@ ]+\.[^@ ]+$/.test(recipient))" @click="emit('request-verification',simulation?mailbox:recipient.trim())">{{ pendingMailbox ? '重新获取验证码' : '获取验证码' }}</AppButton>
             <form v-if="pendingMailbox && !checkedMailbox" @submit.prevent="verifyMailbox">
-              <AppInput id="campus-mail-verification-code" v-model="verificationCode" label="合成验证码" type="password"
+              <AppInput id="campus-mail-verification-code" v-model="verificationCode" :label="simulation?'合成验证码':'邮箱验证码'" type="password"
                 inputmode="numeric" autocomplete="off" :maxlength="6" :disabled="busy" />
               <AppButton id="campus-mail-verify" type="submit" size="sm" variant="primary"
                 :disabled="busy || !/^\d{6}$/.test(verificationCode)">验证</AppButton>
@@ -190,19 +194,19 @@ function time(value: string) {
         </details>
         <div class="options">
           <AppButton id="campus-mail-cancel" size="sm" variant="secondary" :disabled="busy" @click="closePreview">关闭预览</AppButton>
-          <AppButton v-if="simulation && canSimulate && !confirming" id="campus-mail-request-confirm" size="sm" variant="primary"
-            :disabled="busy" @click="confirmPreview">继续模拟发送</AppButton>
+          <AppButton v-if="(simulation||real) && canSimulate && !confirming" id="campus-mail-request-confirm" size="sm" variant="primary"
+            :disabled="busy" @click="confirmPreview">{{ simulation?'继续模拟发送':'核对并发送' }}</AppButton>
           <span v-if="simulation&&!checkedMailbox" class="muted">验证模拟邮箱后可生成发送记录</span>
           <span v-else-if="preview?.reason==='email_no_content'" class="muted">所选来源暂无内容</span>
         </div>
         <Transition name="desktop-mail-confirm" @before-enter="restoreEntering" @before-leave="stopLeaving" @leave-cancelled="restoreEntering">
-        <section v-if="confirming && simulation && canSimulate" id="campus-mail-confirm-panel" ref="confirmation" class="confirm" tabindex="-1" aria-label="确认模拟发送">
-          <p>仅添加这份预览的模拟记录，不会投递。</p>
+        <section v-if="confirming && (simulation||real) && canSimulate" id="campus-mail-confirm-panel" ref="confirmation" class="confirm" tabindex="-1" aria-label="发送确认">
+          <p>{{simulation?'仅添加这份预览的模拟记录，不会投递。':'确认将上方邮件投递至 '+preview?.recipient+'？'}}</p>
           <div class="options">
             <AppButton id="campus-mail-confirm-back" size="sm" variant="secondary" :disabled="busy"
               @click="cancelConfirmation">返回审核</AppButton>
-            <AppButton id="campus-mail-simulate" size="sm" variant="primary" :disabled="busy"
-              @click="emit('send', [...selected])">确认模拟发送</AppButton>
+            <AppButton :id="simulation?'campus-mail-simulate':'campus-mail-confirm-send'" size="sm" variant="primary" :disabled="busy"
+              @click="emit('send', [...selected])">{{simulation?'确认模拟发送':'确认发送'}}</AppButton>
           </div>
         </section>
         </Transition>
@@ -215,7 +219,7 @@ function time(value: string) {
       <p v-if="historyNote" role="status" class="muted">{{ historyNote }}</p>
       <ul v-else-if="deliveries?.length" class="records">
         <li v-for="record in deliveries" :key="record.id">
-          <strong>{{ record.status === 'simulated' ? '模拟记录 · 未发送' : '发送状态未确认' }}</strong>
+          <strong>{{ record.status === 'simulated' ? '模拟记录 · 未发送' : record.status==='sent'?'邮件服务已接收':record.status==='failed'?'发送失败':'发送状态未确认' }}</strong>
           <small>{{ time(record.updated_at) }} · {{ record.sources.map(s => labels[s]).join('、') }}</small>
         </li>
       </ul>

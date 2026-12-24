@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import CampusMemoryPreferences from './CampusMemoryPreferences.vue'
+import { campusScope, campusStatus } from './runtime'
 import Icon from '@/components/common/Icon.vue'
 import AppDialog from '@/components/ui/AppDialog.vue'
 import AppButton from '@/components/ui/AppButton.vue'
@@ -15,7 +17,7 @@ function show(event:MouseEvent){
 function trapTab(event:KeyboardEvent){
   if(!open.value||event.key!=='Tab')return
   const dialog=document.getElementById('campus-settings-auto-refresh')?.closest('[role=dialog]')
-  const items=dialog?.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled])')
+  const items=dialog?.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),select:not([disabled])')
   if(!items?.length)return
   const first=items[0], last=items[items.length-1]
   if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}
@@ -39,6 +41,7 @@ onBeforeUnmount(()=>document.removeEventListener('keydown',trapTab))
       <span><strong>减少交互动效</strong><small>关闭点击与切换反馈动画，不影响启动动画</small></span>
       <input id="campus-settings-reduce-motion" v-model="reduceInteractionMotion" type="checkbox" role="switch" />
     </label>
+    <CampusMemoryPreferences v-if="open && campusScope==='school' && campusStatus.authenticated" />
     <template #footer><AppButton variant="primary" @click="open=false">完成</AppButton></template>
   </AppDialog>
 </template>

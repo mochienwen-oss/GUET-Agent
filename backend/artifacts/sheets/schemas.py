@@ -62,3 +62,28 @@ class ComputeArgs(BaseModel):
         if requirement is not None and not value:
             raise ValueError(f"{operation} 需要 {info.field_name}（{requirement[1]}）")
         return value
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+
+class Describe(Strict):
+    sheet: str | None = Field(default=None, max_length=64)
+
+
+class Compute(ComputeArgs):
+    model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
+    file_id: str = Field(default='', pattern=r'^(?:[0-9a-f]{32})?$')
+    sheet: str | None = Field(default=None, max_length=64)
+    group_by: list[str] = Field(default_factory=list, max_length=8, validate_default=True)
+    values: list[str] = Field(default_factory=list, max_length=16, validate_default=True)
+    weights: dict[str,float] = Field(default_factory=dict, max_length=16, validate_default=True)
+
+
+class TableDescribe(Describe):
+    file_id: str = Field(pattern=r'^[0-9a-f]{32}$')
+
+
+class TableCompute(Compute):
+    file_id: str = Field(pattern=r'^[0-9a-f]{32}$')

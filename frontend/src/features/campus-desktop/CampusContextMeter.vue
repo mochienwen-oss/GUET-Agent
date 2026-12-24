@@ -9,7 +9,7 @@ const counts=new Intl.NumberFormat('zh-CN')
 const labels=[
   ['system','静态系统提示'],['tools','工具定义'],['recent','近期消息'],
   ['summary','压缩信息'],['retrieval','检索证据'],['question','本轮输入'],
-  ['output_reserve','输出预留'],
+  ['output_reserve','输出预留'],['tool_results','工具记录'],['preferences','校园偏好'],['pending','未完成目标'],['overhead','消息封装'],
 ] as const
 const ratio=computed(()=>{
   const data=props.usage
@@ -56,6 +56,8 @@ function close(){pinned.value=false;dismissed.value=true}
         <p class="context-meter-total">{{counts.format(usage.used_tokens)}} / {{counts.format(usage.max_tokens)}} tokens · {{percent}}</p>
         <p v-if="usage.scope==='local_history'">这是本地会话预算，不是云模型实际收到的内容。</p>
         <p v-else-if="usage.mode==='provider'">服务商仅报告总量，不代表各类别的实测值。</p>
+        <p v-if="usage.count_source==='model_tokenizer_estimate'">文本按 {{usage.count_model}} 分词；消息封装与输出预留为估算。</p>
+        <p v-else-if="usage.count_source==='utf8_conservative_estimate'">未找到匹配的模型分词器，按 UTF-8 字节保守估算。</p>
         <dl v-if="usage.breakdown">
           <template v-for="[key,label] in labels" :key="key">
             <dt>{{label}}</dt><dd>{{usage.breakdown[key]===undefined?'—':counts.format(usage.breakdown[key])}} <small v-if="share(usage.breakdown[key])">{{share(usage.breakdown[key])}}</small></dd>

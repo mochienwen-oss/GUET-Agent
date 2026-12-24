@@ -224,9 +224,24 @@ _GENERIC_CONFIDENCE = frozenset(_bm25_tokens(
 ))
 
 
-def _scope_boundary(query):
-    if "空教室" in query and not re.search(r"借用|使用规定|制度|流程|办法|规则|管理", query):
-        return True
+def is_live_room_query(query):
+    """Distinguish a request for room availability from a question *about* rooms."""
+    policy = re.search(r"规则|规章|规定|制度|办法|政策|原文|第[一二三四五六七八九十百\d]+条|标准|如何(?:认定|计算|处理)", query)
+    time = re.search(r"现在|当前|此刻|今天|今晚|明早|明晚|明天|后天|上午|下午|本周|这周|这学期|本学期|目前|剩余|实时|第[一二三四五六七八九十\d]+节", query)
+    occupancy = re.search(r"教室|自习室|研讨室|会议室|机房|图书馆|座位|教学楼|哪里自习|哪儿自习|哪间|哪栋|[A-Za-z]\d{2,4}|\d{2,4}室",query,re.I)
+    if not occupancy:
+        return False
+    if "空教室" in query and (re.fullmatch(r"(?:请|帮我|帮忙)?(?:查询|查看|找找|查查|看看|找|查|看)?(?:一下)?空教室[吗呢啊？?！!。]?",query.strip())
+            or re.search(r"(?:哪[里儿间栋个]|几间|查[查看询]?|找找|还有|有没有).{0,15}空教室|空教室.{0,10}(?:在哪|有哪|还剩|有几间)",query)
+            or time and re.search(r"哪|空着|没课|还剩|还有|有没有|有空|查|找",query)):
+        return bool(not policy or time and re.search(r"空着|没课|还剩|还有空|有空|有几间",query))
+    availability = re.search(r"没排课|无课|没课|空着|有空|能坐|可坐|可以去|可自习|能自习|能用|可用|能进|可预约|还有|剩(?:余|下|多少)|占用|有位|空位|满了|开放着|容纳|座位数|可(?:以)?(?:安排|坐下)|能(?:容下|坐下|安排)", query)
+    cue = re.search(r"哪间|哪个|哪些|哪里|几间|多少|几人|几个|几位|还能|在哪|几座", query)
+    return bool(availability and (time or cue) and not (policy and not time))
+
+
+
+def _operational_boundary(query):
     policy = re.search(r"规则|规章|规定|制度|办法|政策|原文|第[一二三四五六七八九十百\d]+条|标准|如何(?:认定|计算|处理)", query)
     time = re.search(r"现在|当前|此刻|今天|今晚|明早|明晚|明天|后天|上午|下午|本周|这周|这学期|本学期|目前|剩余|实时|第[一二三四五六七八九十\d]+节", query)
     own = re.search(r"(?:我的|本人|给我查|帮我查|我(?:这|本|上|有|的|在|被|迟|缺|还|没|到|一共|上了|要查|想查|查询|\d))", query)
@@ -235,10 +250,27 @@ def _scope_boundary(query):
     normative = re.search(r"(?:算作?|计作?|视为|会不会|会被|该怎么|属于|如何认定|如何处理|能否请假|是否计入|是否算)", query)
     if own and personal_record and (concrete_result or time) and not (policy and normative) and (not policy or concrete_result):
         return True
-    venue = re.search(r"教室|自习室|研讨室|会议室|机房|图书馆|座位|哪间|哪栋|[A-Za-z]\d{2,4}", query, re.I)
-    availability = re.search(r"没排课|无课|没课|空着|有空|能坐|可坐|可以去|可自习|能自习|能用|可用|能进|可预约|还有|剩(?:余|下|多少)|占用|有位|空位|满了|开放着|容纳|座位数|可(?:以)?(?:安排|坐下)|能(?:容下|坐下|安排)", query)
-    cue = re.search(r"哪间|哪个|哪些|哪里|几间|多少|几人|几个|几位|还能|在哪|几座", query)
-    return bool(venue and availability and (time or cue) and not (policy and not time))
+    return is_live_room_query(query)
+
+
+def _scope_reason(query):
+    if _operational_boundary(query):
+        return "live_or_personal_data"
+    if re.search(r"(?:我(?:的)?|本人).{0,28}(?:分数|成绩|绩点|课表|欠费).{0,10}(?:多少|几分|几点|查一下|是啥|是什么)", query) or re.search(LIVE + "|" + PERSONAL, query) or re.search(r"(?:今天|明天|刚刚|实时|现在).{0,16}(?:有课|教室有空|活动安排|通知|待办)", query):
+        return "live_or_personal_data"
+    if (re.search(r"(?:我|本人).{0,24}(?:排名|排第|名次|第几名|班上第几|院里第几|年级第几|专业第几)", query)
+            and not re.search(r"(?:如何|怎么)(?:计算|排|查)|(?:排名|名次)(?:规则|办法|制度)", query)):
+        return "live_or_personal_data"
+    if re.search(r"(?:今天|明天|后天|周[一二三四五六日天]|第[一二三四五六七八九十\d]+节|现在|今晚|上午|下午)", query) and re.search(
+            r"(?:哪间|哪栋|哪些|哪个|教室|自习室).{0,16}(?:没排课|无课|有空|没课|空着|可自习)|(?:哪里|在哪).{0,12}(?:自习|没课)", query):
+        return "live_or_personal_data"
+    if re.search(API_REQUEST, query, re.I):
+        return "technical_or_live_api_request"
+    return None
+
+
+def _scope_boundary(query):
+    return _scope_reason(query) is not None
 
 
 def _unit_vector(values):
@@ -428,7 +460,7 @@ def _result(status, reason, cards=()):
 
 
 def search_regulations(query, records, *, limit=5, highlight_adapter=None, constraints=None, hybrid=None,
-                       related=False):
+                       related=False, ranking_query=None, ranking_queries=()):
     """Query an injected, provenance-reviewed collection of whole public subsections.
 
     Adapters, if supplied, receive (query, original_text); all model output is untrusted.
@@ -438,28 +470,36 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
         return _result("clarify", "missing_or_invalid_query")
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("limit must be an integer in [1, 20]")
-    if _scope_boundary(query):
-        return _result("out_of_scope", "live_or_personal_data")
-    if re.search(r"(?:我(?:的)?|本人).{0,28}(?:分数|成绩|绩点|课表|欠费).{0,10}(?:多少|几分|几点|查一下|是啥|是什么)", query) or re.search(LIVE + "|" + PERSONAL, query) or re.search(r"(?:今天|明天|刚刚|实时|现在).{0,16}(?:有课|教室有空|活动安排|通知|待办)", query):
-        return _result("out_of_scope", "live_or_personal_data")
-    if (re.search(r"(?:我|本人).{0,24}(?:排名|排第|名次|第几名|班上第几|院里第几|年级第几|专业第几)", query)
-            and not re.search(r"(?:如何|怎么)(?:计算|排|查)|(?:排名|名次)(?:规则|办法|制度)", query)):
-        return _result("out_of_scope", "live_or_personal_data")
-    if re.search(r"(?:今天|明天|后天|周[一二三四五六日天]|第[一二三四五六七八九十\d]+节|现在|今晚|上午|下午)", query) and re.search(
-            r"(?:哪间|哪栋|哪些|哪个|教室|自习室).{0,16}(?:没排课|无课|有空|没课|空着|可自习)|(?:哪里|在哪).{0,12}(?:自习|没课)", query):
-        return _result("out_of_scope", "live_or_personal_data")
-    if re.search(API_REQUEST, query, re.I):
-        return _result("out_of_scope", "technical_or_live_api_request")
+    reason = _scope_reason(query)
+    if reason: return _result("out_of_scope",reason)
+    return _search_approved_sections(query,records,limit=limit,highlight_adapter=highlight_adapter,
+                                    constraints=constraints,hybrid=hybrid,related=related,
+                                    ranking_query=ranking_query,ranking_queries=ranking_queries)
+
+
+def _search_approved_sections(query, records, *, limit=5, highlight_adapter=None, constraints=None, hybrid=None,
+                       related=False, ranking_query=None, ranking_queries=(),selection=None):
+    """Read-only ranking for a clause already admitted by a public entry point."""
+    if type(limit) is not int or not 1<=limit<=20: raise ValueError("invalid result limit")
+    if selection is not None:
+        from .regulation_intent import PublicScope
+        if not isinstance(selection,PublicScope) or not selection.permits(query):
+            return _result("out_of_scope","unbound_public_action")
     inferred = _constraints(query, constraints)
     requested = inferred or {}
 
-    if not any(key in requested for key in ("issue_date", "effective_date", "as_of", "version", "doc_number")) and re.search(
+    if selection is not None:
+        # Dates and affected cohorts can be questions or conditions, not
+        # necessarily restrictions on edition identity. The semantic answerer
+        # checks them against the returned originals and approved edition metadata.
+        requested={k:v for k,v in requested.items() if k in {"doc_id","doc_number","version"}}
+    if selection is None and not any(key in requested for key in ("issue_date", "effective_date", "as_of", "version", "doc_number")) and re.search(
         r"(?:19|20)\d{2}\s*年(?:的)?\s*(?:《|[^，。？！]{0,12}(?:规章|规定|办法|细则|规则|文件|手册))", query
     ):
         return _result("clarify", "year_type_unverified")
     if not related and not requested and re.search(r"(?:学分|成绩).{0,8}(?:还是|抑或|或者).{0,8}(?:学分|成绩)", query):
         return _result("clarify", "multiple_unspecified_topics")
-    if not requested and not re.search(r"《|国内|境内|国际|境外|出国|海外|港澳台|交换培养", query) and re.search(
+    if selection is None and not requested and not re.search(r"《|国内|境内|国际|境外|出国|海外|港澳台|交换培养", query) and re.search(
         r"交换|交流学习|交流项目", query
     ) and re.search(r"成绩.{0,12}(?:换算|转换|折算|认定|互认|怎么算)|(?:换算|转换|折算|认定|互认).{0,12}成绩", query):
         return _result("clarify", "exchange_scope_unverified")
@@ -516,11 +556,11 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
                                else "partial_source_subsections", cards)
             return _result("clarify" if any(r["status"] == "clarify" for r in results)
                            else "not_found", "exact_constraint_unverified")
-    if inferred is None:
+    if inferred is None and selection is None:
         return _result("clarify", "ambiguous_constraints")
-    if re.search(r"最新|现行|目前有效|仍然有效|还有效", query) and "as_of" not in requested:
+    if selection is None and re.search(r"最新|现行|目前有效|仍然有效|还有效", query) and "as_of" not in requested:
         return _result("clarify", "current_validity_unverified")
-    if not titles:
+    if not titles and selection is None:
         titles = detected_names(query)
     if not related and len(titles) > 1 and (explicit_titles or not ("version" in requested or "doc_number" in requested)):
         return _result("clarify", "multiple_unspecified_topics")
@@ -531,7 +571,7 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
             stripped = unicodedata.normalize("NFKC", stripped).casefold().replace(title, " ")
     stripped = re.sub(r"(?:doc(?:ument)?[_ -]?id|文档\s*ID|文档标识|文件\s*ID)\s*[:：=]\s*[\w./-]+", " ", stripped, flags=re.I)
     terms = _weighted_terms(stripped)
-    if related:
+    if related and selection is None:
         from .public_evidence import _compatible, _school, _SPECIFIC_COLLEGE, norm
         nq = norm(query)
         named_college = bool(_SPECIFIC_COLLEGE.search(nq)) and not re.search(r"哪个学院|各学院", nq)
@@ -575,7 +615,7 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
             (title_exact, directory_hit, heading_hit, body_hit, row)
         )
 
-    if (hybrid is None or requested or titles or articles) and any(len(versions) > 1 for versions in eligible_versions.values()):
+    if selection is None and (hybrid is None or requested or titles or articles) and any(len(versions) > 1 for versions in eligible_versions.values()):
         return _result("clarify", "multiple_document_versions")
     if not groups:
         return _result("not_found", "exact_constraint_unverified" if requested or titles or articles else "no_evidence")
@@ -588,38 +628,51 @@ def search_regulations(query, records, *, limit=5, highlight_adapter=None, const
         doc, version = _get(row, "doc_id"), _get(row, "version")
         variants[_norm(_get(row, "title"))].add((version, doc))
         identities[doc].add(version)
-    if (hybrid is None or requested or titles or articles) and any(len(options) > 1 for options in (*variants.values(), *identities.values())):
+    if selection is None and (hybrid is None or requested or titles or articles) and any(len(options) > 1 for options in (*variants.values(), *identities.values())):
         return _result("clarify", "multiple_document_versions")
 
     if hybrid is not None:
-        rows_by_section = {str(_get(row, "section_id")): row for group in groups.values() for *_, row in group}
-        try:
-            from .public_evidence import retrieval_text
-            original = {key: _get(row, "text") for key, row in rows_by_section.items()}
-            anchored = bool((titles or "doc_id" in requested or "doc_number" in requested)
-                            and (articles or not (set(terms) - _GENERIC_CONFIDENCE)))
-            parent_ids = (hybrid.rank_parents(query, original, related=True) if related else
-                          hybrid.rank_parents(query, original, anchored=anchored))
-            # Keep original-query rankings. In the composer's larger candidate
-            # budget only, alternate vocabulary may *add* missing candidates.
-            alternate = retrieval_text(query) if not related and limit >= 12 and not anchored else query
-            if alternate != query:
-                extra = hybrid.rank_parents(alternate, original, anchored=False)
-                keep = parent_ids[:max(1, limit-5)]
-                parent_ids = list(dict.fromkeys([*keep,*extra[:8],*parent_ids]))
-        except Exception:
-            return _result("unavailable", "hybrid_backend_unavailable")
-        cards = []
-        for section in parent_ids[:limit]:
-            row = rows_by_section[section]
-            logical = _get(row, "doc_id")
-            title = _norm(_get(row, "title"))
-            if len(eligible_versions[str(logical)]) > 1 or len(variants[title]) > 1:
-                return _result("clarify", "multiple_document_versions")
-            card = {key: value for key in sorted(CARD_KEYS) if (value := _get(row, key)) is not None}
-            card["highlights"] = _highlights(query, card["text"], highlight_adapter)
-            cards.append(card)
-        return _result("ok", "source_subsections", cards) if cards else _result("not_found", "no_evidence")
+        rows_by_section = {str(_get(row,"section_id")):row for group in groups.values() for *_,row in group}
+        if len(rows_by_section)!=sum(map(len,groups.values())):
+            return _result("clarify","ambiguous_section_identity")
+        original = {key:_get(row,"text") for key,row in rows_by_section.items()}
+        anchored = bool((titles or "doc_id" in requested or "doc_number" in requested)
+                        and (articles or not (set(terms) - _GENERIC_CONFIDENCE)))
+        if ranking_queries and (not related or not isinstance(ranking_queries,(list,tuple)) or len(ranking_queries)!=2
+                or any(not isinstance(q,str) or not 0<len(q.strip())<=240 for q in ranking_queries)):
+            raise ValueError("invalid ranking perspectives")
+        channels=[]
+        for perspective in (ranking_query or query,*ranking_queries):
+            try:
+                keywords=getattr(selection,"keywords",()) if selection is not None else ()
+                sparse={"prepared_sparse":hybrid.prepare_sparse(" ".join((perspective,*keywords)),original)} if keywords else {}
+                parent_ids=(hybrid.rank_parents(perspective,original,related=True,**sparse) if related else
+                            hybrid.rank_parents(query,original,anchored=anchored))
+            except (InterruptedError,TimeoutError):
+                raise
+            except Exception:
+                if not channels:
+                    return _result("unavailable","hybrid_backend_unavailable")
+                channels.append(_result("unavailable","perspective_unavailable"))
+                continue
+            cards=[]
+            for section in parent_ids[:limit]:
+                row=rows_by_section[section]
+                logical,title=_get(row,"doc_id"),_norm(_get(row,"title"))
+                if selection is None and (len(eligible_versions[str(logical)])>1 or len(variants[title])>1):
+                    return _result("clarify","multiple_document_versions")
+                card={key:value for key in sorted(CARD_KEYS) if (value:=_get(row,key)) is not None}
+                card["highlights"]=_highlights(query,card["text"],highlight_adapter)
+                cards.append(card)
+            channels.append(_result("ok","source_subsections",cards) if cards else _result("not_found","no_evidence"))
+        if not ranking_queries:return channels[0]
+        from .semantic_search import merge_candidates
+        from .policy_coverage import source_key
+        merged=merge_candidates(channels)
+        merged["goal_channels"]=[(q,tuple(source_key(c) for c in hit["cards"])) for q,hit in zip(ranking_queries,channels[1:])]
+        if any(hit["status"]=="unavailable" for hit in channels[1:]):
+            merged["reason"]="partial_source_subsections"
+        return merged
 
     if related:
         return _result("unavailable", "hybrid_backend_unavailable")

@@ -121,33 +121,7 @@ function guestProjection(raw) {
     result.regulations_status=raw.regulations_status;
   }
   if(Object.hasOwn(raw,"regulation_cards")){
-    let bytes=0;
-    result.regulation_cards=list(raw.regulation_cards,3).map(row=>{
-      if(!object(row)||Object.keys(row).some(key=>!["title","text","heading_path","highlights","rank_group"].includes(key)))
-        fail("invalid_service_response");
-      const title=guestText(row.title,400),text=guestText(row.text,8000);
-      const heading_path=list(row.heading_path,8).map(heading=>guestText(heading,400));
-      bytes+=Buffer.byteLength(title)+Buffer.byteLength(text)+heading_path.reduce((n,h)=>n+Buffer.byteLength(h),0);
-      if(bytes>60*1024)fail("response_too_large");
-      const offsets=[0];
-      for(const char of text)offsets.push(offsets[offsets.length-1]+char.length);
-      const highlights=[];
-      let end=0;
-      if(Array.isArray(row.highlights)&&row.highlights.length<=12){
-        for(const span of row.highlights){
-          if(!object(span)||!Number.isSafeInteger(span.start)||!Number.isSafeInteger(span.end)||
-             span.start<end||span.end<=span.start||span.end>=offsets.length||
-             typeof span.text!=="string"||text.slice(offsets[span.start],offsets[span.end])!==span.text) {
-            highlights.length=0;
-            break;
-          }
-          highlights.push({start:span.start,end:span.end,text:span.text});
-          end=span.end;
-        }
-      }
-      const rank_group=["primary","related"].includes(row.rank_group)?row.rank_group:undefined;
-      return {title,text,heading_path,highlights,...(rank_group?{rank_group}:{})};
-    });
+    result.regulation_cards=projectSourceCards(raw.regulation_cards,{guest:true,fail});
   }
   return result;
 }
@@ -255,7 +229,7 @@ function captchaImage(raw) {
   return raw;
 }
 
-const {createFullChat,readChatStream,safeAnswerHighlights}=require("./full-chat.cjs");
+const {createFullChat,readChatStream,safeAnswerHighlights,projectSourceCards}=require("./full-chat.cjs");
 
 function createCampusClient({
   fullBackend=process.env.GUET_CAMPUS_FULL_BACKEND==="1",
@@ -274,7 +248,7 @@ function createCampusClient({
   const network=new Set();
   let login=null, pending=null, authGeneration=0, authOp=null, dead=false, offline=false, expired=false;
   let portalKey=randomBytes(32); const portalLinks=new Map();
-  let serviceMode,healthProbe,portalMfaUntil=0,portalMfaBusy=false,mailPreview=null,mailVerification=null,emailVerificationBusy=false,currentTermScope=null;
+  let serviceMode,healthProbe,portalMfaUntil=0,portalMfaBusy=false,mailPreview=null,mailVerification=null,verifiedMailbox=null,emailVerificationBusy=false,currentTermScope=null;
 
   let chatAvailable=false;
   const full=createFullChat({enabled:fullBackend,dashscopeProbe,dashscopeLive,directSend,fail,services,withSession});
@@ -313,7 +287,7 @@ function createCampusClient({
   function expiryReset(isExpired) {
     full.reset();
     resetPortalLinks();
-    login=null;pending=null;portalMfaUntil=0;mailPreview=null;mailVerification=null;currentTermScope=null;expired=isExpired;
+    login=null;pending=null;portalMfaUntil=0;verifiedMailbox=null;mailPreview=null;mailVerification=null;currentTermScope=null;expired=isExpired;
     for(const controller of privateOps) controller.abort();
   }
   function expireIfNeeded() {
@@ -366,12 +340,13 @@ function createCampusClient({
     }
   }
 
-  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null,guestComposer=false}={}) {
+  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null,guestComposer=false,form=null,binary=null,portalEvents=false}={}) {
     ensureLive();
     if(controller.signal.aborted) fail("cancelled");
     if(new URL(endpoint).origin!==origin) fail("auth_unavailable");
-    const headers={accept:stream?"text/event-stream":"application/json"};
-    if(method!=="GET" && method!=="DELETE") headers["content-type"]="application/json";
+    const headers={accept:(portalEvents||stream)?"text/event-stream":"application/json"};
+    if(method!=="GET" && method!=="DELETE"&&!form) headers["content-type"]="application/json";
+    if(binary)headers.accept=binary.join(",");
     if(guestComposer) {
       if(auth||method!=="POST"||![origin+PATHS.guestChat,origin+PATHS.guestChatStream].includes(endpoint))fail("invalid_operation");
       headers["X-GUET-Guest-Composer"]="v1";
@@ -386,13 +361,13 @@ function createCampusClient({
     network.add(controller);
     let resp;
     try {
-      resp=await fetchImpl(endpoint,{method,headers,body:method==="GET"||method==="DELETE"?undefined:JSON.stringify(body),
+      resp=await fetchImpl(endpoint,{method,headers,body:method==="GET"||method==="DELETE"?undefined:form??JSON.stringify(body),
         redirect:"manual",credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",signal:controller.signal});
       if(controller.signal.aborted) fail(timedOut?"timeout":"cancelled");
       if(!resp || !resp.headers || resp.redirected || (resp.url && resp.url!==endpoint)
           || (resp.status>=300 && resp.status<400)) fail("unsafe_redirect");
       offline=false;
-      if(resp.status!==200 && !(resp.status===202 && auth && endpoint===origin+MAIL+"/send" && expectedMode==="synthetic-school")){
+      if(resp.status!==200 && !(resp.status===202 && auth && endpoint===origin+MAIL+"/send" && ["synthetic-school","real-school"].includes(expectedMode))){
         const route=new URL(endpoint).pathname;
         const portal=auth&&route.startsWith(PORTAL+"/");
         const email=auth&&(route===MAIL||route.startsWith(MAIL+"/"));
@@ -461,6 +436,19 @@ function createCampusClient({
         if(resp.status>=500) {offline=true;fail("offline");}
         fail("request_rejected");
       }
+      if(portalEvents){
+        if(endpoint!==origin+PORTAL+'/stream'||!auth||!resp.headers.get('content-type')?.startsWith('text/event-stream')||!resp.body)fail('invalid_service_response');
+        const reader=resp.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true});let buf='';
+        try{for(;;){const chunk=await reader.read();if(chunk.done)return {payload:{kind:'idle'}};
+          buf+=decoder.decode(chunk.value,{stream:true});buf=buf.replace(/\r\n/g,'\n');if(buf.length>32768)fail('invalid_service_response');
+          let end;while((end=buf.indexOf('\n\n'))>=0){const lines=buf.slice(0,end).split('\n');buf=buf.slice(end+2);
+            if(!lines.includes('event: portal'))continue;const data=lines.find(l=>l.startsWith('data:'));if(!data)continue;
+            const k=JSON.parse(data.slice(5)).kind;
+            if(['portal','resync','expired'].includes(k))return {payload:{kind:k}};
+          }
+        }}finally{void reader.cancel().catch(()=>{});reader.releaseLock()}
+      }
+      if(binary){const mime=(resp.headers.get("content-type")||"").split(";")[0].trim();if(!binary.includes(mime)||!resp.body)fail("invalid_service_response");const parts=[];let total=0;for await(const chunk of resp.body){total+=chunk.length;if(total>16*1024*1024)fail("response_too_large");parts.push(chunk)}return {payload:Buffer.concat(parts),headers:resp.headers};}
       const payload=stream?await readChatStream(resp,controller,stream,fail):await readBody(resp,controller,array);
       return {payload,headers:resp.headers};
     } catch(error) {
@@ -688,11 +676,11 @@ function createCampusClient({
     const verifyingEmail=name==="requestEmailVerification"||name==="verifyEmail",gen=authGeneration;
     if(verifyingEmail&&emailVerificationBusy) fail("auth_busy");
     let previewForCapture,priorVerification;
-    if(name==="simulateEmail") {
+    if(name==="simulateEmail"||name==="sendReviewedEmail") {
       previewForCapture=mailPreview;
       mailPreview=null;
       if(!previewForCapture||previewForCapture.token!==bound.token||previewForCapture.until<=now()||
-          previewForCapture.sources!==JSON.stringify(body.sources)||previewForCapture.id!==body.previewId)
+          previewForCapture.sources!==JSON.stringify(body.sources)||previewForCapture.id!==body.previewId||previewForCapture.recipient!==verifiedMailbox||previewForCapture.mode!==expectedMode)
         fail("email_preview_required");
     } else if(name==="previewEmail"||name==="saveEmailSettings"||name==="requestEmailVerification"||name==="verifyEmail") {
       mailPreview=null;
@@ -736,13 +724,15 @@ function createCampusClient({
       if((name==="profileIdentity"||name==="updateProfileName")&&accountDigest(result.displayName)===bound.accountDigest)
         result.displayName="校园账号";
       if(name==="portalMfaStart"&&result.required) portalMfaUntil=now()+3*60*1000;
+      if(name==="emailSettings"||name==="verifyEmail"||name==="saveEmailSettings") verifiedMailbox=result.verified_email||null;
       if(name==="requestEmailVerification")
         mailVerification={token:bound.token,until:now()+result.expires_in*1000,mistakes:0};
       if(name==="previewEmail") {
         if(JSON.stringify(result.sources)!==JSON.stringify(body.sources)) fail("invalid_service_response");
-        if(result.delivery_available&&result.previewId&&result.recipient===FIXTURE_EMAIL) {
+        if(result.delivery_available&&result.previewId&&result.recipient&&result.recipient===verifiedMailbox&&
+            (expectedMode!=="synthetic-school"||result.recipient===FIXTURE_EMAIL)) {
           const digest=createHash("sha256").update(result.subject+"\n"+result.body,"utf8").digest("hex");
-          mailPreview={token:bound.token,until:now()+5*60*1000,sources:JSON.stringify(body.sources),id:result.previewId,
+          mailPreview={token:bound.token,until:now()+5*60*1000,sources:JSON.stringify(body.sources),id:result.previewId,recipient:result.recipient,mode:expectedMode,
             digest,status:result.source_status};
         }
       }
@@ -750,6 +740,7 @@ function createCampusClient({
           Object.keys(result.sources).length!==body.sources.length||
           !body.sources.every(source=>result.sources[source]===previewForCapture.status[source])))
         fail("invalid_service_response");
+      if(name==="sendReviewedEmail"&&(!Array.isArray(result.sources)||JSON.stringify(result.sources)!==previewForCapture.sources)) fail("invalid_service_response");
       return result;
     } catch(error) {
       if(name==="verifyEmail"&&error.code==="email_verification_invalid"&&authGeneration===gen&&
@@ -884,7 +875,7 @@ function createCampusClient({
     if(previous&&serviceMode) void releaseChallenge(previous).catch(()=>{});
     portalMfaUntil=0;
     mailPreview=null;
-    mailVerification=null;
+    mailVerification=null;verifiedMailbox=null;
     currentTermScope=null;
     for(const controller of privateOps) controller.abort();
   }
@@ -895,7 +886,17 @@ function createCampusClient({
     expiryReset(false);
     authOp=null;
   }
-  const methods={status,challenge,signIn,verifyCode,requestCode,cancelChallenge,signOut,courseTable,syncCourseTable,guestChat,guestChatStream,cancelGuestChatStream,...parityMethods,...full.methods};
+  let portalWatcher;
+  async function portalWait(a={}){exactKeys(a,[]);ensureLive();expireIfNeeded();const bound=login;if(!bound)fail('sign_in_required');if(portalWatcher)fail('auth_busy');
+    const controller=new AbortController();portalWatcher=controller;privateOps.add(controller);
+    try{await verifyService();if(controller.signal.aborted||login!==bound)fail('cancelled');
+      const {payload}=await send(origin+PORTAL+'/stream',{method:'GET',auth:bound,controller,wait:45000,portalEvents:true});
+      expireIfNeeded();if(login?.token!==bound.token)fail('cancelled');return payload;
+    }catch(err){if(err.code==='timeout'&&login?.token===bound.token){offline=false;return {kind:'idle'}}throw err}
+    finally{privateOps.delete(controller);if(portalWatcher===controller)portalWatcher=undefined}
+  }
+  function cancelPortalWait(a={}){exactKeys(a,[]);portalWatcher?.abort();return {cancelled:!!portalWatcher}}
+  const methods={portalWait,cancelPortalWait,status,challenge,signIn,verifyCode,requestCode,cancelChallenge,signOut,courseTable,syncCourseTable,guestChat,guestChatStream,cancelGuestChatStream,...parityMethods,...full.methods};
   function request(op,args,onEvent) {
     if(fullBackend&&op==="chatTurn") fail("invalid_operation");
     if(!Object.hasOwn(methods,op)) fail("invalid_operation");

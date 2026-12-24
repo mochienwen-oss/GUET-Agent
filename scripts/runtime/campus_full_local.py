@@ -20,6 +20,18 @@ sys.path.insert(0, str(_ROOT / "scripts" / "runtime"))
 import campus_real_local as base
 
 
+def desktop_smtp(environ, *, permitted):
+    """Explicit service-only opt-in. Never load application .env, guessed files, or renderer settings."""
+    if not permitted or environ.get("GUET_CAMPUS_SMTP_ENABLED") != "1":
+        return {}
+    sender=environ.get("QQ_SMTP_SENDER","").strip()
+    code=environ.get("QQ_SMTP_AUTH_CODE","").strip()
+    if not (re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-]{1,189}",sender)
+            and 1<=len(code)<=256 and all(33<=ord(c)<=126 for c in code)):
+        raise ValueError("desktop_smtp_configuration_incomplete")
+    return {"QQ_SMTP_SENDER":sender,"QQ_SMTP_AUTH_CODE":code,"GUET_CAMPUS_SMTP_ENABLED":"1"}
+
+
 def isolated_config(path):
     p = Path(path).resolve(strict=True)
     if not p.is_file() or p.stat().st_size > 2048:
@@ -67,6 +79,8 @@ def isolated_app(origin, args):
         if self.__class__.__module__ == "core.config":
             kw.update(_env_file=None, database_url=local_url, redis_url="",
                       allowed_origins=[origin], admin_username="unavailable-local-admin")
+            smtp=getattr(args,'desktop_smtp',{})
+            kw.update(qq_smtp_sender=smtp.get('QQ_SMTP_SENDER',''),qq_smtp_auth_code=smtp.get('QQ_SMTP_AUTH_CODE',''))
             if args.regulations_assets:
                 shared=getattr(args,"verified_regulation_models",None)
                 kw.update(regulations_snapshot_path=str(args.regulations_assets / "regulations.snapshot"),
@@ -160,6 +174,10 @@ def main():
     candidate=os.environ.get("GUET_CAMPUS_GUEST_CLOUD_TOKEN","")
     args.guest_cloud_token=(candidate if re.fullmatch(r"[0-9a-f]{64}",candidate)
                             and (args.dashscope_live or args.dashscope_sai_check) else "")
+    try:
+        args.desktop_smtp=desktop_smtp(os.environ,permitted=not args.synthetic_test)
+    except ValueError:
+        parser.error('desktop_smtp_configuration_incomplete')
     # The process never inherits a complete environment, any proxy, or other provider credentials.
     for name in tuple(os.environ):
         if name.upper() not in {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "PATH"}:

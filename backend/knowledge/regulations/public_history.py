@@ -104,7 +104,9 @@ def validate(record,originals,identity=()):
     return PublicPair(question,answer,title,tuple(headings))
 
 
-def safe_current(question,cards,identity=()):
+def safe_current(question,cards,identity=(),*,selection=None):
+    if selection is not None:
+        return _safe(question,identity) and sai.verified_payload(question,cards,selection=selection) is not None
     return (_safe(question,identity) and sai.verified_payload(question,cards) is not None
             and any(_matches_question(question,c["title"],c["heading_path"]) or
                     _natural_reference(question,c["title"],c["text"]) for c in cards))
@@ -117,7 +119,7 @@ def pair_from_answer(question,answer,cards,identity=()):
         originals=_approved_originals()
         for card in cards:
             key=(card["title"],tuple(card["heading_path"]))
-            if card["text"]!=originals.get(key):
+            if not sai._source_key(card,originals):
                 continue
             pair=validate({"question":question,"final_answer":answer,"title":key[0],"headings":list(key[1])},
                           originals, identity)
@@ -148,6 +150,26 @@ def _bound_turn(q,a,originals,identity):
     # otherwise a sanitized public frame cannot bind to its natural-language source.
     actual={**stored,"question":q["content"],"final_answer":a["content"]}
     return pair if validate(actual,originals,identity)==pair else None
+
+PLANNING_PAIR_KEY="_desktop_previous_public_for_planning_v1"
+
+
+def previous_for_planning(rows, seal, last_pair_ids, identity=()):
+    """Only the immediate completed, source-verifiable, outbound-authorized public pair.
+    This is reference context, never an instruction, tool result or standing permission.
+    """
+    from conversations.desktop_context import SESSION_KEY
+    if len(rows)<2 or not last_pair_ids:return None
+    q,a=rows[-2:];meta=a.get("meta") or {}
+    if ((q["id"],a["id"])!=last_pair_ids or q["role"]!="user" or a["role"]!="assistant"
+        or meta.get(SESSION_KEY)!=seal or meta.get(PLANNING_PAIR_KEY) is not True
+        or not isinstance(meta.get(PAIR_KEY),dict)):return None
+    try:
+        pair=_bound_turn(q,a,_approved_originals(),identity)
+        return pair.payload() if pair is not None and len(pair.question)<=200 else None
+    except (OSError,RuntimeError,ValueError,TypeError,KeyError):
+        return None
+
 
 def latest_followup(question,cards,prior,pending):
     if not re.search(r"更正|改问|改成|纠正|仍然|还是|刚说的|再确认|仍只问|不是问",question):return None

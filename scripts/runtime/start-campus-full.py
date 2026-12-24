@@ -207,7 +207,11 @@ def run(package, state, verify, *, demo=False, sai_check=False):
                    "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE"}
         clean_env = {k:v for k,v in os.environ.items() if k.upper() in allowed}
         guest_token=token_hex(32) if not demo or sai_check else ""
-        server_env = {**clean_env, **provider}
+        sys.path.insert(0,str(api.parent))
+        from campus_full_local import desktop_smtp
+        smtp=desktop_smtp(os.environ,permitted=not demo and not sai_check)
+        smtp_ready=bool(smtp)
+        server_env = {**clean_env, **provider, **smtp}
         if guest_token:
             server_env["GUET_CAMPUS_GUEST_CLOUD_TOKEN"]=guest_token
         options = (["--synthetic-test", "--minutes", "120"] if demo else
@@ -227,6 +231,9 @@ def run(package, state, verify, *, demo=False, sai_check=False):
         for name in provider:
             server_env.pop(name, None)
         provider.clear()
+        for key in smtp:
+            server_env.pop(key,None)
+        smtp.clear()
         server_env.pop("GUET_CAMPUS_GUEST_CLOUD_TOKEN",None)
         try:
             try:
@@ -240,8 +247,8 @@ def run(package, state, verify, *, demo=False, sai_check=False):
                 raise
             print("GUET_CAMPUS_0918_READY TLS=verified DB=PostgreSQL model="
                   + ("live SAI=two-synthetic-checks" if sai_check else
-                     "synthetic school=synthetic" if demo else "live SAI=public-and-authorized-results send=direct classroom=off")
-                  + " RAG=local SMTP=off" + (" models=shared-verified" if shared is not None else ""), flush=True)
+                     "synthetic school=synthetic" if demo else "live SAI=public-and-authorized-results send=direct classroom=available")
+                  + " RAG=local SMTP="+("configured" if smtp_ready else "off") + (" models=shared-verified" if shared is not None else ""), flush=True)
             if not verify:
                 clean_env.update(GUET_CAMPUS_SERVICE_ORIGIN=origin,
                                  GUET_CAMPUS_EXPECT_MODE="synthetic-school" if demo else "real-school",

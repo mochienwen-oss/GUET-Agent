@@ -160,6 +160,13 @@ def compute_table(runtime_context: RuntimeContext, file_id: str, operation: str,
         result.to_excel(writer, index=False, sheet_name="统计结果")
         if warnings:
             pd.DataFrame({"说明": warnings}).to_excel(writer, index=False, sheet_name="处理说明")
+        for worksheet in writer.book.worksheets:
+            for cells in worksheet.iter_rows():
+                for cell in cells:
+                    if cell.data_type == 'f':
+                        cell.data_type = 's'
+        if warnings:
+            pd.DataFrame({"说明": warnings}).to_excel(writer, index=False, sheet_name="处理说明")
     db = _session()
     try:
         saved = chat_files.save_result(db, user_id=runtime_context.user_id,

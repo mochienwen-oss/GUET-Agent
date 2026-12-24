@@ -17,13 +17,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from application import campus_chat_tool, campus_desktop_auth, campus_desktop_profile, campus_guest_chat, campus_parity
+from application import campus_extra, campus_chat_tool, campus_desktop_auth, campus_memory, campus_desktop_profile, campus_guest_chat, campus_parity
 from campus import classrooms, schedule
 from campus.portal import tronclass
 from core.errors import ApiError
 from database.db import Base, Session as DbSession, User, engine
 from notifications.campus import extract_exam_events
-from notifications.mail import utcnow
+from notifications.mail import BEIJING, utcnow
 from security import routes, school_auth, school_store
 from security.auth import COOKIE_NAME, require_auth
 
@@ -190,6 +190,46 @@ def table_wire(raw, *, verify_current=False):
     }
 
 
+def course_observation(result):
+    if result.get('status') != 'success':
+        return {'status':result.get('status','error'), 'error': {
+            'code':result.get('error',{}).get('code','school_query_failed')}}
+    raw = result['data']
+    wire = table_wire(raw)
+    # Use the same allowlisted presentation fields, retaining the original
+    # course-date projections instead of rebuilding dates or reporting a count.
+    rows = []
+    for row in _list(raw.get('activities'),350):
+        if not isinstance(row,dict):
+            raise ApiError(502,'invalid_school_schedule')
+        clean = table_wire({'activities':[row]})['activities']
+        if not clean:
+            raise ApiError(502,'invalid_school_schedule')
+        item = clean[0]
+        if 'dates' in row:
+            try:
+                item['dates'] = [date.fromisoformat(d).isoformat() for d in row['dates']]
+            except (ValueError,TypeError):
+                raise ApiError(502,'invalid_school_schedule') from None
+        if row.get('date_filter_unknown') is True:
+            item['date_filter_unknown'] = True
+        rows.append(item)
+    data = {'semester': {'id':wire['semesterId'], 'nameZh':wire['semester'],
+                         'startDate':wire['termStartDate'],'endDate':wire['termEndDate']},
+            'semesters':wire['semesters'],'activities':rows,'layout':wire['units'],
+            'courseRemarks':wire['courseRemarks'],'unplaced':wire['unplaced'],
+            'synced_at':wire['syncedAt'],'warnings':wire['warnings'],
+            'source':raw.get('source')}
+    if len(raw.get('activities') or []) > len(rows):
+        data['warnings'].append('部分活动未展示；请勿据此断言完整性。')
+    if 'date_range' in raw:
+        data['date_range'] = raw['date_range']
+    for key in ('warning','scope_note'):
+        if (note := _text(raw.get(key),200)):
+            data[key] = note
+    return {'status':'success','data':data}
+
+
 def _synthetic_table(term=None):
     from notifications.mail import BEIJING
     today = datetime.now(BEIJING)
@@ -266,16 +306,35 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                 campus_chat_tool.strict_room_selection(classrooms._select_school_item)))
             stack.enter_context(patch.object(tronclass, 'httpx', portal))
             stack.enter_context(patch.object(tronclass, 'session_cookies', portal.session_cookies))
-            local_tables = [User.__table__, DbSession.__table__]
+            local_tables = [User.__table__, DbSession.__table__, campus_desktop_profile.SchoolLoginStamp.__table__]
             if full_profile is not None:
-                from database.db import AgentRun, AgentCall, Conversation, Message
-                local_tables.extend([Conversation.__table__, Message.__table__, AgentRun.__table__, AgentCall.__table__])
+                from database.db import AgentRun, AgentCall, Conversation, Message, ChatFile
+                from application import campus_artifacts
+                local_tables.append(ChatFile.__table__)
+                campus_artifacts.scope(stack,full_profile.state_dir)
+                from agent.runtime.tools import results as tool_results
+                stack.enter_context(patch.object(tool_results,"ROOT",full_profile.state_dir/"tool_results"))
+                local_tables.extend([Conversation.__table__, Message.__table__, AgentRun.__table__, AgentCall.__table__, campus_memory.Memory.__table__])
+                if not synthetic:
+                    from notifications.models import (EmailNotificationPreference,EmailNotificationDelivery,
+                        EmailNotificationEvent,EmailNotificationDailyCheck)
+                    local_tables.extend(t.__table__ for t in (EmailNotificationPreference,EmailNotificationDelivery,
+                        EmailNotificationEvent,EmailNotificationDailyCheck))
                 full_profile.scope(stack, synthetic_rooms=campus_chat_tool._fixture_rooms,
                                    synthetic_table=_synthetic_table)
             Base.metadata.create_all(engine, tables=local_tables)
+            mail_worker=None
+            if full_profile and not synthetic:
+                from notifications import mail
+                if mail.configured():
+                    from notifications.service import run_worker
+                    mail_worker=asyncio.create_task(run_worker())
             try:
                 yield
             finally:
+                if mail_worker:
+                    mail_worker.cancel()
+                    await asyncio.gather(mail_worker,return_exceptions=True)
                 school_auth.clear_challenges()
                 tables.clear()
                 raw_tables.clear()
@@ -287,7 +346,10 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
     campus_desktop_auth.register(app, challenge_seconds if synthetic else school_auth.TTL)
     app.state.desktop_full = full_profile
     if full_profile is not None:
+        from application import campus_artifacts
+        app.include_router(campus_artifacts.router,prefix='/api')
         campus_guest_chat.register(app)
+        campus_memory.register(app, token_for_school)
     app.state.desktop_school_token = token_for_school
 
     def problem(status, code):
@@ -314,13 +376,25 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
             return problem(403, 'loopback_https_only')
         if full_profile is not None and method_path[1] == campus_chat_tool.CHAT_PATH:
             return problem(404, 'not_found')
-        if not guest_request and method_path not in _ALLOWED and not (full_profile and full_profile.allows(*method_path)):
+        if not guest_request and method_path not in _ALLOWED and not (full_profile and (
+                method_path in campus_parity.FULL_ROUTES or full_profile.allows(*method_path))):
             return problem(404, 'not_found')
         if request.url.query:
-            return problem(400, 'invalid_request')
+            permitted = {("GET","/api/portal/notifications"):{"limit"},("GET","/api/portal/bulletins"):{"page","page_size"}}
+            params = request.query_params.multi_items()
+            if (not full_profile or not params or not all(k in permitted.get(method_path,set()) and
+                re.fullmatch(r'[0-9]{1,5}',v) for k,v in params) or len({k for k,_ in params})!=len(params)):
+                return problem(400,'invalid_request')
         if request.method in ('POST', 'PATCH', 'PUT'):
             body = bytearray()
             max_input = campus_guest_chat.MAX_BODY if guest_request else _MAX_INPUT
+            from application import campus_artifacts
+            if method_path==('PUT','/api/campus/profile/avatar'):max_input=270336
+            elif full_profile is not None and campus_artifacts.allows(*method_path):
+                max_input=(
+                    21*1024*1024 if request.url.path.endswith('/files') else
+                    1024*1024 if request.url.path.endswith('/documents') else
+                    16384)
             async for chunk in request.stream():
                 if len(body) + len(chunk) > max_input:
                     return problem(413, 'request_too_large')
@@ -341,7 +415,7 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                 if response.status_code in (401, 428) and not token:
                     token = request.cookies.get(COOKIE_NAME)
                 if (method_path[1] == '/api/auth/logout' or response.status_code == 401 or
-                        (response.status_code == 428 and method_path not in campus_parity.PORTAL_ROUTES)) and (
+                        (response.status_code == 428 and method_path not in (campus_parity.PORTAL_ROUTES | campus_parity.FULL_PORTAL))) and (
                         isinstance(token, str) and re.fullmatch(r'[0-9a-f]{64}', token)):
                     tables.pop(short_session(token), None)
                     raw_tables.pop(short_session(token), None)
@@ -381,11 +455,10 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
         raw = (_synthetic_table(term) if synthetic
                else schedule.synchronize_course_table(user.id, token, term, persist=False))
         result = table_wire(raw, verify_current=term is None)
-        tables.clear()
-        raw_tables.clear()
-        exam_candidates.clear()
+        owned=short_session(token)
+        exam_candidates.pop(owned,None)
         try:
-            rows = extract_exam_events(raw, utcnow())[:20]
+            rows = extract_exam_events(raw, utcnow())
             exam_candidates[short_session(token)] = [{key: _text(row.get(key), 180)
                 for key in ('title', 'detail', 'course', 'when', 'due', 'url')} for row in rows]
         except (TypeError, ValueError, OverflowError):
@@ -417,7 +490,81 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
 
     clear_parity = campus_parity.register(app, portal, synthetic=synthetic,
                                           school_token=token_for_school, text=_text,
-                                          exams=lambda token: exam_candidates.get(short_session(token)))
+                                          exams=lambda token: exam_candidates.get(short_session(token)),full=bool(full_profile))
+    if full_profile:
+        def current_exams(request,user):
+            token=token_for_school(request,user)
+            owned=short_session(token)
+            today=datetime.now(BEIJING).date().isoformat()
+            table=tables.get(owned) or {}
+            if not (table.get('termStartDate') and table.get('termEndDate') and
+                    table['termStartDate']<=today<=table['termEndDate'] and owned in exam_candidates):
+                refresh_owned_table(user,token,None)
+            token_for_school(request,user)
+            return exam_candidates.get(owned)
+
+        @app.get('/api/campus/exams')
+        def exam_list(request:Request,user:User=Depends(require_auth)):
+            return campus_extra.exam_view(current_exams(request,user))
+
+        def extra(request,user,tool,args):
+            token=token_for_school(request,user)
+            result=campus_extra.perform(tool,args,synthetic=synthetic,
+                rooms=lambda q:classrooms.query_free_classrooms(q,token),exams=lambda:current_exams(request,user),
+                settings=lambda:app.state.desktop_mail_settings(request,user),
+                preview=lambda src:app.state.desktop_mail_preview(request,user,src))
+            token_for_school(request,user)
+            return result
+        app.state.desktop_campus_extra=extra
+    def native_tool(request, user, conversation_id, tool, args):
+        # This is an adapter for the existing authenticated campus services, not a second planner.
+        token = token_for_school(request, user)
+        if tool == 'get_course_table':
+            result = chat_course(request, user, conversation_id, args)
+            result = course_observation(result)
+        elif tool == 'free_classrooms':
+            query = classrooms.FreeClassroomRequest.model_validate(args)
+            query = query.model_copy(update={'end_date': query.end_date or query.date})
+            raw = classrooms.query_free_classrooms(query, token)
+            card = campus_chat_tool._card(raw, query, synthetic)
+            if (raw.get('date') != query.date.isoformat() or raw.get('end_date') != query.end_date.isoformat()
+                    or sorted(raw.get('weekdays') or []) != sorted(map(str, query.weekdays))
+                    or set(card['units']) != set(map(str, query.units or classrooms.PERIOD_UNITS.get(query.period or '', range(1,13))))):
+                raise ApiError(502, 'classroom_scope_unverified')
+            result = {'status':'success', 'data':card}
+        elif tool == 'exams':
+            result = {'status':'success', 'data':campus_extra.exam_view(current_exams(request,user))}
+        elif tool == 'read_campus_alerts':
+            result = app.state.desktop_native_portal(request,user,'read_campus_alerts',{})
+            data = result['data']
+            try:
+                data['exams'] = campus_extra.exam_view(current_exams(request,user))['items']
+                data['sources']['exam'] = 'ok'
+            except ApiError as error:
+                data['sources']['exam'] = 'needs_login' if error.status_code in (401,403,428) else 'failed'
+                data['exams'] = []
+            result['status'] = 'success' if 'ok' in data['sources'].values() else 'needs_user'
+        elif tool in ('read_notifications','read_todos','read_bulletins'):
+            result = app.state.desktop_native_portal(request,user,tool,args)
+        elif tool == 'email_status':
+            value = app.state.desktop_mail_settings(request,user)
+            # Recipients and verification secrets never enter the provider transcript.
+            result = {'status':'success','data': {k:value[k] for k in (
+                'enabled','availability','mail_ready','reason','school_login_required',
+                'template','sources','mode','send_time') if k in value}}
+            result['data']['verified_email'] = bool(value.get('verified_email'))
+        elif tool == 'email_preview':
+            value = app.state.desktop_mail_preview(request,user,args['sources'])
+            result = {'status':'success','data': {k:value[k] for k in (
+                'sources','template','source_status','simulation','delivery_available','reason') if k in value}}
+            # Preview token, addresses and composed mail body are kept in the local confirmation flow.
+        else:
+            raise ApiError(422, 'unknown_tool')
+        token_for_school(request, user)
+        return result
+
+    if full_profile:
+        app.state.desktop_native_tool = native_tool
     campus_desktop_profile.register(app, token_for_school, text=_text)
     if full_profile is None:
         campus_chat_tool.register(app, synthetic=synthetic, school_token=token_for_school)

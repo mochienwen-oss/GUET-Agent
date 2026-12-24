@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """空教室查询参数：语义由模型理解，执行边界由程序检查。"""
-from datetime import date
+from datetime import date, date as CalendarDate
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class EmptyClassroomQuery(BaseModel):
@@ -34,3 +34,35 @@ class CourseTableArgs(BaseModel):
     semester_id: int | None = Field(default=None, ge=1, description='仅使用工具返回的 semesters 中的真实学期 ID，不猜编号；未指定读取最近同步学期')
     start_date: date | None = Field(default=None, description='需要筛选某日或某周时填写起始日期 YYYY-MM-DD；未指定则返回整个学期')
     end_date: date | None = Field(default=None, description='筛选截止日期；只填 start_date 时筛选当天')
+
+
+class FreeClassroomRequest(BaseModel):
+    date: CalendarDate
+    end_date: CalendarDate | None = None
+    weekdays: list[int] = Field(default_factory=list, max_length=7)
+    units: list[int] | None = Field(default=None, max_length=12)
+    period: str | None = Field(default=None, max_length=20)
+    buildingId: str | None = Field(default=None, max_length=128)
+    campusId: int = Field(default=3, ge=1)
+    roomId: str | None = Field(default=None, max_length=128)
+    seats: int | None = Field(default=None, ge=0, le=10000)
+    building: str | None = Field(default=None, max_length=128)
+    room: str | None = Field(default=None, max_length=128)
+    room_type: str | None = Field(default=None, max_length=40)
+
+
+class MemoryKey(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    key: str = Field(min_length=1, max_length=32)
+
+
+class Change(MemoryKey):
+    value: str = Field(min_length=1, max_length=32)
+
+
+Source = Literal['notification', 'todo', 'exam']
+
+
+class Sources(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    sources: list[Source] = Field(min_length=1, max_length=3)

@@ -1,7 +1,9 @@
 """Complete sections are evidence. Reviewed locators are retrieval inputs only."""
+from contextlib import closing
 from dataclasses import asdict
 from hashlib import sha256
 from .contracts import ChildRecord, Snapshot
+from .policy_coverage import source_key,IDENTITY_FIELDS
 from .ingest import canonical, require
 
 SCHEMA = 3
@@ -10,7 +12,7 @@ def assemble(records, diagnostics, contexts, conflicts):
     records = tuple(records)
     ids = {r.section_id for r in records}
     require(len(ids)==len(records)==len(contexts) and ids==set(contexts), "context coverage mismatch")
-    keys = {(r.title,r.heading_path) for r in records}
+    keys = {(r.doc_id,r.version_id,r.title,r.heading_path) for r in records}
     require(len(keys)==len(records), "ambiguous document heading")
     require(all(isinstance(c,dict) and c.get("evidence_ids") and set(c["evidence_ids"])<=ids
                 and c.get("scalar_verdict") is None and c.get("official_clarification_found") is False
@@ -33,12 +35,16 @@ def source_notes(result,question=None):
     from core.config import settings
     from pathlib import Path
     if not Path(settings.regulations_snapshot_path).is_file():return result
-    notes=_load_notes(_key(settings.regulations_snapshot_path),APPROVED_SNAPSHOT)
-    found=set();cards=[]
+    notes,identities=_load_notes(_key(settings.regulations_snapshot_path),APPROVED_SNAPSHOT)
+    found=set();cards=[];shown=set()
     for c in result['regulation_cards']:
         spans=[]
-        for note in notes.get((c['title'],tuple(c['heading_path'])),()):
-            code=note.split('：',1)[0]
+        display = (c['title'],tuple(c['heading_path']),sha256(c['text'].encode('utf-8')).digest())
+        possible = identities.get(display,set())
+        ident = source_key(c) if any(k in c for k in IDENTITY_FIELDS) else next(iter(possible)) if len(possible)==1 else None
+        if ident in possible: shown.add(ident)
+        for note in (notes.get(ident,()) if ident in possible else ()):
+            code=note[1].split('：',1)[0]
             if not matches(code,question):continue
             evidence=highlights(code,c['text'])
             if evidence:found.add(note);spans+=evidence
@@ -47,13 +53,12 @@ def source_notes(result,question=None):
             if not clean or h['start']>=clean[-1]['end']:clean.append(h)
         cards.append({**c,'highlights':clean[:12]} if clean else c)
     if not found:return result
-    shown={(c['title'],tuple(c['heading_path'])) for c in cards}
     complete={n for n in found if {k for k,items in notes.items() if n in items}.issubset(shown)}
     if complete!=found:
         # An indexed annotation locates a second original; it is not a substitute for showing it.
         return {**result,'regulations_status':'partial','regulation_cards':cards,'source_conflict':True,
                 'text':'相关原文标有尚未澄清的差异，本次资料没有收齐，不能确认唯一结论。'}
-    return {**result,'regulation_cards':cards,'source_conflict':True,'text':'原件存在尚未经官方澄清的差异；不能据此确定唯一分值。'+'；'.join(sorted(found))}
+    return {**result,'regulation_cards':cards,'source_conflict':True,'text':'原件存在尚未经官方澄清的差异；不能据此确定唯一分值。'+'；'.join(sorted({label for _,label in found}))}
 
 from functools import lru_cache
 @lru_cache(maxsize=2)
@@ -62,12 +67,17 @@ def _load_notes(sig,approved):
     from hashlib import file_digest
     p=sig[0]
     with p.open("rb") as stream:
-        if file_digest(stream,"sha256").hexdigest()!=approved:return {}
-    with sqlite3.connect(p.as_uri()+"?mode=ro&immutable=1",uri=True) as db:
-        if db.execute("select schema_version from snapshot").fetchone()!=(SCHEMA,):return {}
-        records={v["section_id"]:(v["title"],tuple(v["heading_path"])) for row, in db.execute("select payload from evidence") for v in (json.loads(row),)}
+        if file_digest(stream,"sha256").hexdigest()!=approved:return {},{}
+    with closing(sqlite3.connect(p.as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        if db.execute("select schema_version from snapshot").fetchone()!=(SCHEMA,):return {},{}
+        records={};identities={}
+        for raw, in db.execute("select payload from evidence"):
+            row=json.loads(raw); ident=source_key(row)
+            records[row["section_id"]]=ident
+            display=row["title"],tuple(row["heading_path"]),sha256(row["text"].encode("utf-8")).digest()
+            identities.setdefault(display,set()).add(ident)
         out={}
-        for raw, in db.execute("select payload from source_conflict order by ordinal"):
+        for ordinal,raw in db.execute("select ordinal,payload from source_conflict order by ordinal"):
             c=json.loads(raw)
-            for ident in c["evidence_ids"]:out.setdefault(records[ident],[]).append(c["code"]+"："+c["issue"])
-        return out
+            for ident in c["evidence_ids"]:out.setdefault(records[ident],[]).append((ordinal,c["code"]+"："+c["issue"]))
+        return out,identities

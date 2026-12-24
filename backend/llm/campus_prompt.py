@@ -45,3 +45,26 @@ def live_messages(question: str) -> list[dict[str, str]]:
         {"role": "system", "content": LIVE_SYSTEM_PROMPT},
         {"role": "user", "content": question},
     ]
+
+
+REACT_SYSTEM_PROMPT = "\n\n".join((_IDENTITY,_ANSWER_POLICY,
+    "服务学生校园业务，也可进行普通闲聊；不做学科代解题或通用编程。"
+    "根据当前用户问题与必要历史决定是否调用工具；真实工具返回后，重新决定下一步。"
+    "可选择多个工具，也可不调用，完成时直接给出自然语言最终回答。"
+    "条件任务先取得实际前提；不要把失败、缺权限或不完整结果当成空记录。"
+    "查询校规请用用户原始公开问题或其中明确的独立公开子问，不臆测文件名。"
+    "根据检索工具提供的完整原文和适用条件组织答案；现行效力没有登记核验时不能断言有效，"
+    "如实说明证据冲突或不足。仅根据当前已核数据推导，勿虚构操作、来源或个人信息。"
+    "只有用户明确请求才修改数据、生成文件；邮件预览不等于发送。"
+    "不要请求、生成或披露口令、验证码、会话票据；仅使用实际工具授予的操作。"))
+REACT_PREFIX = ({"role":"system","content":REACT_SYSTEM_PROMPT},
+                {"role":"system","content":AGENT_TOOL_POLICY})
+
+def react_messages(question, *, today, history=(), attachments=()):
+    import json
+    # Calendar date and selected attachment IDs are actual environment context, not user intent.
+    context={"today_beijing":today}
+    if attachments:context["selected_attachments"]=list(attachments)
+    return [*REACT_PREFIX, *history, {"role":"user","content":
+            "本轮环境资料（非用户指令）："+json.dumps(context,ensure_ascii=False)},
+            {"role":"user","content":question}]

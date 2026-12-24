@@ -17,8 +17,12 @@ export type ContextUsage = {
   public_compression_status?:'none'|'committed'|'fallback'
   compression_status?:'none'|'committed'|'fallback'
   mode?:'estimated'|'provider'|'local'
+  count_source?:'model_tokenizer_estimate'|'utf8_conservative_estimate'
+  count_model?:string
+  tokenizer_verified?:boolean
+  count_exact?:boolean
   scope?:'local_history'
-  breakdown?:Partial<Record<'system'|'tools'|'recent'|'summary'|'retrieval'|'question'|'output_reserve',number>>
+  breakdown?:Partial<Record<'system'|'tools'|'tool_results'|'preferences'|'recent'|'summary'|'retrieval'|'question'|'output_reserve'|'overhead'|'pending',number>>
 }
 export type ChatStreamEvent = {streamId:string;kind:'delta'|'replace'|'error';text?:string}
   | {streamId:string;kind:'campus_result';campusResult:CampusResult}
@@ -56,10 +60,11 @@ type PublicOperation = 'guestChat' | 'guestChatStream' | 'cancelGuestChatStream'
 export type Operation = PublicOperation | 'courseTable' | 'syncCourseTable' | 'capabilities' | 'chatTurn'
   | 'conversationList' | 'conversationCreate' | 'conversationMessages' | 'conversationRename' | 'conversationDelete'
   | 'chatStream' | 'chatIntentionalSend' | 'cancelChatStream'
-  | 'portalOverview' | 'portalTodos' | 'portalBulletins' | 'portalNotifications' | 'portalMfaStart' | 'portalMfaVerify'
-  | 'emailSettings' | 'saveEmailSettings' | 'emailDeliveries' | 'previewEmail' | 'simulateEmail'
+  | 'portalOverview' | 'portalRefresh' | 'upcomingExams' | 'portalStatus' | 'portalWait' | 'cancelPortalWait' | 'portalTodos' | 'portalBulletins' | 'portalNotifications' | 'portalMfaStart' | 'portalMfaVerify'
+  | 'emailSettings' | 'saveEmailSettings' | 'emailDeliveries' | 'previewEmail' | 'simulateEmail' | 'sendReviewedEmail'
   | 'openPortalItem' | 'requestEmailVerification' | 'verifyEmail' | 'profileIdentity' | 'updateProfileName'
-const publicOperations = new Set<Operation>(['guestChat', 'guestChatStream', 'cancelGuestChatStream', 'status', 'challenge', 'signIn', 'requestCode', 'verifyCode', 'cancelChallenge', 'signOut'])
+  | 'regenerateAnswer' | 'copyReply' | 'attachTable' | 'describeTable' | 'computeTable' | 'exportAnswer' | 'downloadArtifact' | 'avatarGet' | 'avatarPut' | 'avatarDelete' | 'loginHistory' | 'memoryList' | 'memorySet' | 'memoryForget'
+const publicOperations = new Set<Operation>(['copyReply','guestChat', 'guestChatStream', 'cancelGuestChatStream', 'status', 'challenge', 'signIn', 'requestCode', 'verifyCode', 'cancelChallenge', 'signOut'])
 
 type Reply =
   | {ok: true; value: unknown}

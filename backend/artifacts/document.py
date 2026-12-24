@@ -1,12 +1,19 @@
 """按用户要求将模型整理的内容保存为会话文件。"""
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DocumentArgs(BaseModel):
     format: Literal['docx', 'md'] = Field(description='用户要求的文件格式')
     title: str = Field(description='文档标题')
     content: str = Field(description='文档完整 Markdown 正文；依据对话和真实来源，不编造')
+
+
+class Document(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    format: Literal['docx','md']
+    title: str = Field(min_length=1,max_length=100)
+    content: str = Field(min_length=1,max_length=100000)
 
 
 def create_document(runtime_context, format: str, title: str, content: str):
