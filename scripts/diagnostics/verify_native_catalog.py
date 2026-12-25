@@ -4,6 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch, Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'backend'), str(Path(sys.executable).parent.parent / 'rag-deps')]
@@ -83,5 +84,19 @@ class Registry(unittest.TestCase):
         self.assertEqual(set(fields['read_bulletins']),{'page','page_size'})
         self.assertEqual(catalog.campus_schemas(['choose_campus_step','read_scenario_examples','start_campus_service','local_shell']),[])
         self.assertEqual(self.dispatch('search_regulations',{'query':'政策来源是什么'},user=None)['items'],[1,2])
+
+    def test_schema_loading_only_materializes_selected_visible_tool(self):
+        selected = Mock()
+        selected.schema.return_value = {'function': {'parameters': {}}}
+        other = Mock()
+        server = Mock()
+        with patch.dict(catalog.REGISTRY, {'describe_table': selected, 'compute_table': other,
+                                            'start_campus_service': server}):
+            [schema] = catalog.campus_schemas(['describe_table', 'describe_table', 'start_campus_service', 'not_registered'])
+        self.assertIs(schema, selected.schema.return_value)
+        self.assertFalse(schema['function']['parameters']['additionalProperties'])
+        selected.schema.assert_called_once_with()
+        other.schema.assert_not_called()
+        server.schema.assert_not_called()
 
 if __name__=='__main__': unittest.main()

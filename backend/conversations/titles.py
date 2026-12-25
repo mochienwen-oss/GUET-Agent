@@ -24,8 +24,7 @@
 #    "压缩成标题"属于分布外任务。
 #
 # 所以分工是：**模型负责读出主题，规则负责收尾**（去语气词、去标点、按自然停顿截断）。
-# 本模块只做规则那一半，因此保持纯函数 —— 可脱离 LLM 单测，正是把逻辑从
-# `routers/chat.py` 与 `model_tasks.py` 里搬出来的原因。
+# 本模块只保留可独立测试的标题清洗纯函数。
 
 import re
 
@@ -109,8 +108,7 @@ def tidy(text: str) -> str:
 def placeholder_title(question: str) -> str:
     """建会话时的**占位标题**：清洗后按自然停顿截到 `TITLE_MAX`。
 
-    命名叫"占位"是因为它只是个**立即可用**的兜底 —— 首答结束后若模型给出的标题
-    更好，会被覆盖（见 `clean_model_title` 与 `routers/chat.py` 的 `_auto_title`）。
+    当前会话创建时直接使用此标题。
     空输入返回空串，由调用方决定默认值。
     """
     t = tidy(question)

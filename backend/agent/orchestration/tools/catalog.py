@@ -127,17 +127,6 @@ def call_scoped(name, args, *, available, runtime_context, invoke):
     return execute(REGISTRY[name], args, runtime_context=runtime_context, scoped_invoke=invoke)
 
 
-CLASSROOM_SERVER_TOOLS = frozenset({"start_campus_service", "continue_campus_service"})
-
-
-def schema_for_model(name):
-    """Build one definition, only for a registered model-visible tool."""
-    if name in CLASSROOM_SERVER_TOOLS:
-        return None
-    spec = REGISTRY.get(name)
-    return spec.schema() if spec is not None and spec.handler is not None else None
-
-
 def call(name, args=None, *, runtime_context=None, source_question=None):
     spec = REGISTRY.get(name)
     if spec is None:

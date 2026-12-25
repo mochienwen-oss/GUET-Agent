@@ -1,1 +1,1 @@
-"""GUET conversation workflows and model-assisted campus tasks."""
+"""Campus tool registration and shared business adapters."""

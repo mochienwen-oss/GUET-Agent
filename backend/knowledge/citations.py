@@ -3,7 +3,6 @@
 # 消费方：conversations/source_references.py（[S1] 引用渲染）、
 # search_regulations 的 linked_context / indexing / gate_signals / coverage。
 # 答案收尾的「资料来源」注入旧链（build_source_block/finalize_answer/check_citations）
-# 已随 answer.py 废弃删除；现行引用机制是 graph.py 的 tag_sources [S1]。
 
 import re
 

@@ -17,7 +17,7 @@
 
 - 学生对话：桌面聊天 → `POST /api/chat` 或 `/api/campus/guest-chat[/stream]` → `conversations.campus_agent.run_native` → `agent.runtime.loop.run_turn`。模型自主决定直接回答或调用已注册工具；真实工具结果以 `role=tool` 回填同一轮对话。
 - PPT Agent：相关代码保留在 `backend/presentations/`，校园对话中暂不恢复 PPT 能力。
-- 校园对话的模型请求：`llm.dashscope_live.LiveModel.complete_agent`；工具注册与校验：`agent.orchestration.tools.catalog`。旧通用调用和图编排仍供历史诊断使用，不是当前桌面聊天的生产入口。
+- 校园对话的模型请求：`llm.dashscope_live.LiveModel.complete_agent`；工具注册与校验：`agent.orchestration.tools.catalog`。原固定图编排已退役；其他共用模型调用仅在对应业务能力中使用。
 
 ## 第 4 壳的业务目录
 
