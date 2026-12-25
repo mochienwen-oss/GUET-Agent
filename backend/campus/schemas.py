@@ -40,8 +40,10 @@ class FreeClassroomRequest(BaseModel):
     date: CalendarDate
     end_date: CalendarDate | None = None
     weekdays: list[int] = Field(default_factory=list, max_length=7)
-    units: list[int] | None = Field(default=None, max_length=12)
-    period: str | None = Field(default=None, max_length=20)
+    units: list[int] | None = Field(default=None, max_length=12,
+        description='具体上课节次编号，整数1至12；例如第2、4节填[2, 4]。指定节次用本字段，优先于时段；未指定时省略。')
+    period: str | None = Field(default=None, max_length=20,
+        description='仅用于粗粒度时段：morning（上午1至4节）、noon（中午第5节）、afternoon（下午6至9节）、evening（晚上10至12节）。只填写上述英文值；具体节次用units，不填本字段。')
     buildingId: str | None = Field(default=None, max_length=128)
     campusId: int = Field(default=3, ge=1)
     roomId: str | None = Field(default=None, max_length=128)
