@@ -49,12 +49,6 @@ def _scope(token, owner, conversation):
     return digest(_KEY, f"{owner}:{conversation}:{token}".encode(), "sha256").hex()
 
 
-def agent_record(token, owner, conversation, source_id, outcome, goals):
-    """Persist verified goal records without inferring a second intent from the user text."""
-    return {"scope": _scope(token, owner, conversation), "domain": "agent", "slots": {},
-            "source": source_id, "status": outcome, "goals": list(goals.values())}
-
-
 def card_record(intent, *, token, owner, conversation, source_id, outcome, question="", today=None, period=None, time_band=None, course_slots=None):
     """The only persisted data are bounded slots, status and source message ID."""
     if intent not in _DOMAINS or not token or type(source_id) is not int or source_id <= 0:
@@ -126,12 +120,6 @@ def policy_edition_followup(card, question):
     if not card or card["domain"] != "policy" or not match:
         return None
     return f"请补充要查的校规名称或事项，本次按你指定的 {match[1]} 年版查找，不用其他年份替代。"
-
-
-def vague_business_followup(question, card):
-    if not card:
-        return False
-    return bool(re.fullmatch(r"(?:那|然后|这个|那个|继续|刚才那个|换一个)(?:呢|吧|怎么办)?[。！？?!\s]*", question.strip()))
 
 
 def is_tutoring(question):

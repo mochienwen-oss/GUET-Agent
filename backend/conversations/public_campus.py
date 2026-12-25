@@ -84,8 +84,6 @@ _AMBIGUOUS = re.compile(r"(?:(?:请|帮我|我想)?(?:了解|查|查询|问|看�
                         r"这个|那个|然后呢|继续|怎么弄|怎么办|怎么查|查一下|什么规定|"
                         r"(?:这个|那个|刚才那个)(?:还能|还可以|能|可以)(?:换|认定|替换)(?:吗|么)|"
                         r"那(?:四级|六级|雅思|托福)(?:呢|吗))[？?。！!\s]*")
-_LIVE_ROOM = re.compile(r"空教室|哪(?:些|一?间|栋|个)(?:的)?教室|教室.{0,12}(?:空着|空闲|没课|有空|可用|剩余)|哪[里儿]自习")
-_REALTIME = re.compile(r"哪[些间栋个里儿]|几间|有哪|还有|有没有|今天|明天|后天|现在|当前|今晚|明早|下午|本周|实时|第.{1,3}节")
 _OPERATE = re.compile(r"^(?:(?:请|麻烦)?(?:帮我|给我)?(?:查|看|读|发|发送|转发|删除|登录|打开).{0,8})?"
                       r"(?:我的)?(?:课表|课程表|教学平台|待办|教学待办|校园通知|通知|公告|邮件|邮箱|考场|空教室)[？?。!！\s]*$")
 _NORMATIVE = re.compile(r"规定|规则|条件|手续|流程|办法|规范|注意事项|办理|借用|使用要求|申请程序")
@@ -252,9 +250,3 @@ def guest_boundary(decision):
     if decision.kind in {"lookup","read"}:
         return None
     return {"text": decision.text}
-
-
-def signed_boundary(decision):
-    if decision.kind in {"read", "lookup", "hint"}:
-        return None
-    return decision.text

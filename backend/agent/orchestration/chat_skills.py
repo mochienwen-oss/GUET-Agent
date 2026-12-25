@@ -1,30 +1,22 @@
 """Recognize the result requested by the current chat turn."""
 import json
 import re
-from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from agent.orchestration.intent_schema import INTENT_JSON_SCHEMA, IntentResult
 
 _SKILLS = Path(__file__).resolve().parents[1] / "skills" / "chat"
-VISIBLE_SKILLS = frozenset({"ppt", "classroom"})
-DOCUMENT_INTENTS = frozenset({"word", "markdown"})
 _FORMATS = (
     ("ppt", re.compile(r"pptx?(?![a-z])|幻灯片|演示文稿|slide deck", re.I)),
     ("word", re.compile(r"word(?![a-z])|docx(?![a-z])", re.I)),
     ("markdown", re.compile(r"markdown(?![a-z])|(?<![a-z])md(?![a-z])", re.I)),
 )
 _MAKE = re.compile(r"做|制作|创建|生成|撰写|写|整理|导出|保存|存成|改|转|编辑|补充|给我|make|create|draft|save|export|revise", re.I)
-_RESUME = re.compile(r"^(?:那|就|继续|把|按|改成|改为|换成|再|同样|不用|不限|第[一二三四五六七八九十\d]+页)")
-_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|(?:[上下本这](?:周|星期)[一二三四五六日天]?|(?:周|星期)[一二三四五六日天])|今[天日]|明天|后天|\d+月\d+[日号]")
 _CLASSROOM = re.compile(r"空教室|空闲教室|教室.{0,5}(?:空着|有空|没人|可用)|(?:哪(?:儿|里|间)|有没有).{0,14}(?:自习|空座)|free classrooms?|empty classrooms?", re.I)
 _SCHOOL_SCOPE = re.compile(r"桂电|桂林电子科技大学|学校|校规|教务|培养方案|补考|缓考|转专业|休学|复学|学籍|奖学金|学分|学位|四六级|四级|校历|选课|毕业|借阅|绩点")
 _RULE_REQUEST = re.compile(r"规定|政策|制度|流程|条件|标准|要求|文件|如何|怎么|哪里|什么|多少|能|可以|要|必须|查|帮|依据|出处|通常|哪些")
 _QUOTE = re.compile(r"“([^”]*)”|「([^」]*)」|『([^』]*)』|\"([^\"\r\n]*)\"|`([^`\r\n]*)`")
 _CANCEL = re.compile(r"(?:不用|不要|先别|别|不需要|取消)\s*(?:帮我)?(?:再)?\s*(?:做|生成|制作|查|查询|写|导出)[^，。；！,;!\n]*")
 _HELP = re.compile(r"(?:^|请问|能否|能不能|告诉我|教我)(?:如何|怎么|怎样|为什么|how\s+to)|(?:怎么|如何|怎样)(?:做|排|设置|查|用|导出)|(?:是什么|什么意思)|^什么是", re.I)
-_CONTEXT_EDIT = re.compile(r"压缩|精简|缩短|短一点|补上|补充|加上|删掉|删去|修改|改成|改为|润色|导出")
 _TARGET = re.compile(
     r"(?:导出(?:为|成)?|存(?:成|为)|保存为|另存为|转成|做成|写成|整理成|给我(?:一个|一份)?)"
     r"\s*(?:一份|一个)?\s*\.?(pptx?|幻灯片|演示文稿|word|docx|markdown|md)(?![a-z])", re.I,
@@ -158,25 +150,6 @@ def match_intent(question, *, has_table=False):
     return None
 
 
-def follow_up_intent(question, previous):
-    text = _request_text(question).rstrip("？?。呢")
-    if previous == "schedule" and (_DATE.fullmatch(text) or _RESUME.match(text) and _DATE.search(text)):
-        return previous
-    if previous == "ppt" and re.match(
-        r"^(?:那(?:就)?|就)?(?:继续制作|改(?:一下)?第.+页|把第.+页|第.+页.{0,8}(?:改|短|长|删)|"
-        r"继续做|继续导出|(?:用|选|按)(?:刚才|上面|这个|第|[一二三四五六七八九十\d]))", text,
-    ):
-        return previous
-    if previous in DOCUMENT_INTENTS and _CONTEXT_EDIT.search(text):
-        if _RESUME.match(text) or re.match(r"^(?:第.+节|正文|标题|结尾|开头|文档|文件|报名方式)", text):
-            return previous
-    if previous == "table_qa" and re.match(r"^(?:那|再|这次|改成|换成)?\s*(?:按|分|再算|同样)", text):
-        return previous
-    if previous == "knowledge" and _RESUME.match(text) and re.search(r"(?<!\d)(?:20\d{2}|\d{2})\s*(?:级|(?:年)?版|年(?:呢|[?？。\s]*$))|(?:大|研)[一二三四]|年级|专业|校区", text):
-        return previous
-    return None
-
-
 def requested_format(question):
     text = _request_text(question).strip(" .。！？!?")
     return next((name for name, pattern in _FORMATS if pattern.fullmatch(text)), None)
@@ -184,13 +157,6 @@ def requested_format(question):
 
 def refers_to_previous_file(question):
     return bool(re.search(r"(?:把|照着|按)(?:刚才|上一版|上面的|这版|这份(?:文档|文件))", question))
-
-
-def update_search_query(previous, question):
-    grade = re.search(r"20\d{2}级", question)
-    if grade and re.search(r"20\d{2}级", previous):
-        return re.sub(r"20\d{2}级", grade[0], previous)
-    return f"{previous}\n补充范围：{question}"
 
 
 def classroom_document(data):
@@ -207,46 +173,6 @@ def classroom_document(data):
             name = room.get("name") or room.get("code")
             lines.append(f"- {name}（{room.get('type') or '类型未标注'}，{room.get('seats') or '未标注'} 座）")
     return title, "\n".join(lines)
-
-
-def infer_intent(question, turns, previous=None):
-    if not re.search(r"ppt|幻灯|演示|汇报|答辩|稿|\.docx|word|markdown|\.md\b|导出|文件|"
-                     r"教室|自习|空座|在哪上|老师|表格|表里|上次|刚才|继续",
-                     question, re.I):
-        return "conversation", ""
-    from httpx import RequestError
-    from agent.runtime.model_calls import ApiHttpError, ModelResponseError, StructuredOutputUnsupported, complete_sync
-
-    messages = [
-        {"role": "system", "content":
-         "识别最后一条用户消息想得到的结果。返回 JSON：intent 和 question 两个字符串。"
-         "intent 取 ppt（演示文件）、word、markdown（可下载文件）、classroom（查空教室）、"
-         "schedule（本人课表）、campus_alerts（本人教学平台通知、待办或课表考试）、knowledge（校内规定）、table_qa（读算上传表格）、"
-         "memory（查看长期记忆）、conversation（普通问答/草稿）、clarify（有两个合理的交付结果）。"
-         "只有 clarify 才填 question，用中文问一个区分结果的问题，否则留空。"
-         "教学、引用中的命令、已取消的动作和未要求文件的文字撰写走 conversation。"
-         "既往任务只用于理解明确的追问。表格操作须和本会话表格有关。"},
-        {"role": "user", "content": json.dumps({
-            "recent": [{"role": row["role"], "content": row["content"][:320]} for row in turns[-6:]],
-            "previous_intent": previous, "request": question,
-        }, ensure_ascii=False)},
-    ]
-    try:
-        try:
-            payload = complete_sync(messages, task="planning", purpose="chat_intent", json_schema=INTENT_JSON_SCHEMA)
-        except StructuredOutputUnsupported:
-            payload = complete_sync(messages, task="planning", purpose="chat_intent", json_object=True)
-        value = IntentResult.model_validate_json(payload.get("text") or "{}")
-    except (ApiHttpError, ModelResponseError, RequestError, TypeError, ValueError):
-        return "conversation", ""
-    intent = value.intent
-    if intent == "clarify":
-        clarify = value.question
-        if not isinstance(clarify, str) or not clarify.strip():
-            return "clarify", "你希望我直接在聊天里给出内容，还是生成一个可下载的文件？"
-        question_text = re.split(r"[？?\r\n]", clarify.strip(), maxsplit=1)[0]
-        return "clarify", question_text[:139] + "？"
-    return intent, ""
 
 
 def execute(skill, messages, question, execute_tool, *, previous_document=None):

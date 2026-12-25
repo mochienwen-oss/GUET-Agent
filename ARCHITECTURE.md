@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 1. 模型接入 | [`backend/llm/`](backend/llm/) | 供应商协议、传输、配置、响应和用量归一化 |
 | 2. Agent 执行 | `backend/agent/core/`、[`backend/agent/runtime/`](backend/agent/runtime/) | 通用执行、工具调用，以及 `model_calls.py` / `cost_budget.py` 的模型调用策略 |
-| 3. GUET 编排 | [`backend/agent/orchestration/`](backend/agent/orchestration/) | 判断走哪条校园业务路径，组织检索、工具与回答 |
+| 3. GUET 编排 | [`backend/agent/orchestration/`](backend/agent/orchestration/) | 统一注册校园业务工具，执行模型选择的业务调用 |
 | 4. 业务能力 | `backend/{knowledge,campus,artifacts,presentations,memory,notifications}/` | 知识检索、校园业务、文件、PPT、记忆、通知，彼此是并列能力 |
 | 5. HTTP / 会话 | [`backend/application/`](backend/application/)、`backend/conversations/`、`backend/security/` | 应用装配、路由、SSE、会话与访问控制 |
 | 6. 桌面 | [`desktop/`](desktop/) · [`frontend/src/desktop.ts`](frontend/src/desktop.ts) | Electron 桌面连接与 Vue 校园界面；无 Web 应用入口 |
@@ -15,9 +15,9 @@
 
 ## 从哪里开始读
 
-- 学生对话：`frontend/src/features/chat/` → `backend/conversations/routes.py` → `backend/agent/orchestration/graph.py` → 对应业务能力或模型调用。
-- PPT Agent：读智能体循环 `backend/agent/runtime/loop.py` 和 `backend/presentations/`。不把这条循环和学生对话的固定流程视为同一条路径。
-- 模型请求：`agent.runtime.model_calls` → `llm.llm_api_client`。前者保留上下文检查、预算、运行记录、重试和取消；后者不反向导入 Agent 或业务模块。
+- 学生对话：桌面聊天 → `POST /api/chat` 或 `/api/campus/guest-chat[/stream]` → `conversations.campus_agent.run_native` → `agent.runtime.loop.run_turn`。模型自主决定直接回答或调用已注册工具；真实工具结果以 `role=tool` 回填同一轮对话。
+- PPT Agent：相关代码保留在 `backend/presentations/`，校园对话中暂不恢复 PPT 能力。
+- 校园对话的模型请求：`llm.dashscope_live.LiveModel.complete_agent`；工具注册与校验：`agent.orchestration.tools.catalog`。旧通用调用和图编排仍供历史诊断使用，不是当前桌面聊天的生产入口。
 
 ## 第 4 壳的业务目录
 
@@ -35,28 +35,14 @@
 使用项目 Python 环境，在仓库根目录运行：
 
 ```powershell
-python -B scripts/evaluation/verify_model_adapter_contract.py
-python -B scripts/evaluation/verify_tool_runtime_contract.py
-python -B scripts/evaluation/verify_model_layer_asgi.py
+python -B scripts/diagnostics/verify_native_catalog.py
+python -B scripts/diagnostics/verify_native_react_http.py
+python -B scripts/diagnostics/verify_native_observations.py
+python -B scripts/diagnostics/verify_native_public_tool.py
 ```
 
-前两条分别验证模型和工具契约，第三条走真实 HTTP 路由、工具和临时 SQLite；模型 HTTP 使用合成响应，不需要密钥或线上服务。
+这些是原生 ReAct 的工具契约和合成场景回归：实际 HTTP 路由、业务回调及观察回填使用隔离测试环境；不是线上模型 EDD 或真实学生账号验收。
 
-### Classroom queries in the desktop API
+### 空教室与课表
 
-The original authenticated POST /api/chat gates empty-classroom intent before
-calendar parsing. A directed query, or a reply to a pending missing-date question
-from the same active login and conversation, receives a server-owned Shanghai
-calendar date for that turn. The local parser and domain validation resolve the
-absolute dates and explicit weekday/period constraints. Neither a model-inferred
-intent nor a generic model classroom-tool call can authorize that operation.
-Ambiguity is clarified without calling the school or a model for extraction.
-
-The unauthenticated, cross-conversation, revoked-session and automatic retry
-paths do not dispatch a classroom query. Classroom clarifications live for up
-to ten minutes in process memory, are bound to the immediately preceding reply
-and are consumed on the next turn in that conversation. The existing structured
-school endpoint is independent of natural-language intake. The normal live
-DashScope desktop profile still refuses classroom queries; this change does
-not enable a new real-school path in that launcher. Use an isolated synthetic
-school profile for integration tests.
+模型按业务需求调用原接口字段，后端仅执行原接口参数校验与真实学校会话鉴权。工具结果（包括未登录或接口失败）返回模型继续处理。明确的 UI 操作可直接使用相应服务接口。

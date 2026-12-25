@@ -24,7 +24,7 @@ from agent.core.request_control import check_cancelled, run_sync
 from starlette.background import BackgroundTask
 from artifacts import chat_files
 from knowledge.catalog.document_availability import SourceUnavailable
-from conversations.source_references import prepare_references, read_reference
+from conversations.source_references import read_reference
 
 router = APIRouter()
 
@@ -46,30 +46,6 @@ def _conv_dict(c: Conversation) -> dict:
         "title": c.title,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
     }
-
-
-async def _auto_title(conversation_id: int, question: str, placeholder: str,
-                      enabled: bool) -> str:
-    """首答定稿后，让模型给会话起一个短标题并落库；没做成则返回空串。"""
-    if not enabled or not titles.needs_model(question):
-        return ""
-    from database.db import SessionLocal
-    s = SessionLocal()
-    try:
-        cur = s.query(Conversation).filter(Conversation.id == conversation_id).first()
-        if not cur or cur.title != placeholder:
-            return ""
-        new_title = await model_tasks.generate_title(question, user_id=cur.user_id, conversation_id=conversation_id)
-        if not new_title:
-            return ""
-        cur.title = new_title
-        check_cancelled()
-        s.commit()
-        return new_title
-    except Exception:
-        return ""
-    finally:
-        s.close()
 
 
 @router.post("/chat")
@@ -127,14 +103,10 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
         # 鉴权中间件会写入学校会话令牌；单元测试直接调用时按无会话处理。
         return _chat(body, user, db, lease,
                      session_token=getattr(request.state, 'sai_session_token', ''),
-                     desktop_local=desktop is not None, dashscope_probe=probe is not None,
-                     dashscope_live=live, synthetic_school=bool(desktop and desktop.synthetic),
+                     dashscope_probe=probe is not None, dashscope_live=live,
                      local_context_summarizer=(getattr(request.app.state, 'desktop_local_summarizer', None)
                                                if desktop is not None and not probe else None),
-                     desktop_services=(
-                         getattr(request.app.state, 'desktop_chat_course', None),
-                         getattr(request.app.state, 'desktop_chat_alerts', None), request,
-                     ) if desktop is not None and not probe else None)
+                     request=request if desktop is not None and not probe else None)
     except BaseException:
         if lease:
             lease.close()
@@ -142,8 +114,8 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
 
 
 
-def _chat(body,user,db,lease,*,session_token='',desktop_local=False,dashscope_probe=False,
-          dashscope_live=None,synthetic_school=False,desktop_services=None,local_context_summarizer=None):
+def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
+          dashscope_live=None,request=None,local_context_summarizer=None):
     """One owned conversation and native tool loop, never a task classifier."""
     from types import SimpleNamespace
     from conversations import desktop_context as ctx
@@ -158,7 +130,6 @@ def _chat(body,user,db,lease,*,session_token='',desktop_local=False,dashscope_pr
     cid,owner=conv.id,user.id
     identity=(user.username,user.name)
     viewer=SimpleNamespace(id=owner,role=user.role,auth_source=user.auth_source)
-    request=desktop_services[2] if desktop_services else None
     question=(body.message or "").strip()
     file_ids=body.attachments or []
     replacement_id=prompt_id=None

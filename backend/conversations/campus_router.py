@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 from datetime import date as calendar_date
 import re
-from secrets import choice
 
 @dataclass(frozen=True)
 class Plan:
@@ -266,9 +265,3 @@ def plan(question, card=None):
     if _ALERT.search(text) and re.search(r"教学|校园|课程|学校|待办", text) and not re.search(r"流程|制度|规定|规则|原文|办法|程序", text):
         return Plan(reply="你要查校园通知，还是教学待办？请说明要看哪一类。", clarification_intent="campus_alerts")
     return Plan()
-
-def hold_public_hint(hint, *, confirmed=False):
-    """The model cannot choose an operation or generate the final answer."""
-    if confirmed:
-        return _PUBLIC_GUIDANCE[hint]
-    return clarify(hint)
