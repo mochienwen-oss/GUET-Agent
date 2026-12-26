@@ -2,40 +2,10 @@
 import hashlib
 import re
 
-from knowledge.citations import clean_path, display_heading_path, short_title
 from knowledge.catalog.source_metadata import display_metadata, document_catalog
 
 
 MARKER = re.compile(r'(?<!\[)\[(S[1-9]\d*)\](?![\](])')
-
-
-def tag_sources(result, identities):
-    """Give real sources stable numbers within this answer, before the next model call."""
-    for source in result.get('sources') or []:
-        key = (source.get('doc_id'), source.get('chunk_id'), source.get('text_hash'))
-        if key not in identities:
-            identities[key] = 'S%d' % (len(identities) + 1)
-        source['citation_id'] = identities[key]
-    return result
-
-
-def reference(source, revision):
-    return {
-        'source': source.get('title') or '',
-        'title': short_title(source.get('title') or ''),
-        'citation_id': source.get('citation_id'),
-        'doc_id': source.get('doc_id'), 'chunk_id': source.get('chunk_id'),
-        'text': source.get('text') or '', 'text_hash': source.get('text_hash'),
-        'heading_path': clean_path(display_heading_path(source.get('heading_path') or [], source.get('text') or ''), source.get('title') or ''),
-        'score': source.get('score'), 'source_span': source.get('source_span') or [],
-        'source_sha256': source.get('source_sha256') or '',
-        # 文档版本身份（规格 4.B）：与 source_sha256 同源，引用显式携带版本。
-        'version_id': source.get('version_id') or source.get('source_sha256') or '',
-        'block_type': source.get('block_type') or '', 'row_number': source.get('row_number'),
-        'entity_type': source.get('entity_type') or '',
-        'row_id': source.get('row_id') or '',
-        'source_revision': revision,
-    }
 
 
 def cited_ids(text):
@@ -46,24 +16,6 @@ def cited_ids(text):
 
 def metadata_for(document, entry):
     return display_metadata(document, entry)
-
-
-def prepare_references(contexts, text, db):
-    from database.db import Document
-    ids = {int(row['doc_id']) for row in contexts if str(row.get('doc_id') or '').isdigit()}
-    documents = {str(row.id): row for row in db.query(
-        Document.id, Document.title, Document.category, Document.source_metadata
-    ).filter(Document.id.in_(ids)).all()} if ids else {}
-    catalog = document_catalog()
-    cited = cited_ids(text)
-    result = []
-    for context in contexts:
-        row = dict(context, cited=context.get('citation_id') in cited)
-        document = documents.get(str(row.get('doc_id')))
-        if document:
-            row['metadata'] = metadata_for(document, catalog.get(str(document.id), {}))
-        result.append(row)
-    return result
 
 
 def read_reference(reference, document, *, full=False):

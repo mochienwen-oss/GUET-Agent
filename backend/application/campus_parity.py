@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from secrets import token_hex
 from time import monotonic
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit

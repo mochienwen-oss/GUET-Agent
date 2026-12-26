@@ -30,11 +30,6 @@ def _operation_conditions():
 _SHEET_DESCRIPTION = "Excel 工作表的完整名称；省略或传 null 时使用第一张表。CSV 无需指定。"
 
 
-class DescribeArgs(BaseModel):
-    file_id: str = Field(description="会话内文件的标识，不得根据文件名猜测")
-    sheet: str | None = Field(default=None, description=_SHEET_DESCRIPTION)
-
-
 class ComputeArgs(BaseModel):
     model_config = ConfigDict(json_schema_extra={"allOf": _operation_conditions()})
 

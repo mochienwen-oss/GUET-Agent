@@ -5,7 +5,6 @@ import asyncio
 from contextlib import asynccontextmanager, ExitStack
 from datetime import date, datetime, timedelta
 from hashlib import sha256
-from pathlib import Path
 import re
 import unicodedata
 from unittest.mock import patch
@@ -24,7 +23,7 @@ from core.errors import ApiError
 from database.db import Base, Session as DbSession, User, engine
 from notifications.campus import extract_exam_events
 from notifications.mail import BEIJING, local_time, utcnow
-from security import routes, school_auth, school_store
+from security import school_auth, school_store
 from security.auth import COOKIE_NAME, require_auth
 
 _HOSTS = frozenset({'cas.guet.edu.cn', 'bkjwtest.guet.edu.cn'})

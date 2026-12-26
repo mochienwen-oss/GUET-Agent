@@ -58,19 +58,3 @@ def classroom_step(turn, execute):
 
     query = {key: normalized[key] for key in type(reference.query).model_fields if key in normalized}
     return name, execute(name, {"service": "empty_classroom", "query": query}), True
-
-
-def course_step(question, execute):
-    """Validate local intent and reuse the existing private read; no prompt or second model call."""
-    from campus.course_parameters import course_arguments
-
-    name = "get_course_table"
-    try:
-        args = course_arguments(question, today=campus_today())
-        check_cancelled()
-    except NeedsUser as error:
-        return name, _no_dispatch("needs_user", "clarification", str(error)), False
-    except InvalidParameters:
-        return name, _no_dispatch("error", "invalid_args",
-                                  "课表查询条件无效，本轮未请求教务系统。"), False
-    return name, execute(name, args), True

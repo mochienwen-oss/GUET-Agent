@@ -155,8 +155,3 @@ def is_portal_read(question):
 def private_policy_mix(question):
     other_person_scores = re.search(r"(?:申请人|申请者|同学|室友|学生)[^，,。；;]{0,18}(?:分数|成绩|排名|学号)", question)
     return bool((_POLICY_PRIVATE.search(question) or other_person_scores) and _POLICY_QUESTION.search(question))
-
-
-def is_ambiguous_campus(question):
-    """Business ambiguity may ask for a field but never dispatch a capability."""
-    return bool(re.fullmatch(r"(?:\u67e5|\u600e\u4e48\u67e5|\u5e2e\u6211\u67e5)?(?:\u5b66\u6821\u89c4\u5b9a|\u6821\u89c4|\u6821\u56ed\u4e1a\u52a1|\u6559\u52a1\u4e1a\u52a1|\u6821\u56ed\u670d\u52a1)[?\uff1f\u3002\s]*", question.strip()))
