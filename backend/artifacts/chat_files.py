@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import io
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -54,20 +55,33 @@ def _folder(conversation_id: int) -> Path:
     return folder
 
 
-def drop_conversation_folder(conversation_id: int) -> None:
-    """会话被删除后清掉它自己的文件目录（只动这个会话目录，失败不抛出）。"""
-    folder = STORAGE_ROOT / str(int(conversation_id))
-    if not folder.is_dir():
-        return
-    for item in folder.iterdir():
-        try:
-            item.unlink()
-        except OSError:
-            return
+def drop_conversation_folder(conversation_id: int) -> bool:
+    """After an authorized DB commit, remove only its exact file folder."""
     try:
-        folder.rmdir()
-    except OSError:
-        pass
+        root=STORAGE_ROOT.resolve()
+        folder=root/str(int(conversation_id))
+        if folder.resolve()!=folder or folder.is_symlink():return False
+        if not folder.exists():return True
+        if not folder.is_dir():return False
+        complete=True
+        for item in folder.iterdir():
+            # No recursive traversal or reparse points, even if a local file
+            # was tampered with. A locked item does not prevent other cleanup.
+            if item.is_symlink() or item.resolve().parent!=folder or not item.is_file():
+                complete=False;continue
+            try:item.unlink(missing_ok=True)
+            except OSError:
+                # One bounded retry of the exact already-authorized item, not
+                # a later replay of the deleted conversation's unowned ID.
+                time.sleep(.05)
+                try:
+                    if folder.resolve()!=folder or item.is_symlink() or item.resolve().parent!=folder:
+                        complete=False;continue
+                    item.unlink(missing_ok=True)
+                except OSError:complete=False
+        if complete:folder.rmdir()
+        return complete
+    except (OSError,ValueError,RuntimeError):return False
 
 
 def _safe_name(filename: str, suffix: str) -> str:
@@ -177,12 +191,30 @@ def _formula_stats(path: Path, sheet: str) -> tuple[int, int]:
             cached.close()
 
 
-def _frame(path: Path, sheet: str | None, *, csv_text_column: str | None = None):
+def _frame(path: Path, sheet: str | None, *, csv_text_column: str | None = None, exact_row_columns=None):
     import pandas as pd
     if path.suffix.lower() == ".csv":
         text, encoding = _decode_csv(path.read_bytes())
+        if exact_row_columns is not None:
+            # CSV has no numeric cell types: compare the actual field text.
+            return pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False), encoding
         dtype = {csv_text_column: str} if csv_text_column is not None else None
         return pd.read_csv(io.StringIO(text), dtype=dtype), encoding
+    if exact_row_columns is not None:
+        # Pandas' Excel parser can coerce a literal Boolean into 0/1 even with
+        # dtype=object. Read the stored, cached cell values for exact comparison.
+        import openpyxl
+        book = openpyxl.load_workbook(path, read_only=True, data_only=True, keep_links=False)
+        try:
+            ws = book[_select_sheet(book.sheetnames, sheet)]
+            ws.reset_dimensions()
+            columns = list(exact_row_columns)
+            rows = list(ws.iter_rows(min_row=2, max_col=len(columns), values_only=True)) if columns else []
+            while rows and all(value is None for value in rows[-1]):
+                rows.pop()
+            return pd.DataFrame(rows, columns=columns, dtype=object), None
+        finally:
+            book.close()
     with pd.ExcelFile(path) as book:
         name = _select_sheet(book.sheet_names, sheet)
         return pd.read_excel(book, sheet_name=name), None

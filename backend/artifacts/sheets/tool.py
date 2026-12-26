@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import io
+from numbers import Real
 from pathlib import Path
 
 from agent.runtime.context import RuntimeContext
@@ -18,7 +19,7 @@ DESCRIBE = ("读取会话内一个表格的结构：工作表、列名、行数�
             "处理表格前先用它确认列名，不要猜列名。")
 COMPUTE = ("对会话内的表格执行明确的统计并生成新的 .xlsx："
            "group_stats 按列分组求均值/有效数/缺分数；weighted 按给定权重算加权总分；"
-           "missing 统计各列缺失；duplicates 按指定列查重。只做用户明确要求的计算。")
+           "missing 统计各列缺失；duplicates 整行或按指定列查重。只做用户明确要求的计算。")
 
 
 def _session():
@@ -87,6 +88,7 @@ def compute_table(runtime_context: RuntimeContext, file_id: str, operation: str,
     frame, _ = chat_files._frame(
         Path(row.path), info.sheet,
         csv_text_column=id_column if operation == "duplicates" else None,
+        exact_row_columns=info.columns if operation == "duplicates" and (id_column is None or Path(row.path).suffix.lower() == ".xlsx") else None,
     )
     group_by, values = list(group_by or []), list(values or [])
     warnings: list[str] = []
@@ -144,13 +146,40 @@ def compute_table(runtime_context: RuntimeContext, file_id: str, operation: str,
         summary = "共 %d 行，逐列统计了缺失情况。" % len(frame)
 
     elif operation == "duplicates":
-        _need(frame, [id_column], "表格")
-        counts = frame[id_column].value_counts(dropna=True)
-        duplicated = counts[counts > 1]
-        result = pd.DataFrame({"值": duplicated.index, "出现次数": duplicated.values})
-        summary = "%d 个不同的值中有 %d 个重复。" % (int(counts.size), int(duplicated.size))
-        if int(duplicated.size) == 0:
-            summary = "按 %s 检查，没有重复值。" % id_column
+        # Both modes compare original cell types. Numerically equivalent Excel
+        # values share a group; Boolean and text cells do not share number groups.
+        def cell_key(value):
+            if pd.isna(value) or value == "":
+                return (None,)
+            if isinstance(value, Real) and not isinstance(value, bool):
+                return ("number", value)
+            return (type(value), value)
+
+        selected = frame
+        if id_column is not None:
+            _need(frame, [id_column], "表格")
+            selected = frame[[id_column]]
+        counts = {}
+        for row_values in selected.itertuples(index=False, name=None):
+            key = tuple(cell_key(value) for value in row_values)
+            if id_column is not None and key == ((None,),):
+                continue  # A blank identifier is not a duplicate identifier.
+            entry = counts.setdefault(key, [row_values, 0])
+            entry[1] += 1
+        repeated = [(*values, count) for values, count in counts.values() if count > 1]
+        if id_column is None:
+            count_column = "出现次数"
+            while count_column in frame.columns:
+                count_column += "_"
+            result = pd.DataFrame(repeated, columns=[*frame.columns, count_column], dtype=object)
+            summary = "按整行查重：共 %d 行，发现 %d 组重复，涉及 %d 行。" % (
+                len(frame), len(repeated), sum(record[-1] for record in repeated))
+        else:
+            repeated.sort(key=lambda record: -record[-1])
+            result = pd.DataFrame(repeated, columns=["值", "出现次数"], dtype=object)
+            summary = "%d 个不同的值中有 %d 个重复。" % (len(counts), len(repeated))
+            if not repeated:
+                summary = "按 %s 检查，没有重复值。" % id_column
 
     else:
         raise ValueError("不支持的统计方式：%s" % operation)

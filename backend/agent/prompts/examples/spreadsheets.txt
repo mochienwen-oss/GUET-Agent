@@ -24,5 +24,5 @@
 <example>
 场景：检查缺失或重复记录。
 用户：检查这份表的缺失情况。
-处理：先 describe_table，确认使用的文件和工作表；然后调用 compute_table，operation 为 missing。若用户要求查重，应根据真实列名和用户意图确定 id_column，再使用 duplicates。按实际返回说明结果文件和警告。
+处理：先 describe_table，确认使用的文件和工作表；然后调用 compute_table，operation 为 missing。若用户要求查重，使用 duplicates；整行查重不填 id_column，按列查重时根据真实列名填写 id_column。按实际返回说明结果文件和警告。
 </example>

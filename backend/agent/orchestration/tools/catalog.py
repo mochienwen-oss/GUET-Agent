@@ -15,17 +15,12 @@ from campus.tool import (DESCRIPTION as CAMPUS_DESCRIPTION, start_campus_service
                                      continue_campus_service, get_course_table)
 from artifacts.document import Document, create_document
 from artifacts.sheets.schemas import TableCompute, TableDescribe
-from campus.schemas import Change, FreeClassroomRequest, MemoryKey, Sources
+from campus.schemas import FreeClassroomRequest, Sources
 from knowledge.retrieval.schemas import SearchRegulationsArgs
 from knowledge.retrieval.tool import DESCRIPTION
 from artifacts.sheets.tool import COMPUTE as SHEET_COMPUTE, DESCRIBE as SHEET_DESCRIBE
 from artifacts.sheets.tool import compute_table, describe_table
-from memory.user_memory import list_memories, forget_memories
 from notifications.campus import CampusAlertArgs, read_campus_alerts
-
-
-class ListMemoriesArgs(BaseModel):
-    offset: int = Field(default=0, description='列表起点；首批为 0，继续读取用上一批 next_offset。')
 
 
 class ReadToolResultArgs(BaseModel):
@@ -33,11 +28,6 @@ class ReadToolResultArgs(BaseModel):
                      description='工具结果里的 result_ref')
     offset: int = Field(default=0, ge=0, description='按字符计的起始位置')
     limit: int = Field(default=4000, ge=200, le=8000, description='本次读取的字符数')
-
-
-class ForgetMemoriesArgs(BaseModel):
-    ids: list[str] | None = Field(default=None, description='明确要删除的已列出记忆 ID；不清空全部时至少需要一个。')
-    all_memories: bool = Field(default=False, description='仅在用户明确要求清空全部记忆时使用，优先于 ids。')
 
 
 # FastAPI query parameters in campus_parity.notifications/bulletins, not extra planning fields.
@@ -63,9 +53,6 @@ REGISTRY = {
     'read_todos': _bound('read_todos', '查看本人教学平台的待办事项。', CampusAlertArgs),
     'email_status': _bound('email_status', '查看本人邮件设置和投递可用性，不显示凭据。', CampusAlertArgs),
     'email_preview': _bound('email_preview', '从所选真实来源生成邮件预览；不发送，发送在邮件界面确认。', Sources),
-    'read_campus_preferences': _bound('read_campus_preferences', '查看本人保存的校园偏好，不代表账户授权。', CampusAlertArgs),
-    'set_campus_preference': _bound('set_campus_preference', '用户明确要求保存时设置一项校园偏好。', Change, 'change_private'),
-    'forget_campus_preference': _bound('forget_campus_preference', '用户明确要求忘记时删除指定校园偏好。', MemoryKey, 'change_private'),
     'read_scenario_examples': ToolSpec(
         'read_scenario_examples',
         '按需读取已安装的任务流程示例。仅在需要参考做法时使用，可一次选择多个主题；简单任务可直接处理。示例均为虚构演示，不是当前用户的数据或事实。',
@@ -75,8 +62,6 @@ REGISTRY = {
     'read_campus_alerts': ToolSpec(
         'read_campus_alerts', '读取当前登录用户的教学平台通知、未截止待办和本学期课表中的考试安排。按用户本轮询问使用相应类别，遵循返回的数据来源状态。',
         CampusAlertArgs, read_campus_alerts, needs_context=True, effect='read_private', timeout_seconds=60),
-    'list_memories': ToolSpec('list_memories', '用户询问或要求修改、忘记长期记忆时查看自己的记忆；不要凭记忆 ID 猜测。', ListMemoriesArgs, list_memories, needs_context=True, effect='read_private', timeout_seconds=15),
-    'forget_memories': ToolSpec('forget_memories', '仅用户明确要求忘记时删除指定记忆；仅明确要求清除全部长期记忆时使用 all_memories。', ForgetMemoriesArgs, forget_memories, needs_context=True, effect='change_private', timeout_seconds=30),
     'create_document': ToolSpec('create_document', '用户明确要求生成 Word 或 Markdown 文件时，将完整内容保存为会话文件。', Document, create_document, needs_context=True, effect='create_artifact', timeout_seconds=30),
     'continue_campus_service': ToolSpec('continue_campus_service', '用户回答校园任务的补问或要求继续当前校园任务时使用，保留原有页面和条件。', CampusContinueArgs, continue_campus_service, needs_context=True, effect='read_private', timeout_seconds=60),
     "search_regulations": ToolSpec(
@@ -105,7 +90,7 @@ CAMPUS_TOOL_NAMES = frozenset(
     n for n, spec in REGISTRY.items() if spec.handler is None
 ) | {'get_course_table', 'read_campus_alerts', 'search_regulations',
      'create_document', 'describe_table', 'compute_table',
-     'list_memories', 'forget_memories', 'read_tool_result'}
+     'read_tool_result'}
 
 
 def campus_schemas(names):

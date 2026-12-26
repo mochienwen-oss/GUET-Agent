@@ -23,7 +23,7 @@ from campus.portal import tronclass
 from core.errors import ApiError
 from database.db import Base, Session as DbSession, User, engine
 from notifications.campus import extract_exam_events
-from notifications.mail import BEIJING, utcnow
+from notifications.mail import BEIJING, local_time, utcnow
 from security import routes, school_auth, school_store
 from security.auth import COOKIE_NAME, require_auth
 
@@ -263,7 +263,7 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                 'https://bkjwtest.guet.edu.cn/student/sso/login') or not (
                     schedule.BASE == classrooms.BASE == 'https://bkjwtest.guet.edu.cn'):
             raise RuntimeError('unexpected_official_school_configuration')
-        tables, raw_tables, exam_candidates = {}, {}, {}
+        tables, raw_tables = {}, {}
         serial_request = asyncio.Lock()
         portal = campus_parity.Portal(synthetic=synthetic)
     except Exception as error:
@@ -279,7 +279,6 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
         if not synthetic and not school_auth.has_session(token):
             tables.pop(short_session(token), None)
             raw_tables.pop(short_session(token), None)
-            exam_candidates.pop(short_session(token), None)
             raise ApiError(428, 'school_session_expired')
         return token
 
@@ -340,7 +339,6 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                 school_auth.clear_challenges()
                 tables.clear()
                 raw_tables.clear()
-                exam_candidates.clear()
                 portal.clear()
                 engine.dispose()
 
@@ -384,8 +382,13 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
         if request.url.query:
             permitted = {("GET","/api/portal/notifications"):{"limit"},("GET","/api/portal/bulletins"):{"page","page_size"}}
             params = request.query_params.multi_items()
-            if (not full_profile or not params or not all(k in permitted.get(method_path,set()) and
-                re.fullmatch(r'[0-9]{1,5}',v) for k,v in params) or len({k for k,_ in params})!=len(params)):
+            # Conversation pagination is opt-in and limited to its existing owned endpoint.
+            history = (request.method == 'GET' and
+                       re.fullmatch(r'/api/conversations/[1-9][0-9]{0,14}/messages', request.url.path))
+            allowed = ({'limit', 'before_id'} if history else permitted.get(method_path,set()))
+            if (not full_profile or not params or not all(k in allowed and
+                re.fullmatch(r'[0-9]{1,15}' if history and k == 'before_id' else r'[0-9]{1,5}',v)
+                for k,v in params) or len({k for k,_ in params})!=len(params)):
                 return problem(400,'invalid_request')
         if request.method in ('POST', 'PATCH', 'PUT'):
             body = bytearray()
@@ -421,13 +424,11 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                         isinstance(token, str) and re.fullmatch(r'[0-9a-f]{64}', token)):
                     tables.pop(short_session(token), None)
                     raw_tables.pop(short_session(token), None)
-                    exam_candidates.pop(short_session(token), None)
                     portal.clear(token)
                     clear_parity(token)
                 if method_path[1] in (campus_desktop_auth.LOGIN, campus_desktop_auth.CONTINUE) and response.headers.get('set-cookie'):
                     tables.clear()
                     raw_tables.clear()
-                    exam_candidates.clear()
                     portal.clear()
                     clear_parity()
         except Exception:
@@ -458,13 +459,6 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                else schedule.synchronize_course_table(user.id, token, term, persist=False))
         result = table_wire(raw, verify_current=term is None)
         owned=short_session(token)
-        exam_candidates.pop(owned,None)
-        try:
-            rows = extract_exam_events(raw, utcnow())
-            exam_candidates[short_session(token)] = [{key: _text(row.get(key), 180)
-                for key in ('title', 'detail', 'course', 'when', 'due', 'url')} for row in rows]
-        except (TypeError, ValueError, OverflowError):
-            pass
         tables[short_session(token)] = result
         raw_tables[short_session(token)] = raw
         return raw, result
@@ -490,20 +484,36 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
 
     app.state.desktop_chat_course = chat_course
 
+    def cached_exams(token, now=None):
+        # Derive upcoming events from the authenticated session's existing raw
+        # timetable at read time. A completed exam must not survive the cache.
+        raw = raw_tables.get(short_session(token))
+        if raw is None:
+            return None
+        try:
+            return [{key: _text(row.get(key), 180)
+                     for key in ('title', 'detail', 'course', 'when', 'due', 'url')}
+                    for row in extract_exam_events(raw, now if now is not None else utcnow())]
+        except (TypeError, ValueError, OverflowError):
+            return None
+
     clear_parity = campus_parity.register(app, portal, synthetic=synthetic,
                                           school_token=token_for_school, text=_text,
-                                          exams=lambda token: exam_candidates.get(short_session(token)),full=bool(full_profile))
+                                          exams=cached_exams,full=bool(full_profile))
     if full_profile:
         def current_exams(request,user):
             token=token_for_school(request,user)
             owned=short_session(token)
-            today=datetime.now(BEIJING).date().isoformat()
+            now=utcnow()
+            today=local_time(now).date().isoformat()
             table=tables.get(owned) or {}
-            if not (table.get('termStartDate') and table.get('termEndDate') and
-                    table['termStartDate']<=today<=table['termEndDate'] and owned in exam_candidates):
+            events=cached_exams(token,now) if (table.get('termStartDate') and table.get('termEndDate')
+                    and table['termStartDate']<=today<=table['termEndDate']) else None
+            if events is None:
                 refresh_owned_table(user,token,None)
+                events=cached_exams(token,utcnow())
             token_for_school(request,user)
-            return exam_candidates.get(owned)
+            return events
 
         @app.get('/api/campus/exams')
         def exam_list(request:Request,user:User=Depends(require_auth)):
@@ -528,12 +538,16 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
             query = classrooms.FreeClassroomRequest.model_validate(args)
             query = query.model_copy(update={'end_date': query.end_date or query.date})
             raw = classrooms.query_free_classrooms(query, token)
-            card = campus_chat_tool._card(raw, query, synthetic)
+            card = campus_chat_tool._card(raw, query, synthetic, complete=True)
             if (raw.get('date') != query.date.isoformat() or raw.get('end_date') != query.end_date.isoformat()
                     or sorted(raw.get('weekdays') or []) != sorted(map(str, query.weekdays))
                     or set(card['units']) != set(map(str, query.units or classrooms.PERIOD_UNITS.get(query.period or '', range(1,13))))):
                 raise ApiError(502, 'classroom_scope_unverified')
-            result = {'status':'success', 'data':card}
+            # Keep total/detail counts outside data so the existing result_ref
+            # envelope retains them even when the full list needs pagination.
+            result = {'status':'success', 'data':card,
+                      'counts':{'total_rooms':card['summary']['total'],
+                                'room_details':sum(len(group['rooms']) for group in card['summary']['buildings'])}}
         elif tool == 'exams':
             result = {'status':'success', 'data':campus_extra.exam_view(current_exams(request,user))}
         elif tool == 'read_campus_alerts':

@@ -90,60 +90,51 @@ class NativeHTTP(FullParity):
             res=c.post(PATH,json={"message":"看我的课程"},headers={HEADER:"v1",CLOUD_HEADER:"a"*64})
         self.assertEqual(res.status_code,200,res.text);self.assertIn("需要登录",res.json()["text"]);self.assertEqual(len(seen),2)
     def test_duplicate_write_uses_actual_receipt_and_history(self):
-        from application import campus_memory
-        from database.db import SessionLocal
+        from application import campus_artifacts
         turn=[0]
         def choose(body):
             messages=body["messages"]
-            if turn[0]==1:
-                pairs=[m for m in messages if m["role"]=="tool"]
-                self.assertTrue(any(m["tool_call_id"]=="pref_one" for m in pairs))
-                # No synthetic plan/goal state gets transmitted between turns.
-                return {"role":"assistant","content":"你已保存简洁回答偏好。"}
             results=[m for m in messages if m["role"]=="tool"]
+            if turn[0]==1:
+                self.assertEqual([m["tool_call_id"] for m in results],["file_one","file_two"])
+                return {"role":"assistant","content":"Existing note."}
             if not results:
-                one=calls("pref_one","set_campus_preference",{"key":"answer_style","value":"brief"})
-                two=calls("pref_two","set_campus_preference",{"key":"answer_style","value":"brief"})
+                args={"title":"Fixture note","format":"md","content":"Only one output."}
+                one=calls("file_one","create_document",args);two=calls("file_two","create_document",args)
                 one["tool_calls"]+=two["tool_calls"]
                 return one
             self.assertEqual([json.loads(m["content"]) for m in results][0],json.loads(results[1]["content"]))
-            return {"role":"assistant","content":"已保存回答偏好。"}
+            return {"role":"assistant","content":"Note saved."}
         c,seen=self.setup_model(choose);h=self.login(c)
-        with patch.object(routes,"ConversationLease",FixtureLease),patch.object(campus_memory,"set_value",wraps=campus_memory.set_value) as setter:
-            first=c.post("/api/chat",json={"message":"以后回答尽量简洁，记住这个偏好。","outbound_consent":True},headers=h)
-            self.assertIn("已保存回答偏好",first.text)
-            self.assertEqual(setter.call_count,1)
-            cid=c.get("/api/conversations").json()[0]["id"]
-            turn[0]=1
-            second=c.post("/api/chat",json={"message":"我刚才让你记住的是什么？","conversation_id":cid,"outbound_consent":True},headers=h)
-            self.assertIn("你已保存简洁回答偏好",second.text)
-            self.assertEqual(setter.call_count,1)
-            # The historical assistant call, paired tool responses and final answer remain in chronological order.
+        with patch.object(routes,"ConversationLease",FixtureLease),patch.object(campus_artifacts,"_doc",wraps=campus_artifacts._doc) as writer:
+            first=c.post("/api/chat",json={"message":"Create a note.","outbound_consent":True},headers=h)
+            self.assertIn("Note saved.",first.text);self.assertEqual(writer.call_count,1)
+            cid=c.get("/api/conversations").json()[0]["id"];turn[0]=1
+            second=c.post("/api/chat",json={"message":"What did we make?","conversation_id":cid,"outbound_consent":True},headers=h)
+            self.assertIn("Existing note.",second.text);self.assertEqual(writer.call_count,1)
             original=[m for m in seen[-1]["messages"] if m["role"] in ("assistant","tool")]
             self.assertEqual([m["role"] for m in original],["assistant","tool","tool","assistant"])
 
-
     def test_interrupted_receipt_survives_retry_without_a_second_write(self):
-        from application import campus_memory
+        from application import campus_artifacts
         attempts=[]
         def choose(body):
             obs=[m for m in body["messages"] if m["role"]=="tool"]
-            if not obs:return calls("written","set_campus_preference",{"key":"answer_style","value":"brief"})
+            if not obs:return calls("written","create_document",{"title":"Fixture note","format":"md","content":"One output."})
             self.assertEqual(obs[0]["tool_call_id"],"written")
             if not attempts:
                 attempts.append(1)
                 raise httpx.ConnectError("fixture interruption after successful write")
-            self.assertFalse(any(t["function"]["name"]=="set_campus_preference" for t in body["tools"]))
+            self.assertFalse(any(t["function"]["name"]=="create_document" for t in body["tools"]))
             return {"role":"assistant","content":"Saved."}
         c,seen=self.setup_model(choose);h=self.login(c)
-        with patch.object(routes,"ConversationLease",FixtureLease),patch.object(campus_memory,"set_value",wraps=campus_memory.set_value) as setter:
-            result=c.post("/api/chat",json={"message":"Use brief answers.","outbound_consent":True},headers=h)
-            self.assertIn('"error"',result.text);self.assertEqual(setter.call_count,1)
+        with patch.object(routes,"ConversationLease",FixtureLease),patch.object(campus_artifacts,"_doc",wraps=campus_artifacts._doc) as writer:
+            result=c.post("/api/chat",json={"message":"Create a note.","outbound_consent":True},headers=h)
+            self.assertIn('"error"',result.text);self.assertEqual(writer.call_count,1)
             cid=c.get("/api/conversations").json()[0]["id"]
             prompt=c.get(f"/api/conversations/{cid}/messages").json()[0]["id"]
             retried=c.post("/api/chat",json={"message":"retry","conversation_id":cid,"retry_message_id":prompt,"outbound_consent":True},headers=h)
-            self.assertIn("Saved.",retried.text)
-            self.assertEqual(setter.call_count,1)
+            self.assertIn("Saved.",retried.text);self.assertEqual(writer.call_count,1)
             self.assertEqual(len(seen),3)
 
     def test_second_rag_observation_is_not_vetoed_by_desktop_card_count(self):

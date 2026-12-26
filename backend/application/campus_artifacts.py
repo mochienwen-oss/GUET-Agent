@@ -15,7 +15,7 @@ import csv
 
 from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from artifacts import chat_export, chat_files
 from artifacts.routes import _cited_sources, _owned_message, _quote
@@ -55,7 +55,7 @@ TOOLS = {
 
 def _owned(db,user,cid,file_id,*,suffixes=None, role=None):
     owned_conversation(db,user,cid)
-    if not re.fullmatch(ID,file_id):
+    if not isinstance(file_id,str) or not re.fullmatch(ID,file_id):
         raise ApiError(404,'file_not_found')
     try:
         row=chat_files.get(db,file_id,user_id=user.id,conversation_id=cid)
@@ -69,6 +69,57 @@ def _owned(db,user,cid,file_id,*,suffixes=None, role=None):
         return row
     except chat_files.FileNotAvailable:
         raise ApiError(404,'file_not_found') from None
+
+
+# These are the existing desktop document/table formats. Match the actual bytes,
+# not a generic binary transport or a filename supplied without provenance.
+MEDIA_TYPES = {
+    ".docx":"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".md":"text/markdown",
+    ".csv":"text/csv",
+}
+
+
+def _file_media(data, filename):
+    suffix=Path(filename).suffix.lower()
+    if suffix not in MEDIA_TYPES:raise ApiError(400,"unsupported_file_type")
+    if not data or len(data)>chat_files.MAX_UPLOAD_BYTES:raise ApiError(413,"artifact_size_invalid")
+    media=MEDIA_TYPES[suffix]
+    try:
+        if suffix in (".docx",".xlsx"):validate_office_archive(filename,data)
+        elif suffix==".csv":
+            _,encoding=chat_files._decode_csv(data)
+            media+="; charset="+("utf-8" if encoding=="utf-8-sig" else encoding)
+        elif suffix==".md":
+            data.decode("utf-8")
+            media+="; charset=utf-8"
+    except (UnicodeError,ValueError,ApiError):
+        raise ApiError(409,"artifact_format_invalid") from None
+    return media
+
+
+def _media_response(data, filename):
+    return Response(content=data,media_type=_file_media(data,filename),
+        headers={"Content-Disposition":"attachment; filename*=UTF-8''"+_quote(filename)})
+
+
+def _checked_bytes(row):
+    path=Path(row.path)
+    try:
+        # Keep the verified bytes and metadata consistent through transmission.
+        if row.size<=0 or row.size>chat_files.MAX_UPLOAD_BYTES or path.stat().st_size!=row.size:
+            raise ApiError(409,"artifact_size_mismatch")
+        with path.open("rb") as handle:data=handle.read(chat_files.MAX_UPLOAD_BYTES+1)
+        if len(data)!=row.size:raise ApiError(409,"artifact_size_mismatch")
+        return data
+    except OSError:
+        raise ApiError(404,"file_not_found") from None
+
+def verified_result(db,user,cid,file_id):
+    row=_owned(db,user,cid,file_id,suffixes=set(MEDIA_TYPES),role="result")
+    _file_media(_checked_bytes(row),row.filename)
+    return chat_files.public(row)
 
 
 def _normalize_table(data, name):
@@ -162,7 +213,7 @@ async def upload(cid:int,file:UploadFile=File(...),user:User=Depends(require_aut
 @router.get('/conversations/{cid}/files/{file_id}/download')
 def download(cid:int,file_id:str,user:User=Depends(require_auth),db:Session=Depends(get_db)):
     row=_owned(db,user,cid,file_id,suffixes={'.xlsx','.csv','.docx','.md'})
-    return FileResponse(row.path,filename=row.filename,media_type='application/octet-stream')
+    return _media_response(_checked_bytes(row),row.filename)
 
 
 @router.post('/conversations/{cid}/files/{file_id}/describe')
@@ -187,4 +238,4 @@ def export_message(cid:int,mid:int,format:Literal['docx','md'],user:User=Depends
     if message.role!='assistant' or not message.content.strip(): raise ApiError(400,'no_exportable_answer')
     payload=chat_export.docx_bytes(message.content,title=conv.title,sources=_cited_sources(message)) if format=='docx' else chat_export.markdown_bytes(message.content)
     name=chat_export.filename_for(message.id,format,conv.title)
-    return Response(content=payload,media_type='application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+_quote(name)})
+    return _media_response(payload,name)

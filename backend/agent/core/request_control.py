@@ -67,6 +67,7 @@ async def bounded_stream(stream, seconds):
             _CANCEL.reset(cancel_token)
             _DEADLINE.reset(deadline_token)
 
+    pending = None
     try:
         while True:
             if event.is_set():
@@ -75,9 +76,12 @@ async def bounded_stream(stream, seconds):
             if remaining <= 0:
                 raise TimeoutError("本次请求已超时")
             try:
-                item = await asyncio.wait_for(invoke(stream.__anext__), remaining)
+                pending = asyncio.create_task(invoke(stream.__anext__))
+                item = await asyncio.wait_for(pending, remaining)
             except StopAsyncIteration:
                 return
+            finally:
+                if pending is not None and pending.done():pending=None
             if event.is_set():
                 raise InterruptedError("请求已取消")
             if time.monotonic() >= deadline:
@@ -89,7 +93,15 @@ async def bounded_stream(stream, seconds):
     finally:
         if inherited is None:
             event.set()
-        await invoke(stream.aclose)
+        # Starlette/AnyIO cancellation is level-triggered. Close only after
+        # this stream's own interrupted next() has actually unwound; otherwise
+        # aclose races the still-running generator and skips receipt cleanup.
+        from anyio import CancelScope
+        with CancelScope(shield=True):
+            if pending is not None:
+                pending.cancel()
+                await asyncio.gather(pending,return_exceptions=True)
+            await invoke(stream.aclose)
 
 
 class ConversationLease:

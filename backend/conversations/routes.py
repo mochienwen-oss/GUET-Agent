@@ -6,8 +6,8 @@ import re
 from contextlib import aclosing
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, Request, Query
+from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.orm import Session
 
 from conversations import campus_context
@@ -16,7 +16,7 @@ from agent.runtime.tools import results as tool_results
 from conversations import titles
 from security.auth import require_auth
 from core.config import settings
-from database.db import Conversation, Document, Message, User, get_db
+from database.db import ChatFile, Conversation, Document, Message, User, get_db
 from core.errors import ApiError
 from conversations.schemas import ChatBody, ConversationCreate, ConversationRename
 from agent.core.request_control import ConversationLease, bounded_stream
@@ -38,6 +38,7 @@ def _conversation_user(request: Request, user: User = Depends(require_auth)):
     return user
 
 logger = logging.getLogger(__name__)
+DEFAULT_TITLES={"新对话","新建会话"}
 
 
 def _conv_dict(c: Conversation) -> dict:
@@ -90,7 +91,7 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
         raise ApiError(400, "请输入问题")
     if not body.conversation_id:
         conv = Conversation(user_id=user.id,
-                            title=titles.placeholder_title(body.message.strip()) or "新对话")
+                            title="新对话")
         db.add(conv)
         db.commit()
         db.refresh(conv)
@@ -102,7 +103,6 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
             probe.reserve()
         # 鉴权中间件会写入学校会话令牌；单元测试直接调用时按无会话处理。
         return _chat(body, user, db, lease,
-                     session_token=getattr(request.state, 'sai_session_token', ''),
                      dashscope_probe=probe is not None, dashscope_live=live,
                      local_context_summarizer=(getattr(request.app.state, 'desktop_local_summarizer', None)
                                                if desktop is not None and not probe else None),
@@ -114,7 +114,7 @@ def chat(body: ChatBody, request: Request, user: User = Depends(_conversation_us
 
 
 
-def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
+def _chat(body,user,db,lease,*,dashscope_probe=False,
           dashscope_live=None,request=None,local_context_summarizer=None):
     """One owned conversation and native tool loop, never a task classifier."""
     from types import SimpleNamespace
@@ -133,7 +133,7 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
     question=(body.message or "").strip()
     file_ids=body.attachments or []
     replacement_id=prompt_id=None
-    interrupted_meta={}
+    interrupted_meta={};completed_meta={};completed_files=[]
     if body.retry_message_id is not None:
         recent=db.query(Message).filter(Message.conversation_id==cid).order_by(Message.id.desc()).limit(2).all()
         if not recent or recent[0].id!=body.retry_message_id:raise ApiError(409,"会话已更新，请重新打开后再试")
@@ -143,6 +143,9 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
         replacement_id=latest.id if latest.role=="assistant" else None
         prompt_id=prompt.id;question=prompt.content.strip()
         interrupted_meta=prompt.answer_json or {}
+        if replacement_id is not None:
+            completed_meta=latest.answer_json or {}
+            completed_files=latest.files or []
         file_ids=[ref["file_id"] for ref in prompt.files or []]
     if not question:raise ApiError(400,"请输入问题")
     native=is_native(dashscope_live) and request is not None
@@ -155,8 +158,10 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
     if prompt_id is None:
         row=Message(conversation_id=cid,role="user",content=question,files=refs or None)
         db.add(row);conv.updated_at=datetime.utcnow();db.flush();prompt_id=row.id;db.commit()
+    title_at_start,revision_at_start=conv.title,conv.updated_at
     db.close()
-    seal=ctx.scope(owner,cid,session_token)
+    seal=ctx.scope(owner,cid)
+    authorization=ctx.observation_scope(request,viewer,cid)
     def frame(payload):
         return "data: "+json.dumps(payload,ensure_ascii=False,separators=(",",":"))+"\n\n"
     def current_school():
@@ -164,28 +169,22 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
         try:request.app.state.desktop_school_token(request,viewer);return True
         except (ApiError,AttributeError):return False
     def prepare_context(schemas,loop):
-        authorized=current_school()
         with SessionLocal() as session:
             records=session.query(Message.id,Message.role,Message.content,Message.answer_json).join(
                 Conversation,Conversation.id==Message.conversation_id).filter(
                     Message.conversation_id==cid,Conversation.user_id==owner,Message.id<prompt_id
                 ).order_by(Message.id).all()
-            from application.campus_memory import list_values
-            prefs=list_values(session,owner) if getattr(request.app.state,"campus_memory_enabled",False) and authorized else {}
-        rows=ctx.signed_history(
+        rows=ctx.owned_history(
             ({"id":r.id,"role":r.role,"content":safe_history_text(r.content,identity),"meta":r.answer_json}
-             for r in records),seal) if authorized else []
+             for r in records),seal)
         def summary_bridge(aw):
-            if not current_school():
-                aw.close()
-                raise ApiError(401,"campus_session_expired")
             from agent.runtime import run_store
             return run_store.call_in_run(task="planning",purpose="context_summary",user_id=owner,
                 conversation_id=cid,fn=lambda:request_bridge(loop,aw))
         summarizer=local_context_summarizer or (ctx.provider_summarizer(dashscope_live,summary_bridge,
-            sanitize=lambda v:safe_history_text(v,identity)) if authorized else None)
+            sanitize=lambda v:safe_history_text(v,identity)))
         return ctx.prepare(rows,question,seal,local_summarizer=summarizer,
-            tool_pairs=ctx.provider_pairs(rows,seal),now=int(time()),schemas=schemas,preferences=prefs,prefix=REACT_PREFIX)
+            tool_pairs=ctx.provider_pairs(rows,seal,authorization if current_school() else None),now=int(time()),schemas=schemas,prefix=REACT_PREFIX)
     async def generate():
         yield frame({"user_message_id":prompt_id})
         window=None;tool_groups=[]
@@ -193,19 +192,36 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
             schemas=tool_schemas(request,viewer,tuple(file_ids),body.retry_message_id is not None)
             window=await run_sync(prepare_context,schemas,asyncio.get_running_loop())
             if window.used>ctx.MAX_TOKENS:raise ApiError(422,"campus_context_budget")
-            history=window.local_messages[len(REACT_PREFIX):-1] if current_school() else []
+            history=window.local_messages[len(REACT_PREFIX):-1]
             yield frame(window.event("estimated"))
             received=[];product=None;provisional=""
             recovered=[];observed_at={}
-            if interrupted_meta.get(ctx.SESSION_KEY)==seal and current_school():
-                # Same owner, login and original prompt. Reuse only unexpired
-                # results and their original model IDs; writes stay disabled on retry.
-                for group in interrupted_meta.get(ctx.TOOLS_KEY,[]):
-                    if not isinstance(group,dict) or not isinstance(group.get("at"),int) or group["at"]+600<int(time()):continue
+            from conversations.campus_agent import WRITES
+            recovered_ids=set()
+            for meta,is_completed in ((interrupted_meta,False),(completed_meta,True)):
+                # Both records originate from this exact original prompt/answer.
+                # Durable generated files survive observation expiry; ordinary
+                # personal results still require a current grant and freshness.
+                for group in meta.get(ctx.TOOLS_KEY,[]):
+                    if not isinstance(group,dict) or not isinstance(group.get("at"),int):continue
                     msgs=group.get("messages",[])
                     if not msgs:continue
-                    recovered.extend(ctx.ToolPair(prompt_id,msgs[0],tuple(msgs[1:]),1).messages())
-                    observed_at[id(msgs[0])]=group["at"]
+                    pair=ctx.scoped_pair(ctx.ToolPair(prompt_id,msgs[0],tuple(msgs[1:]),1),
+                        authorization_valid=bool(authorization and meta.get(ctx.AUTH_KEY)==authorization))
+                    if not pair:continue
+                    matched=[]
+                    for call,obs in zip(pair.call["tool_calls"],pair.results):
+                        if call["id"] in recovered_ids:continue
+                        value=json.loads(obs["content"])
+                        durable=(call.get("function",{}).get("name") in WRITES and
+                                 isinstance(value.get("file"),dict) and value.get("status")=="success")
+                        if not durable and (is_completed or group["at"]+600<int(time())):continue
+                        recovered_ids.add(call["id"]);matched.append((call,obs))
+                    if matched:
+                        assistant={**pair.call,"tool_calls":[call for call,_ in matched],
+                                   **({"content":None} if len(matched)!=len(pair.results) else {})}
+                        recovered.extend([assistant,*(obs for _,obs in matched)])
+                        observed_at[id(assistant)]=group["at"]
 
             def receipt_groups(messages):
                 # Snapshot only completed call/result pairs, including partial batches.
@@ -232,7 +248,7 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
             try:
                 async with aclosing(native_events(question,provider=dashscope_live,request=request,viewer=viewer,
                     owner_identity=identity,conversation_id=cid,previous=history,attachments=tuple(file_ids),
-                    retry=body.retry_message_id is not None,on_receipt=save_receipts,recovered=recovered)) as events:
+                    retry=body.retry_message_id is not None,on_receipt=save_receipts,recovered=recovered,authorization=authorization)) as events:
                     async for kind,payload in events:
                         if kind=="delta":
                             provisional+=payload
@@ -242,13 +258,13 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
                             yield frame({"replace":payload})
                         elif kind=="result":product,round_messages,_=payload
             finally:
-                if product is None and received and current_school():
-                    # Keep the confirmed observations under this account+conversation+login,
+                if product is None and received:
+                    # Keep the confirmed observations under this account+conversation,
                     # even after disconnection. Retry disables writes, never invents a final.
                     with SessionLocal() as session:
                         row=session.get(Message,prompt_id)
                         if row and row.conversation_id==cid:
-                            row.answer_json={**(row.answer_json or {}),ctx.TOOLS_KEY:received,ctx.SESSION_KEY:seal}
+                            row.answer_json={**(row.answer_json or {}),ctx.TOOLS_KEY:received,ctx.SESSION_KEY:seal,ctx.AUTH_KEY:authorization}
                             session.commit()
             if provisional!=product["text"]:yield frame({"replace":product["text"]})
             tool_groups=receipt_groups(round_messages)
@@ -269,6 +285,19 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
         else:
             product={"text":"本轮没有可用或已授权的模型，未查询校园数据。"}
             if not current_school():product["text"]+=" 当前校园登录态不可用；查看本人业务前，请重新登录。"
+        if completed_files:
+            # Older persisted answers may carry a confirmed file without a native
+            # call pair. Keep only reverified server-owned references; never
+            # synthesize a tool call or re-execute a write on regeneration.
+            from application.campus_artifacts import verified_result
+            merged={f["file_id"]:f for f in product.get("files",())}
+            with SessionLocal() as session:
+                for f in completed_files:
+                    if not isinstance(f,dict) or f.get("file_id") in merged:continue
+                    try:ref=verified_result(session,viewer,cid,f.get("file_id",""))
+                    except ApiError:continue
+                    merged[ref["file_id"]]=ref
+            product["files"]=list(merged.values())
         answer={"status":"answer","contexts":[],**product}
         if not native:
             for part in answer_chunks(product["text"]):yield frame({"content":part})
@@ -289,16 +318,28 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
                 original=session.get(Message,prompt_id)
                 if original is not None:original.answer_json=None
             saved.content=product["text"]
-            meta={**answer,ctx.SESSION_KEY:seal}
+            meta={**answer,ctx.SESSION_KEY:seal,ctx.AUTH_KEY:authorization}
             if tool_groups:meta[ctx.TOOLS_KEY]=tool_groups
             if window and window.checkpoint:meta[ctx.SNAPSHOT_KEY]=window.checkpoint
             saved.answer_json=meta;saved.files=product.get("files") or None;saved.retrieved_docs=[]
             conversation=session.query(Conversation).filter(Conversation.id==cid,Conversation.user_id==owner).first()
             if conversation is None:raise ApiError(404,"会话不存在")
+            # First successful answer only; a concurrent manual rename changes
+            # the title/revision and wins this atomic conditional update.
+            prior=session.query(Message.id).filter(Message.conversation_id==cid,Message.role=="assistant")
+            if replacement_id:prior=prior.filter(Message.id!=replacement_id)
+            if (title_at_start in DEFAULT_TITLES and not prior.first()
+                    and (native or dashscope_probe or dashscope_live is not None)):
+                auto=titles.placeholder_title(question)
+                if auto:
+                    session.query(Conversation).filter(Conversation.id==cid,Conversation.user_id==owner,
+                        Conversation.title==title_at_start,Conversation.updated_at==revision_at_start).update(
+                        {Conversation.title:auto},synchronize_session=False)
+                    session.expire(conversation)
             conversation.updated_at=datetime.utcnow()
-            session.flush();message_id=saved.id;session.commit()
+            session.flush();message_id=saved.id;conversation_info=_conv_dict(conversation);session.commit()
         yield frame({"replace":product["text"],"answer":answer})
-        yield frame({"message_id":message_id,"retrieved_docs":[]})
+        yield frame({"message_id":message_id,"retrieved_docs":[],"conversation":conversation_info})
         yield "data: [DONE]\n\n"
     async def controlled_generate():
         try:
@@ -335,27 +376,63 @@ def create_conversation(body: ConversationCreate, user: User = Depends(_conversa
     return _conv_dict(conv)
 
 
+# Desktop JSON transport budget; allow one complete, verified evidence-heavy
+# message to exceed a page, never truncate its source cards or attachments.
+HISTORY_PAGE_BYTES=450_000
+HISTORY_SINGLE_BYTES=768*1024
+HISTORY_FIELDS=('skill','campus_result','regulation_cards','regulations_status','answer_highlights')
+HISTORY_PRIVATE={"_desktop_context_v1","_desktop_turn_scope_v1","_desktop_observation_scope_v1","_desktop_native_tools_v1",
+                 "_desktop_public_pair_v1","_desktop_public_summary_v1","_desktop_previous_public_for_planning_v1"}
+
+
+def _message_dict(m, *, paginated=False):
+    meta=m.answer_json if isinstance(m.answer_json,dict) else {}
+    row={"id":m.id,"role":m.role,"content":m.content,
+         **{key:meta[key] for key in HISTORY_FIELDS if key in meta
+            and (key!='skill' or meta[key] in {"classroom","schedule","knowledge","word","markdown"})},
+         "retrieved_docs":m.retrieved_docs, "files":m.files or [],
+         "created_at":m.created_at.isoformat() if m.created_at else None}
+    if not paginated:
+        row["answer"]=campus_context.public_answer({k:v for k,v in meta.items() if k not in HISTORY_PRIVATE}) if isinstance(m.answer_json,dict) else m.answer_json
+    # The desktop consumes the canonical top-level content/cards/attachments.
+    # Do not transmit the same evidence twice, or include internal model call args.
+    return row
+
+
+def _history_packet(rows, conversation, more):
+    return {"messages":list(reversed(rows)),"has_more":more,
+            "next_before_id":rows[-1]["id"] if rows and more else None,
+            "conversation":_conv_dict(conversation)}
+
+
+def _history_bytes(payload):
+    return json.dumps(payload,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")
+
+
 @router.get("/conversations/{conversation_id}/messages")
-def get_messages(conversation_id: int, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
-    _get_conv(db, user, conversation_id)
-    msgs = (db.query(Message)
-            .filter(Message.conversation_id == conversation_id)
-            .order_by(Message.id.asc())
-            .all())
-    return [
-        {"id": m.id, "role": m.role, "content": m.content,
-         **{key: m.answer_json[key] for key in ('skill', 'campus_result', 'regulation_cards', 'regulations_status', 'answer_highlights')
-            if m.answer_json and key in m.answer_json
-            and (key != 'skill' or m.answer_json[key] in {"classroom","schedule","knowledge","word","markdown"})},
-         "retrieved_docs": m.retrieved_docs,
-         "answer": campus_context.public_answer({
-             key: value for key, value in m.answer_json.items() if key not in {"_desktop_context_v1","_desktop_turn_scope_v1","_desktop_native_tools_v1",
-                                 "_desktop_public_pair_v1","_desktop_public_summary_v1","_desktop_previous_public_for_planning_v1"}
-         } if isinstance(m.answer_json, dict) else m.answer_json),
-         "files": m.files or [],
-         "created_at": m.created_at.isoformat() if m.created_at else None}
-        for m in msgs
-    ]
+def get_messages(conversation_id: int, user: User = Depends(_conversation_user), db: Session = Depends(get_db),
+                 limit:int|None=Query(default=None,ge=1,le=100), before_id:int|None=Query(default=None,ge=1,le=999999999999999)):
+    conversation=_get_conv(db,user,conversation_id)
+    query=db.query(Message).filter(Message.conversation_id==conversation_id)
+    if limit is None and before_id is None:
+        # Legacy direct callers remain compatible; desktop always requests a bounded page.
+        return [_message_dict(m) for m in query.order_by(Message.id.asc())]
+    if before_id is not None:query=query.filter(Message.id<before_id)
+    limit=limit or 50
+    candidates=query.order_by(Message.id.desc()).limit(limit+1).all()
+    rows=[]
+    for m in candidates[:limit]:
+        item=_message_dict(m,paginated=True)
+        trial=rows+[item]
+        encoded=_history_bytes(_history_packet(trial,conversation,len(candidates)>len(trial)))
+        if len(encoded)>HISTORY_PAGE_BYTES:
+            if rows:break
+            if len(encoded)>HISTORY_SINGLE_BYTES:raise ApiError(413,"history_message_too_large")
+            rows.append(item)
+            break
+        rows.append(item)
+    payload=_history_bytes(_history_packet(rows,conversation,len(candidates)>len(rows)))
+    return Response(content=payload,media_type="application/json")
 
 
 @router.get("/conversations/{conversation_id}/messages/{message_id}/sources/{citation_id}")
@@ -383,6 +460,7 @@ def message_source(conversation_id: int, message_id: int, citation_id: str,
 def rename_conversation(conversation_id: int, body: ConversationRename, user: User = Depends(_conversation_user), db: Session = Depends(get_db)):
     conv = _get_conv(db, user, conversation_id)
     conv.title = (body.title or "").strip() or "新对话"
+    conv.updated_at=datetime.utcnow()
     db.commit()
     return _conv_dict(conv)
 
@@ -393,14 +471,21 @@ def delete_conversation(conversation_id: int, request: Request, user: User = Dep
     lease = ConversationLease(conversation_id)
     try:
         desktop_local = getattr(request.app.state, 'desktop_full', None) is not None
+        # Explicit scoped metadata removal also works on databases without FK cascade.
+        db.query(ChatFile).filter(ChatFile.conversation_id==conversation_id,ChatFile.user_id==user.id).delete(synchronize_session=False)
+        db.delete(conv)
+        db.commit()
+        # Only a committed, authenticated deletion permits these exact scopes.
+        try:files_clean=chat_files.drop_conversation_folder(conversation_id)
+        except (OSError,RuntimeError):files_clean=False
+        try:results_clean=tool_results.drop_conversation(conversation_id,user.id)
+        except (OSError,RuntimeError):results_clean=False
+        summary_clean=True
         if settings.database_url and not desktop_local:
             from memory.history import delete as delete_summary
-            delete_summary(user.id, conversation_id)
-        db.delete(conv)  # messages / chat_files 由外键 CASCADE 连带删除
-        db.commit()
-        if not desktop_local:
-            chat_files.drop_conversation_folder(conversation_id)  # Only this conversation's artifacts.
-            tool_results.drop_conversation(conversation_id, user.id)
-    finally:
-        lease.close()
-    return {"ok": True}
+            try:delete_summary(user.id,conversation_id)
+            except (OSError,RuntimeError):summary_clean=False
+        cleanup=bool(files_clean and results_clean and summary_clean)
+        if not cleanup:logger.warning("conversation_disk_cleanup_incomplete conversation_id=%d",conversation_id)
+    finally:lease.close()
+    return {"ok":True,"cleanup_complete":cleanup,**({} if cleanup else {"warning":"conversation_deleted_disk_cleanup_incomplete"})}

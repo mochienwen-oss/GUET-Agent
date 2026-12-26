@@ -16,8 +16,7 @@ from llm.dashscope_live import scan_native_text
 SCHOOL = ("get_course_table","read_campus_alerts","read_notifications","read_todos","read_bulletins",
           "exams","free_classrooms","email_status","email_preview")
 ARTIFACTS = ("describe_table","compute_table","create_document")
-MEMORY = ("read_campus_preferences","set_campus_preference","forget_campus_preference","list_memories","forget_memories")
-WRITES = frozenset(("compute_table","create_document","set_campus_preference","forget_campus_preference","forget_memories"))
+WRITES = frozenset(("compute_table","create_document"))
 
 # One extra read worker per admitted pair, at most two across the process.
 # Do not infer independence from words or from "read_private": calendar and
@@ -32,7 +31,6 @@ def available_tools(request, viewer, selected=(), retry=False):
     names = ["search_regulations", *SCHOOL]
     if viewer is not None:
         names.append("read_tool_result")
-        if getattr(request.app.state,"campus_memory_enabled",False):names.extend(MEMORY)
         if getattr(request.app.state,"desktop_full",None) is not None:
             if selected:names.extend(ARTIFACTS[:2])
             if not retry:names.append("create_document")
@@ -126,7 +124,7 @@ async def native_events(question, **kwargs):
 
 
 async def run_native(question, *, provider, request, viewer=None, owner_identity=(),
-                     conversation_id=None, previous=(), attachments=(), retry=False, on_output=None, on_receipt=None, recovered=()):
+                     conversation_id=None, previous=(), attachments=(), retry=False, on_output=None, on_receipt=None, recovered=(), authorization=None):
     """One shared run_turn, with ASGI's already-authenticated request as its tool scope."""
     from agent.runtime.loop import run_turn
     from agent.orchestration.tools.catalog import campus_schemas, call_scoped
@@ -136,7 +134,10 @@ async def run_native(question, *, provider, request, viewer=None, owner_identity
     selected=tuple(attachments)
     names=available_tools(request,viewer,selected,retry)
     schemas=campus_schemas(names)
-    context=SimpleNamespace(user_id=viewer.id,conversation_id=conversation_id) if viewer is not None else None
+    from conversations import desktop_context as ctx
+    if viewer is not None and authorization is None:
+        authorization=ctx.observation_scope(request,viewer,conversation_id)
+    context=SimpleNamespace(user_id=viewer.id,conversation_id=conversation_id,observation_scope=authorization) if viewer is not None else None
     # Historical summaries were previously local-only; remove concrete credentials before forwarding.
     history=[{**m,"content":safe_history_text(m.get("content"),owner_identity)}
              if m.get("role") in ("user","assistant") and not m.get("tool_calls") else m for m in previous]
@@ -163,8 +164,7 @@ async def run_native(question, *, provider, request, viewer=None, owner_identity
             nonlocal conflict
             from knowledge.regulations.dashscope_sai import verified_source
             from knowledge.regulations.policy_coverage import public_identity
-            from artifacts import chat_files
-            from application.campus_artifacts import _owned
+            from application.campus_artifacts import verified_result
             from database.db import SessionLocal
             for msg in recovered:
                 if msg.get("role")!="tool":continue
@@ -184,8 +184,8 @@ async def run_native(question, *, provider, request, viewer=None, owner_identity
                 if isinstance(file,dict):
                     try:
                         with SessionLocal() as db:
-                            row=_owned(db,viewer,conversation_id,file.get("file_id",""),suffixes={".md",".docx",".csv",".xlsx"},role="result")
-                            files[row.id]=chat_files.public(row)
+                            verified=verified_result(db,viewer,conversation_id,file.get("file_id",""))
+                            files[verified["file_id"]]=verified
                     except ApiError:
                         result=error_result("file_unavailable","此前生成的文件当前不可下载；未重新生成。")
                 msg["content"]=json.dumps(result,ensure_ascii=False)
@@ -212,24 +212,10 @@ async def run_native(question, *, provider, request, viewer=None, owner_identity
                 data=await run_sync(handler,request,viewer,conversation_id,name,args)
             elif name=="read_tool_result":
                 from agent.runtime.tools import results as stored
-                request.app.state.desktop_school_token(request,viewer)
-                data=await run_sync(stored.read,context,**args)
-            elif name in ("list_memories","forget_memories"):
-                from memory import user_memory
-                request.app.state.desktop_school_token(request,viewer)
-                data=await run_sync(getattr(user_memory,name),runtime_context=context,**args)
-                if name=="list_memories":
-                    known_refs.update(r["id"] for r in data.get("memories",[]) if isinstance(r,dict) and isinstance(r.get("id"),str))
-            elif name in MEMORY:
-                from application.campus_memory import list_values,set_value,remove
-                from database.db import SessionLocal
-                def preferences():
-                    request.app.state.desktop_school_token(request,viewer)
-                    with SessionLocal() as db:
-                        if name=="set_campus_preference":set_value(db,viewer.id,args["key"],args["value"])
-                        elif name=="forget_campus_preference":remove(db,viewer.id,args["key"])
-                        return {"status":"success","data":{"items":[{"key":k,"value":v} for k,v in list_values(db,viewer.id).items()]}}
-                data=await run_sync(preferences)
+                current=ctx.observation_scope(request,viewer,conversation_id)
+                read_context=SimpleNamespace(user_id=viewer.id,conversation_id=conversation_id,
+                                             observation_scope=current if current==authorization else None)
+                data=await run_sync(stored.read,read_context,**args,restricted_tools=SCHOOL)
             else:
                 from application.campus_artifacts import execute
                 from database.db import SessionLocal
@@ -245,13 +231,14 @@ async def run_native(question, *, provider, request, viewer=None, owner_identity
         if isinstance(file,dict) and file.get("file_id"):
             files[file["file_id"]]=file
         clean=safe_observation(data,identity=owner_identity,file_ids=(*selected,*files,*known_refs))
-        if name not in ("read_tool_result","list_memories","forget_memories") and name in (*SCHOOL,*ARTIFACTS):
+        if name in (*SCHOOL,*ARTIFACTS):
             from agent.runtime.tools import results as stored
             if isinstance(clean.get("sources"),dict):
                 # Externalizer expects source citations; school per-source status is part of data.
                 clean={**clean,"data":{"sources":clean["sources"],"result":clean.get("data")}}
                 clean.pop("sources",None)
-            clean=await run_sync(stored.externalize,clean,user_id=viewer.id,conversation_id=conversation_id,tool=name)
+            clean=await run_sync(stored.externalize,clean,user_id=viewer.id,conversation_id=conversation_id,tool=name,
+                                observation_scope=authorization if name in SCHOOL else None)
             if isinstance(clean.get("data"),dict) and clean["data"].get("result_ref"):
                 known_refs.add(clean["data"]["result_ref"])
         return clean
@@ -284,33 +271,23 @@ async def run_native(question, *, provider, request, viewer=None, owner_identity
         future.add_done_callback(lambda _:_READ_SLOTS.release())
         return future,started
 
-    from conversations import desktop_context as ctx
     from agent.runtime import run_store
     previous_window=initial[:first-2]
     def sanitize(value):return safe_history_text(value,owner_identity)
     summarizer=ctx.provider_summarizer(provider,bridge,sanitize=sanitize)
     def complete(messages,**options):
         nonlocal previous_window
-        # Revalidate the login immediately before transmitting a personal observation.
-        # An authorization failure never masquerades as an empty result.
-        if viewer is not None and len(previous_window)>2:
-            try:request.app.state.desktop_school_token(request,viewer)
-            except ApiError:previous_window=previous_window[:2]
-        if viewer is not None and any(m.get("role")=="tool" for m in messages[first:]):
-            # File-only and public-only turns do not require a current school ticket.
-            school_private=(*SCHOOL,*MEMORY,"read_tool_result")
-            school_calls=any(c.get("function",{}).get("name") in school_private for m in messages[first:]
-                             for c in (m.get("tool_calls") or []))
-            if school_calls:
-                try:request.app.state.desktop_school_token(request,viewer)
-                except ApiError:
-                    # The tool's actual denial is safe; replace any earlier data once the grant is lost.
-                    school_ids={c["id"] for m in messages[first:] for c in m.get("tool_calls",[]) if c.get("function",{}).get("name") in school_private}
-                    for m in messages[first:]:
-                        if m.get("role")=="tool" and m.get("tool_call_id") in school_ids:
-                            value=json.loads(m["content"])
-                            if value.get("status") in ("error","needs_login","needs_mfa"):continue
-                            m["content"]=json.dumps(error_result("login_required","校园会话失效；不再使用之前的个人查询结果。"),ensure_ascii=False)
+        # Account-owned questions/answers and summaries survive login renewal.
+        # Only live campus observations require this same actual campus grant.
+        if viewer is not None and (not authorization or ctx.observation_scope(request,viewer,conversation_id)!=authorization):
+            previous_window=ctx.scoped_history(previous_window,authorization_valid=False)
+            school_ids={c["id"] for m in messages[first:] for c in m.get("tool_calls",())
+                        if c.get("function",{}).get("name") in ((*SCHOOL,"read_tool_result") if authorization else SCHOOL)}
+            for m in messages[first:]:
+                if m.get("role")=="tool" and m.get("tool_call_id") in school_ids:
+                    value=json.loads(m["content"])
+                    if value.get("status") in ("error","needs_login","needs_mfa"):continue
+                    m["content"]=json.dumps(error_result("login_required","校园授权失效或发生变化，此前个人查询结果不能作为当前数据。"),ensure_ascii=False)
         suffix=messages[first-2:]
         fitted=ctx.fit_native_request([*previous_window,*suffix],len(previous_window),options.get("tools") or (),
                  summarizer=summarizer,tool_choice=options.get("tool_choice","auto"),streaming=options.get("on_delta") is not None)

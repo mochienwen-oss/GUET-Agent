@@ -342,7 +342,7 @@ function createCampusClient({
     }
   }
 
-  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null,guestComposer=false,guestSession=null,form=null,binary=null,portalEvents=false}={}) {
+  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null,guestComposer=false,guestSession=null,form=null,binary=null,portalEvents=false,maxBody=MAX_BODY}={}) {
     ensureLive();
     if(controller.signal.aborted) fail("cancelled");
     if(new URL(endpoint).origin!==origin) fail("auth_unavailable");
@@ -454,7 +454,7 @@ function createCampusClient({
         }}finally{void reader.cancel().catch(()=>{});reader.releaseLock()}
       }
       if(binary){const mime=(resp.headers.get("content-type")||"").split(";")[0].trim();if(!binary.includes(mime)||!resp.body)fail("invalid_service_response");const parts=[];let total=0;for await(const chunk of resp.body){total+=chunk.length;if(total>16*1024*1024)fail("response_too_large");parts.push(chunk)}return {payload:Buffer.concat(parts),headers:resp.headers};}
-      const payload=stream?await readChatStream(resp,controller,stream,fail):await readBody(resp,controller,array,guestComposer?768*1024:MAX_BODY);
+      const payload=stream?await readChatStream(resp,controller,stream,fail):await readBody(resp,controller,array,guestComposer?768*1024:maxBody);
       return {payload,headers:resp.headers};
     } catch(error) {
       if(timedOut){offline=true;fail("timeout");}

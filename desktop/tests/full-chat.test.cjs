@@ -8,7 +8,7 @@ const origin="https://127.0.0.1:18443";
 const account="fixture-test";
 const token="2".repeat(64);
 function setup({model=true,hold=false,probe=false,advertisedProbe=false,live=false,advertisedLive=false,directSend=false,advertisedDirect=false,liveProvider="dashscope",expectedMode="synthetic-school",messages=[{id:51,role:"assistant",content:"reply",files:["ignored"]}],frames='data: {"content":"reply"}\r\n\r\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'}={}){
-  const calls=[];
+  const calls=[];let lateSse;
   const client=createCampusClient({serviceOrigin:origin,fullBackend:true,dashscopeProbe:probe,dashscopeLive:live,directSend,expectedMode,fetchImpl:async(url,init)=>{
     const path=new URL(url).pathname;
     calls.push({path,init});
@@ -24,7 +24,8 @@ function setup({model=true,hold=false,probe=false,advertisedProbe=false,live=fal
     if(path==="/api/chat"){
       if(hold)return new Response(new ReadableStream({start(c){
         c.enqueue(Buffer.from('data: {"content":"partial"}\n\n'));
-        init.signal.addEventListener("abort",()=>c.error(Error("aborted")),{once:true});
+        if(hold==="late")lateSse=()=>{c.enqueue(Buffer.from('data: {"content":"late text"}\n\ndata: {"message_id":51}\n\ndata: [DONE]\n\n'));c.close()};
+        else init.signal.addEventListener("abort",()=>c.error(Error("aborted")),{once:true});
       }}),{headers:{"content-type":"text/event-stream"}});
 
       const stream=new ReadableStream({start(c){for(const byte of Buffer.from(frames))c.enqueue(Uint8Array.of(byte));c.close();}});
@@ -36,7 +37,7 @@ function setup({model=true,hold=false,probe=false,advertisedProbe=false,live=fal
     const c=await client.challenge({username:account});
     await client.signIn({username:account,password:"synthetic-test-password",challenge_id:c.challenge_id});
   };
-  return {client,calls,login};
+  return {client,calls,login,lateSse:()=>lateSse?.()};
 }
 test("full backend uses original endpoints, private credentials and ephemeral renderer handles",async()=>{
   const f=setup(); await assert.rejects(f.client.conversationList({}),{code:"sign_in_required"});
@@ -313,4 +314,107 @@ test("signed-in history restores only exact assistant evidence answer highlights
   assert.deepEqual(restored.map(x=>x.answerHighlights),[undefined,[{start:1,end:2,text:String.fromCodePoint(0x20000)}],undefined,undefined]);
   assert.equal(restored[1].content,content);
   assert.equal(restored[1].regulationCards[0].text,content);
+});
+
+
+test("one native draft is shared by first chat and attachment creation; history/files/handles follow account and conversation",async()=>{
+  const users=new Map([["fixture-A",[]],["fixture-B",[]]]);
+  const accountsByToken=new Map(),calls=[];
+  const fixtureFile="1".repeat(32),fixtureUpload="2".repeat(32);
+  const fixedDraft="12ab0000-b123-42cd-8d12-00000000aa01";
+  const anotherDraft="12ab0000-b123-42cd-8d12-00000000aa02";
+  let loginSeq=0,nextId=100,release,started;
+  const creation=new Promise(r=>{release=r}),firstStarted=new Promise(r=>{started=r});
+  const card={title:"A policy",text:"Only A",heading_path:["Section"],highlights:[]};
+  let createCount=0;
+  const client=createCampusClient({serviceOrigin:origin,fullBackend:true,expectedMode:"synthetic-school",fetchImpl:async(url,init)=>{
+    const path=new URL(url).pathname;
+    if(path==="/api/desktop/health")return Response.json({status:"ok",service:"guet-full-desktop-v1",mode:"synthetic-school",rag:false,school_auth:true,schedule:true,model:true});
+    if(path==="/api/auth/school/challenge")return Response.json({challenge_id:"fixture",captcha_required:false,expires_in:120});
+    if(path==="/api/auth/school/login"){
+      const a=JSON.parse(init.body).username, tok=(++loginSeq).toString(16).padStart(64,"0");
+      accountsByToken.set(tok,a);
+      return Response.json({user:{role:"user",name:a},csrf_token:"a".repeat(64)},{headers:{"set-cookie":"sai_session="+tok+"; Secure; HttpOnly; Path=/; Max-Age=259200"}});
+    }
+    const a=accountsByToken.get(init.headers.cookie?.split("=")[1]);assert(users.has(a));calls.push({a,path,method:init.method});
+    const owned=users.get(a);
+    if(path==="/api/auth/logout")return Response.json({ok:true});
+    if(path==="/api/campus/memory")return Response.json({items:[{key:"answer_style",value:a==="fixture-A"?"brief":"detailed"}]});
+    if(path==="/api/conversations"&&init.method==="POST"){
+      const body=JSON.parse(init.body);assert(!Object.hasOwn(body,"draftId"));
+      const row={id:++nextId,title:body.title||"fixture",updated_at:"2026-01-01"};
+      owned.push(row);
+      if(++createCount===1){started();await creation}
+      return Response.json(row);
+    }
+    if(path==="/api/conversations")return Response.json(owned);
+    if(path==="/api/chat"){
+      const body=JSON.parse(init.body);assert(!Object.hasOwn(body,"draftId"));assert.equal(body.conversation_id,owned[0].id);
+      return new Response('data: {"content":"reply"}\n\ndata: {"message_id":51}\n\ndata: [DONE]\n\n',{headers:{"content-type":"text/event-stream"}});
+    }
+    const id=Number(path.match(/^\/api\/conversations\/(\d+)/)?.[1]);assert(owned.some(row=>row.id===id),"transport must never address another owner's row");
+    if(path.endsWith("/messages")){
+      const useFiles=a==="fixture-A"&&id===owned[0].id;
+      return Response.json(useFiles?[{id:50,role:"user",content:"question",files:[{file_id:fixtureUpload,role:"upload",filename:"input.csv"}]},
+        {id:51,role:"assistant",content:"reply",regulations_status:"ok",regulation_cards:[card],files:[{file_id:fixtureFile,role:"result",filename:"result.md"}]}]:
+        [{id:61,role:"assistant",content:"other history"}]);
+    }
+    if(path.endsWith("/download")){assert.equal(a,"fixture-A");assert.equal(id,owned[0].id);return new Response("saved result",{headers:{"content-type":"text/markdown"}})}
+    assert.fail("Unexpected "+path);
+  }});
+  const login=async(username)=>{const challenge=await client.challenge({username});
+    await client.signIn({username,password:"fixture-password",challenge_id:challenge.challenge_id})};
+  try{
+    await login("fixture-A");
+    const uploadScope=client.conversationCreate({title:"A",draftId:fixedDraft});
+    await firstStarted;
+    const events=[],send=client.request("chatStream",{text:"first",title:"A",draftId:fixedDraft,streamId:"unique-stream-001"},event=>events.push(event));
+    await new Promise(r=>setTimeout(r,10));assert.equal(createCount,1);
+    release();
+    const first=await uploadScope;assert.deepEqual(await send,{saved:true});
+    assert.equal(events[0].conversation.id,first.id);
+    assert.equal(createCount,1);
+    const second=await client.conversationCreate({title:"B",draftId:anotherDraft});assert.notEqual(first.id,second.id);
+    const [question,answer]=await client.conversationMessages({id:first.id});
+    const [other]=await client.conversationMessages({id:second.id});
+    assert.equal(question.files[0].name,"input.csv");assert.equal(answer.files[0].name,"result.md");assert(!JSON.stringify(answer.files).includes(fixtureFile));
+    assert.equal(other.files,undefined);assert.equal(answer.regulationCards[0].text,"Only A");
+    const result=answer.files[0];let hits=calls.length;
+    await assert.rejects(client.downloadArtifact({id:second.id,handle:result.handle}),{code:"access_denied"});assert.equal(calls.length,hits);
+    assert.equal(Buffer.from((await client.downloadArtifact({id:first.id,handle:result.handle})).bytes).toString(),"saved result");
+    assert.equal((await client.memoryList({})).items[0].value,"brief");
+    await client.signOut();await login("fixture-A");
+    await assert.rejects(client.conversationMessages({id:first.id}),{code:"access_denied"});
+    const [reminted]=await client.conversationList({});
+    assert.notEqual(reminted.id,first.id);const [,restored]=await client.conversationMessages({id:reminted.id});
+    assert.notEqual(restored.files[0].handle,result.handle);
+    await assert.rejects(client.downloadArtifact({id:reminted.id,handle:result.handle}),{code:"access_denied"});
+    assert.equal(Buffer.from((await client.downloadArtifact({id:reminted.id,handle:restored.files[0].handle})).bytes).toString(),"saved result");
+    assert.equal((await client.memoryList({})).items[0].value,"brief");
+    await client.signOut();await login("fixture-B");
+    assert.deepEqual(await client.conversationList({}),[]);
+    assert.equal((await client.memoryList({})).items[0].value,"detailed");
+    await assert.rejects(client.downloadArtifact({id:reminted.id,handle:restored.files[0].handle}),{code:"access_denied"});
+    const ownB=await client.conversationCreate({title:"B",draftId:fixedDraft});assert.notEqual(ownB.id,first.id);
+  }finally{release();client.dispose()}
+});
+
+test("late signed SSE after cancel never arrives in another conversation or re-login",async()=>{
+  const clientFixture=setup({hold:"late"});const {client}=clientFixture;await clientFixture.login();
+  try{
+    const [row]=await client.conversationList({});const seen=[];
+    let signal;const entered=new Promise(r=>{signal=r});
+    const pending=client.request("chatStream",{id:row.id,text:"first",streamId:"owner-stream-first"},e=>{seen.push(e);signal()});
+    await entered;
+    assert.deepEqual(client.cancelChatStream({streamId:"owner-stream-other"}),{cancelled:false});
+    await assert.rejects(client.request("chatStream",{id:row.id,text:"second",streamId:"owner-stream-other"},()=>{}),{code:"invalid_input"});
+    const stopped=assert.rejects(pending,{code:"cancelled"});
+    await client.signOut();
+    clientFixture.lateSse(); // The synthetic transport deliberately ignores AbortSignal.
+    await stopped;
+    assert.deepEqual(seen.map(e=>e.streamId),["owner-stream-first"]);
+    await clientFixture.login();
+    const [reopened]=await client.conversationList({});assert.notEqual(row.id,reopened.id);
+    await assert.rejects(client.conversationMessages({id:row.id}),{code:"access_denied"});
+  }finally{client.dispose()}
 });

@@ -11,7 +11,6 @@ _REQUIRED_BY_OPERATION = {
         "values": ({"minItems": 1}, "要统计的数值列"),
     },
     "weighted": {"weights": ({"minProperties": 1}, "列名与权重")},
-    "duplicates": {"id_column": ({"type": "string", "minLength": 1}, "用于查重的列")},
 }
 
 
@@ -42,7 +41,7 @@ class ComputeArgs(BaseModel):
     file_id: str = Field(description="要处理的会话内文件标识")
     operation: Literal["group_stats", "weighted", "missing", "duplicates"] = Field(
         description="group_stats 需 group_by 和 values；weighted 需 weights；"
-                    "duplicates 需 id_column；missing 无需额外参数。",
+                    "duplicates 不指定 id_column 时整行查重，指定时按列查重；missing 无需额外参数。",
     )
     sheet: str | None = Field(default=None, description=_SHEET_DESCRIPTION)
     group_by: list[str] = Field(default_factory=list, validate_default=True,
@@ -51,10 +50,10 @@ class ComputeArgs(BaseModel):
                               description="要统计的数值列名；group_stats 至少填一列。")
     weights: dict[str, float] = Field(default_factory=dict, validate_default=True,
                                       description="weighted 必填：{列名: 权重}，权重之和需为 1（容差 1e-6）。")
-    id_column: str | None = Field(default=None, validate_default=True,
-                                  description="duplicates 必填：用于查重的列名，例如学号。")
+    id_column: str | None = Field(default=None, min_length=1,
+                                  description="duplicates 可选：指定列名则按列查重，不填则整行查重。")
 
-    @field_validator("group_by", "values", "weights", "id_column")
+    @field_validator("group_by", "values", "weights")
     @classmethod
     def require_operation_field(cls, value, info: ValidationInfo):
         operation = info.data.get("operation")

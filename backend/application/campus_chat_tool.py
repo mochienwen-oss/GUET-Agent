@@ -135,7 +135,7 @@ def _text(value, maximum):
     return ''.join(ch for ch in value if category(ch)[0] != 'C' and category(ch) not in {'Zl','Zp'}).strip()[:maximum] if isinstance(value,str) else ''
 
 
-def _card(response, query, synthetic):
+def _card(response, query, synthetic, *, complete=False):
     if not isinstance(response, dict) or not isinstance(response.get('summary'), dict):
         raise ApiError(502, 'campus_tool_unavailable')
     summary = response['summary']
@@ -147,14 +147,15 @@ def _card(response, query, synthetic):
             or any(not isinstance(item,str) or not re.fullmatch(r'(?:[1-9]|1[0-2])',item) for item in units)):
         raise ApiError(502, 'campus_tool_unavailable')
     groups = []
-    for group in entries[:30]:
+    # Legacy presentation may be bounded; native observations must contain the full result.
+    for group in (entries if complete else entries[:30]):
         if not isinstance(group, dict) or not isinstance(group.get('rooms'), list):
             raise ApiError(502, 'campus_tool_unavailable')
         title = _text(group.get('name'), 120)
         if not title:
             continue
         rooms = []
-        for room in group['rooms'][:40]:
+        for room in (group['rooms'] if complete else group['rooms'][:40]):
             if not isinstance(room,dict):
                 continue
             code, label = _text(room.get('code'),100), _text(room.get('name'),120)
@@ -165,7 +166,8 @@ def _card(response, query, synthetic):
                           'seats':max(0,min(10000,seats)) if type(seats) is int else 0,
                           'remark':_text(room.get('remark'),200)})
         groups.append({'name':title,'rooms':rooms})
-    if sum(len(row['rooms']) for row in groups) > total:
+    returned = sum(len(row['rooms']) for row in groups)
+    if returned > total or (complete and returned != total):
         raise ApiError(502, 'campus_tool_unavailable')
     return {'date':query.date.isoformat(),'units':units,'summary':{'total':total,'buildings':groups},
             'source':'synthetic' if synthetic else 'server',

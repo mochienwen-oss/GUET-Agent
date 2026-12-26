@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import CampusTableTools from './CampusTableTools.vue'
+import { createConversationRequests } from './conversation-request-scope'
+import { mergeLatestHistory, overlapsHistory, prependHistory, type PagedHistory } from './conversation-history'
 import CampusDesktopSettings from './CampusDesktopSettings.vue'
 import CampusContextMeter from './CampusContextMeter.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -27,10 +29,12 @@ import type { ContextUsage } from './runtime'
 type ChatReply = { kind:'message'; text:string; simulation:boolean }
   | { kind:'tool'; tool:'empty_classroom'; text:string; simulation:boolean; result:CampusResult }
   | { kind:'regulation'; text:string; simulation:boolean; cards:RegulationCard[]; status:RegulationsStatus; highlights?:AnswerHighlight[] }
-type ChatTurn = { id:number; question:string; reply?:ChatReply; error?:string; retryId?:string; retryable?:boolean; statusText?:string }
+type FileLink = {handle:string;name:string}
+type ChatTurn = { id:number; question:string; userHandle?:string; assistantHandle?:string; attachments?:FileLink[]; files?:FileLink[]; reply?:ChatReply; error?:string; retryId?:string; retryable?:boolean; statusText?:string }
 type SavedConversation = { id:string; title:string; updatedAt:string }
-type SavedMessage = { id:string; role:'user'|'assistant'; content:string; campusResult?:CampusResult; regulationCards?:RegulationCard[]; regulationsStatus?:RegulationsStatus; answerHighlights?:AnswerHighlight[] }
-type Session = { guestSessionId?:string; serverId?:string; attached?:{name:string;handle:string}; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[]; contextUsage?:ContextUsage }
+type SavedMessage = { id:string; role:'user'|'assistant'; content:string; files?:FileLink[]; campusResult?:CampusResult; regulationCards?:RegulationCard[]; regulationsStatus?:RegulationsStatus; answerHighlights?:AnswerHighlight[] }
+type SavedPage = PagedHistory<SavedMessage> & {conversation:SavedConversation}
+type Session = { draftId:string; titleRevision:number; history?:PagedHistory<SavedMessage>; guestSessionId?:string; serverId?:string; attached?:{name:string;handle:string}; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[]; contextUsage?:ContextUsage }
 
 const router=useRouter(), route=useRoute()
 const loginOpen=computed(()=>route.name==='campus-login')
@@ -59,12 +63,12 @@ const accountBusy=ref(false)
 const accountError=ref('')
 const accountNotice=computed(()=>{
   if(access.value!=='guest')return ''
-  if(campusLoginReason.value==='expired')return '校园登录已失效，已清空校内会话。'
+  if(campusLoginReason.value==='expired')return '校园登录已失效，重新登录后可查看原会话。'
   if(campusLoginReason.value==='logout')return '已退出校园账号。'
   return ''
 })
 let nextSession=1, nextTurn=1
-const create = (): Session => ({ id: nextSession++, title: '新建会话', pinned: false, draft:'',turns:[] })
+const create = (): Session => ({ id: nextSession++, draftId:crypto.randomUUID(), titleRevision:0, title: '新建会话', pinned: false, draft:'',turns:[] })
 const sessions=ref<Session[]>([create()])
 const selected=ref(sessions.value[0]!.id)
 const showAll=ref(false), renameItem=ref<number>(), renameDraft=ref(''), removeItem=ref<number>()
@@ -122,8 +126,10 @@ const historyError=ref('')
 const historyBusy=ref(0)
 const stopPending=ref(false)
 let loadedEpoch=-1
-type ChatRun = {streamId:string; epoch:number; owner:number; turn:number;received:boolean;guest?:true;guestFinal?:GuestReply;done?:true}
+type ChatRun = {streamId:string; epoch:number; owner:number; turn:number;received:boolean;titleRevision?:number;guest?:true;guestFinal?:GuestReply;done?:true}
 const runRef=shallowRef<ChatRun>()
+const conversationRequests=createConversationRequests((owner,epoch)=>
+  mounted&&epoch===campusEpoch.value?sessions.value.find(item=>item.id===owner):undefined)
 function finalizeGuest(run:ChatRun, turn:ChatTurn, reply:GuestReply) {
   if(run.done||runRef.value!==run||!mounted||run.epoch!==campusEpoch.value||
      access.value!=='guest'||turn.id!==run.turn||typeof reply?.text!=='string')return
@@ -153,21 +159,22 @@ async function loadList() {
   }
 }
 
-async function loadSaved(owner:number, serverId:string) {
-  const epoch=campusEpoch.value
-  const messages=await campusRequest<SavedMessage[]>('conversationMessages',{id:serverId})
-  if(!mounted||epoch!==campusEpoch.value)return
-  const session=sessions.value.find(item=>item.id===owner&&item.serverId===serverId)
-  if(!session)return
+function restoreTurns(session:Session,messages:SavedMessage[]) {
+  const oldUsers=new Map(session.turns.filter(turn=>turn.userHandle).map(turn=>[turn.userHandle,turn.id]))
+  const oldAssistants=new Map(session.turns.filter(turn=>turn.assistantHandle).map(turn=>[turn.assistantHandle,turn.id]))
   const turns:ChatTurn[]=[]
   for(const msg of messages) {
     if(msg.role==='user') {
-      turns.push({id:nextTurn++,question:msg.content,retryId:msg.id,retryable:true})
+      turns.push({id:oldUsers.get(msg.id)??nextTurn++,question:msg.content,userHandle:msg.id,attachments:msg.files,retryId:msg.id})
       continue
     }
-    const previous=turns[turns.length-1]
-    if(!previous||previous.reply)continue
+    let previous=turns[turns.length-1]
+    // A byte-bounded page may start with an assistant message. Keep its
+    // complete text/cards/files visible; an earlier page will supply the question.
+    if(!previous||previous.reply){previous={id:oldAssistants.get(msg.id)??nextTurn++,question:''};turns.push(previous)}
     previous.retryId=msg.id
+    previous.assistantHandle=msg.id
+    previous.files=msg.files
     const simulation=serviceMode.value==='synthetic-school'&&!dashscopeProbe.value&&!dashscopeLive.value
     previous.reply=msg.campusResult
       ?{kind:'tool',tool:'empty_classroom',text:msg.content,simulation,result:msg.campusResult}
@@ -175,9 +182,56 @@ async function loadSaved(owner:number, serverId:string) {
         ?{kind:'regulation',text:msg.content,simulation,cards:msg.regulationCards,status:msg.regulationsStatus,highlights:msg.answerHighlights}
         :{kind:'message',text:msg.content,simulation}
   }
-  for(const turn of turns.slice(0,-1))turn.retryable=false
+  if(turns.length)turns[turns.length-1]!.retryable=true
   session.turns=turns
-  scrollToReply()
+}
+
+async function loadSaved(owner:number, serverId:string, before?:string) {
+  const epoch=campusEpoch.value
+  const isCurrent=conversationRequests.read(owner,epoch,serverId)
+  const session=sessions.value.find(item=>item.id===owner&&item.serverId===serverId)
+  if(!session)return
+  const revision=session.titleRevision,prior=session.history
+  const read=(cursor?:string)=>campusRequest<SavedPage>('conversationMessages',{id:serverId,limit:50,...(cursor?{before:cursor}:{})})
+  const latest=await read(before)
+  if(!isCurrent())return
+  let page:PagedHistory<SavedMessage>=latest
+  if(before){
+    if(!prior||prior.nextBefore!==before||session.history!==prior)return
+    session.history=prependHistory(prior,page)
+  }else{
+    // A normal send adds at most two rows. If a large answer occupies a
+    // whole page, bridge only those newly committed rows, not the whole log.
+    for(let n=0;n<2&&prior?.messages.length&&page.hasMore&&page.nextBefore&&!overlapsHistory(prior,page);n++){
+      const earlier=await read(page.nextBefore)
+      if(!isCurrent())return
+      page=prependHistory(page,earlier)
+    }
+    session.history=mergeLatestHistory(prior,page)
+  }
+  if(revision===session.titleRevision)session.title=latest.conversation.title
+  restoreTurns(session,session.history.messages)
+  if(!before&&selected.value===owner)scrollToReply()
+}
+
+async function loadEarlier(){
+  const session=chatSession.value,epoch=campusEpoch.value,pane=log.value
+  if(!pane||!session?.serverId||!session.history?.hasMore||!session.history.nextBefore||
+      historyBusy.value||activeTurn.value!==undefined)return
+  const owner=session.id,before=session.history.nextBefore,oldHeight=pane.scrollHeight,oldTop=pane.scrollTop
+  historyBusy.value++
+  try{
+    await loadSaved(owner,session.serverId,before)
+    await nextTick()
+    if(mounted&&campusEpoch.value===epoch&&selected.value===owner&&log.value===pane)
+      pane.scrollTop=oldTop+Math.max(0,pane.scrollHeight-oldHeight)
+  }catch{
+    if(mounted&&campusEpoch.value===epoch&&selected.value===owner)historyError.value='暂时无法加载更早的会话记录。'
+  }finally{if(campusEpoch.value===epoch)historyBusy.value--}
+}
+function onHistoryScroll(){
+  if(log.value&&log.value.scrollTop<24&&!historyBusy.value&&activeTurn.value===undefined&&
+      log.value.scrollHeight>log.value.clientHeight)void loadEarlier()
 }
 
 async function stopChat() {
@@ -195,7 +249,7 @@ const prompt=computed({
 })
 const composerHint=computed(()=>{
   if(guestChatReady.value)return campusStatus.value.guestCloudInterpretation===true
-    ? '游客可直接查公开校规。解读只发本条公开问题和最多三条公开原文给百炼；查个人事务才需登录。'
+    ? '游客可查公开校规，云端模型使用当前游客会话；个人校园业务需登录。'
     : '游客可查公开校规，个人校园业务需登录。'
   if(dashscopeProbe.value)return probeSent.value?'已提交单次测试，不会重试。':('仅可发送「'+probeSentence+'」，将调用百炼一次。')
   if(canChat.value)return ''
@@ -270,8 +324,8 @@ async function selectChat(item: Session) {
   if(item.serverId&&runRef.value?.owner!==item.id) {
     historyBusy.value++
     const epoch=campusEpoch.value
-    try {await loadSaved(item.id,item.serverId);if(epoch===campusEpoch.value)historyError.value=''}
-    catch {if(epoch===campusEpoch.value)historyError.value='暂时无法读取会话记录。'}
+    try {await loadSaved(item.id,item.serverId);if(epoch===campusEpoch.value&&selected.value===item.id)historyError.value=''}
+    catch {if(epoch===campusEpoch.value&&selected.value===item.id)historyError.value='暂时无法读取会话记录。'}
     finally {if(epoch===campusEpoch.value)historyBusy.value--}
   }
 }
@@ -279,12 +333,13 @@ function resetSessionScope() {
   const run=runRef.value
   if(run?.guest)void campusRequest('cancelGuestChatStream',{streamId:run.streamId}).catch(()=>{})
   clearConsent()
+  conversationRequests.reset()
   const item=create()
   sessions.value=[item]
   selected.value=item.id
   showAll.value=false;renameItem.value=undefined;renameDraft.value='';removeItem.value=undefined
   activeTurn.value=undefined;inboxReauth.value=undefined
-  runRef.value=undefined;stopPending.value=false;historyBusy.value=0;historyError.value='';loadedEpoch=-1
+  runRef.value=undefined;stopPending.value=false;historyBusy.value=0;historyError.value='';actionFeedback.value='';loadedEpoch=-1
 }
 function chatError(error:unknown) {
   const code=error instanceof CampusRequestError?error.code:'client_unavailable'
@@ -328,7 +383,7 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
   } else if(approved)return
   if(dashscopeProbe.value)probeSent.value=true
   historyError.value=''
-  const owner=session.id, id=nextTurn++, epoch=campusEpoch.value
+  const owner=session.id, id=nextTurn++, epoch=campusEpoch.value, selectedAttachment=session.attached
   playDesktopMotion(document.getElementById('campus-chat-send-motion'),[
     {translate:'0 0',scale:'1',opacity:1},
     {translate:'-3px 3px',scale:'.88',opacity:1,offset:.19},
@@ -338,8 +393,8 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
   ],360,'chat-send')
   session.draft=''
   session.contextUsage=undefined
-  if(!dashscopeLive.value&&!session.turns.length&&session.title==='新建会话')session.title=text.replace(/\s+/g,' ').slice(0,30)
-  session.turns.push({id,question:text})
+  if((guest||!usesFull.value)&&!session.turns.length&&session.title==='新建会话')session.title=text.replace(/\s+/g,' ').slice(0,30)
+  session.turns.push({id,question:text,...(selectedAttachment?{attachments:[selectedAttachment]}:{})})
   activeTurn.value=id;scrollToReply()
   void nextTick(()=>{
     if(!mounted||epoch!==campusEpoch.value||!chatOpen.value||chatSession.value?.id!==owner)return
@@ -370,7 +425,7 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
       return
     }
     if(usesFull.value) {
-      await runFull(owner,id,session.serverId,{text,title:session.title,fileHandles:session.attached?[session.attached.handle]:undefined,outboundConsent:approved?true:undefined,intentional:dashscopeDirect.value})
+      await runFull(owner,id,session.serverId,{text,title:session.title,draftId:session.draftId,fileHandles:selectedAttachment?[selectedAttachment.handle]:undefined,outboundConsent:approved?true:undefined,intentional:dashscopeDirect.value})
       return
     }
     const reply=await campusRequest<ChatReply>('chatTurn',{text})
@@ -384,12 +439,14 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
     if(selected.value===owner)scrollToReply()
   }
 }
-async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string;fileHandles?:string[];outboundConsent?:true;intentional?:boolean}|{retryId:string}) {
-  const run={streamId:crypto.randomUUID(),epoch:campusEpoch.value,owner,turn:turnId,received:false}
+async function runFull(owner:number, turnId:number, serverId:string|undefined, request:{text:string;title:string;draftId:string;fileHandles?:string[];outboundConsent?:true;intentional?:boolean}|{retryId:string}) {
+  const initial=sessions.value.find(item=>item.id===owner)
+  const priorIds=new Set(initial?.history?.messages.map(msg=>msg.id))
+  const run:ChatRun={streamId:crypto.randomUUID(),epoch:campusEpoch.value,owner,turn:turnId,received:false,titleRevision:initial?.titleRevision}
   runRef.value=run
   let failure:unknown
   const body='retryId' in request?{id:serverId,retryId:request.retryId}
-    :serverId?{id:serverId,text:request.text,...(request.fileHandles?{fileHandles:request.fileHandles}:{})}:{text:request.text,title:request.title}
+    :serverId?{id:serverId,text:request.text,...(request.fileHandles?{fileHandles:request.fileHandles}:{})} :{text:request.text,title:request.title,draftId:request.draftId}
   try {await campusRequest('retryId' in request?'regenerateAnswer':'intentional' in request&&request.intentional?'chatIntentionalSend':'chatStream',{streamId:run.streamId,...body,
     ...('outboundConsent' in request&&request.outboundConsent===true?{outboundConsent:true}:{})})}
   catch(error) {failure=error}
@@ -402,36 +459,51 @@ async function runFull(owner:number, turnId:number, serverId:string|undefined, r
         const optimistic=session.turns.find(turn=>turn.id===turnId)
         try {
           const serverConversation=session.serverId
-          const submittedOrdinal=session.turns.findIndex(turn=>turn.id===turnId)
           if(serverConversation)await loadSaved(owner,serverConversation)
           else if(failure)session.turns=session.turns.filter(turn=>turn.id!==turnId)
-          if(!failure&&dashscopeLive.value&&run.epoch===campusEpoch.value&&session.title==='新建会话'&&'text' in request)
-            session.title=request.text.replace(/\s+/g,' ').slice(0,30)
           if(failure&&run.epoch===campusEpoch.value) {
-            historyError.value=failure instanceof CampusRequestError&&failure.code==='cancelled'?'已停止回复。':chatError(failure)
-            if(optimistic&&(!serverConversation||session.turns.length<=submittedOrdinal)&&'text' in request&&!session.draft)
+            if(selected.value===owner)historyError.value=failure instanceof CampusRequestError&&failure.code==='cancelled'?'已停止回复。':chatError(failure)
+            if(optimistic&&'text' in request&&!session.draft&&!session.history?.messages.some(msg=>msg.role==='user'&&!priorIds.has(msg.id)&&msg.content===request.text))
               session.draft=request.text
           }
         } catch {
-          if(run.epoch===campusEpoch.value)historyError.value='暂时无法同步会话记录。'
+          if(run.epoch===campusEpoch.value&&selected.value===owner)historyError.value='暂时无法同步会话记录。'
         }
       }
     }
   }
 }
 
-async function ensureConversation(){const session=chatSession.value,epoch=campusEpoch.value
-  if(!session||access.value!=='authenticated')throw Error('sign_in_required')
-  if(session.serverId)return session.serverId
-  const r=await campusRequest<SavedConversation>('conversationCreate',{title:session.title})
-  if(chatSession.value!==session||epoch!==campusEpoch.value)throw Error('cancelled')
-  session.serverId=r.id;return r.id
+function ensureConversation(owner:number){
+  if(access.value!=='authenticated')return Promise.reject(Error('sign_in_required'))
+  return conversationRequests.ensure(owner,campusEpoch.value,session=>
+    campusRequest<SavedConversation>('conversationCreate',{title:session.title,draftId:session.draftId}))
+}
+function attachToSession(owner:number,epoch:number,file:{handle:string;name:string}|undefined) {
+  if(epoch!==campusEpoch.value)return
+  const session=sessions.value.find(item=>item.id===owner)
+  if(session)session.attached=file
 }
 const actionFeedback=ref('')
-async function messageAction(turn:ChatTurn,format:'md'|'docx'|'copy'){if(!turn.reply)return
-  try{if(format==='copy'){await campusRequest('copyReply',{text:turn.reply.text});actionFeedback.value='已复制'}
-      else{const status=await campusRequest<{saved:boolean}>('exportAnswer',{id:chatSession.value?.serverId,handle:turn.retryId,format});actionFeedback.value=status.saved?'已保存文件':'已取消保存'}}
-  catch{actionFeedback.value='操作未完成，请重试。'}
+function feedbackFor(owner:number,epoch:number,message:string){
+  if(mounted&&selected.value===owner&&campusEpoch.value===epoch)actionFeedback.value=message
+}
+async function messageAction(turn:ChatTurn,format:'md'|'docx'|'copy'){
+  const session=chatSession.value,epoch=campusEpoch.value
+  if(!turn.reply||!session?.turns.some(item=>item.id===turn.id))return
+  try{
+    if(format==='copy'){await campusRequest('copyReply',{text:turn.reply.text});feedbackFor(session.id,epoch,'已复制')}
+    else{const status=await campusRequest<{saved:boolean}>('exportAnswer',{id:session.serverId,handle:turn.retryId,format});feedbackFor(session.id,epoch,status.saved?'已保存文件':'已取消保存')}
+  }catch{feedbackFor(session.id,epoch,'操作未完成，请重试。')}
+}
+async function downloadChatFile(turn:ChatTurn,file:FileLink){
+  const session=chatSession.value,epoch=campusEpoch.value
+  if(!session?.serverId||!session.turns.some(item=>item.id===turn.id)||
+      ![...(turn.attachments??[]),...(turn.files??[])].some(item=>item.handle===file.handle))return
+  try{
+    const status=await campusRequest<{saved:boolean}>('downloadArtifact',{id:session.serverId,handle:file.handle})
+    feedbackFor(session.id,epoch,status.saved?'已保存文件':'已取消保存')
+  }catch{feedbackFor(session.id,epoch,'文件未能保存，请重试。')}
 }
 async function retryTurn(turn:ChatTurn) {
   const session=chatSession.value
@@ -451,34 +523,42 @@ function composerKey(event:KeyboardEvent){
     event.preventDefault();if(!event.repeat)void sendTurn(undefined,event)
   }
 }
-watch(selected,scrollToReply)
+watch(selected,()=>{actionFeedback.value='';scrollToReply()})
 function togglePin(item: Session) { item.pinned=!item.pinned }
-function startRename(item:Session) {renameItem.value=item.id;renameDraft.value=item.title}
+function startRename(item:Session) {if(!item.serverId&&(runRef.value?.owner===item.id||conversationRequests.isCreating(item.id)))return;renameItem.value=item.id;renameDraft.value=item.title}
 function cancelRename() {renameItem.value=undefined;renameDraft.value=''}
 async function confirmRename() {
   const item=sessions.value.find(session=>session.id===renameItem.value)
   const title=renameDraft.value.trim()
   if(!item||!title)return
-  const epoch=campusEpoch.value
+  if(!item.serverId&&(runRef.value?.owner===item.id||conversationRequests.isCreating(item.id)))return
+  const epoch=campusEpoch.value,revision=++item.titleRevision
   try {
-    if(item.serverId)await campusRequest('conversationRename',{id:item.serverId,title:title.slice(0,80)})
-    if(epoch===campusEpoch.value){item.title=title.slice(0,80);cancelRename();historyError.value=''}
-  } catch {if(epoch===campusEpoch.value)historyError.value='暂时无法重命名会话。'}
+    const saved=item.serverId?await campusRequest<SavedConversation>('conversationRename',{id:item.serverId,title:title.slice(0,80)}):undefined
+    if(epoch===campusEpoch.value&&item.titleRevision===revision){item.title=saved?.title??title.slice(0,80);cancelRename();historyError.value=''}
+  } catch {if(epoch===campusEpoch.value&&item.titleRevision===revision)historyError.value='暂时无法重命名会话。'}
 }
 async function confirmRemove() {
   const id=removeItem.value
   if(id===undefined||activeTurn.value!==undefined)return
   const epoch=campusEpoch.value
   const saved=sessions.value.find(item=>item.id===id)?.serverId
+  let cleanupComplete=true
   try {
-    if(saved)await campusRequest('conversationDelete',{id:saved})
+    if(saved){const result=await campusRequest<{ok:true;cleanupComplete?:boolean}>('conversationDelete',{id:saved});cleanupComplete=result.cleanupComplete!==false}
   } catch {if(epoch===campusEpoch.value)historyError.value='暂时无法删除会话。';return}
   if(epoch!==campusEpoch.value)return
   historyError.value=''
   sessions.value=sessions.value.filter(item=>item.id!==id)
   if(!sessions.value.length)sessions.value=[create()]
-  if(selected.value===id)selected.value=sessions.value[0]!.id
   removeItem.value=undefined
+  if(selected.value===id){
+    const next=sessions.value[0]!
+    selected.value=next.id
+    if(next.serverId&&!next.history)await selectChat(next)
+  }
+  if(epoch!==campusEpoch.value)return
+  if(!cleanupComplete)historyError.value='会话已删除，部分本地文件暂未清理。'
   if(chatOpen.value)void focusMainContent()
 }
 async function becomeGuest(reason:'logout'|'expired') {
@@ -551,7 +631,8 @@ onMounted(()=>{
     const session=sessions.value.find(item=>item.id===run.owner)
     if(!session)return
     if(event.kind==='conversation') {
-      if(!session.serverId){session.serverId=event.conversation.id;session.title=event.conversation.title}
+      if(!session.serverId)session.serverId=event.conversation.id
+      if(session.serverId===event.conversation.id&&run.titleRevision===session.titleRevision)session.title=event.conversation.title
       return
     }
     const turn=session.turns.find(item=>item.id===run.turn)
@@ -717,14 +798,17 @@ onBeforeUnmount(()=>{
       </div>
 
       <div v-show="chatOpen" class="campus-chat-workspace" :inert="!chatOpen">
-        <div ref="log" class="campus-chat-log" role="log" aria-label="校园问答记录" aria-live="polite" aria-relevant="additions text">
+        <div ref="log" class="campus-chat-log" role="log" @scroll.passive="onHistoryScroll" aria-label="校园问答记录" aria-live="polite" aria-relevant="additions text">
           <div v-if="chatLayout==='empty'" class="campus-chat-welcome">
             <BrandLogo :size="38" />
             <h2>向桂电校园提问</h2>
           </div>
           <div v-else class="campus-chat-thread">
+            <div v-if="chatSession?.history?.hasMore" class="campus-turn-actions">
+              <button type="button" :disabled="historyBusy>0||activeTurn!==undefined" @click="loadEarlier">加载更早记录</button>
+            </div>
             <article v-for="turn in chatSession?.turns" :key="turn.id" class="campus-chat-turn" :aria-busy="activeTurn===turn.id">
-              <p class="campus-chat-question" :data-desktop-motion-message="turn.id">{{turn.question}}</p>
+              <p v-if="turn.question" class="campus-chat-question" :data-desktop-motion-message="turn.id">{{turn.question}}</p>
               <div v-if="turn.reply" class="campus-chat-reply">
                 <span class="sr-only">{{dashscopeProbe?'百炼测试回复':turn.reply.simulation?'模拟回复':'校园回复'}}</span>
                 <CampusRankedReply v-if="turn.reply.kind==='regulation' && turn.reply.cards.some(card=>card.rank_group==='primary')"
@@ -740,10 +824,13 @@ onBeforeUnmount(()=>{
               </div>
               <p v-else-if="turn.error" class="campus-chat-response-error" role="alert">{{turn.error}}</p>
               <p v-else-if="activeTurn===turn.id" class="campus-chat-response-note" role="status">{{turn.statusText||'正在回复…'}}</p>
-              <div v-if="activeTurn!==turn.id && (turn.reply||turn.retryable)" class="campus-turn-actions">
+              <div v-if="activeTurn!==turn.id && (turn.reply||turn.retryable||turn.attachments?.length)" class="campus-turn-actions">
                 <button v-if="turn.reply?.text" type="button" @click="messageAction(turn,'copy')">复制</button>
                 <template v-if="access==='authenticated' && chatSession?.serverId && turn.reply && turn.retryId">
                   <button type="button" @click="messageAction(turn,'md')">Markdown</button><button type="button" @click="messageAction(turn,'docx')">Word</button>
+                </template>
+                <template v-if="access==='authenticated' && chatSession?.serverId">
+                  <button v-for="file in [...(turn.attachments??[]),...(turn.files??[])]" :key="file.handle" type="button" @click="downloadChatFile(turn,file)">{{file.name}}</button>
                 </template>
                 <button v-if="turn.retryable&&canChat&&!dashscopeProbe" type="button" :data-retry-id="turn.retryId" :disabled="activeTurn!==undefined||historyBusy>0" @click="retryTurn(turn)">重新生成</button>
               </div>
@@ -759,7 +846,7 @@ onBeforeUnmount(()=>{
                 placeholder=" " :disabled="!canChat" :aria-describedby="dashscopeDirect?'campus-direct-send-note':composerHint?'campus-chat-composer-hint':undefined" @keydown="composerKey" />
               <label for="campus-chat-question" class="campus-chat-field-label">输入问题</label>
             </div>
-            <CampusTableTools v-if="access==='authenticated'&&usesFull&&chatSession" :key="chatSession.id" :conversation="chatSession.serverId" :attached="chatSession.attached" :ensure-conversation="ensureConversation" @attached="f=>{if(chatSession)chatSession.attached=f}" />
+            <CampusTableTools v-if="access==='authenticated'&&usesFull&&chatSession" :key="chatSession.id" :owner="chatSession.id" :conversation="chatSession.serverId" :attached="chatSession.attached" :ensure-conversation="ensureConversation" @attached="attachToSession" />
             <div class="campus-chat-composer-actions">
               <span v-if="prompt.length">{{prompt.length}} / 400</span>
               <div class="campus-chat-composer-command">

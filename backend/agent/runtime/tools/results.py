@@ -42,7 +42,7 @@ def _purge_expired(directory: Path) -> None:
         pass
 
 
-def externalize(result, *, user_id, conversation_id, tool='', threshold=None):
+def externalize(result, *, user_id, conversation_id, tool='', threshold=None, observation_scope=None):
     """把过大的工具结果写入磁盘并换成占位（任务 D：按**整条消息**计费）。
 
     此前只对 ``data`` 计长，``sources``（含证据正文）永不参与 —— 大结果可以
@@ -67,6 +67,7 @@ def externalize(result, *, user_id, conversation_id, tool='', threshold=None):
     ref = os.urandom(16).hex()
     envelope = {'user_id': int(user_id), 'conversation_id': int(conversation_id),
                 'created_at': int(time.time()), 'tool': tool, 'text': text}
+    if observation_scope is not None:envelope['observation_scope']=observation_scope
     directory = _directory(user_id, conversation_id)
     _purge_expired(directory)
     target = directory / (ref + '.json')
@@ -94,7 +95,7 @@ def externalize(result, *, user_id, conversation_id, tool='', threshold=None):
     return copied
 
 
-def read(runtime_context, ref, offset=0, limit=4000):
+def read(runtime_context, ref, offset=0, limit=4000, *, restricted_tools=()):
     """按字符分页读取；跨用户/跨会话一律按不存在处理。"""
     ref = (ref or '').strip()
     if not _REF.match(ref):
@@ -114,6 +115,16 @@ def read(runtime_context, ref, offset=0, limit=4000):
             or envelope.get('conversation_id') != int(conversation_id)):
         return {'status': 'error', 'error': {'code': 'not_found', 'detail': '结果不存在或已过期'}}
 
+    # Scoped campus reads require their original live authorization and
+    # the existing ten-minute observation freshness; old unlabelled private
+    # blobs remain stored but cannot be reintroduced as current data.
+    if envelope.get('tool') in restricted_tools or envelope.get('observation_scope'):
+        from time import time
+        grant=getattr(runtime_context,'observation_scope',None)
+        if (not grant or grant!=envelope.get('observation_scope')
+                or not isinstance(envelope.get('created_at'),int)
+                or time()>=envelope['created_at']+600):
+            return {'status':'error','error':{'code':'observation_expired','detail':'校园查询授权或结果已过期，请重新查询。'}}
     text = str(envelope.get('text') or '')
     offset = max(0, int(offset or 0))
     limit = min(8000, max(200, int(limit or 4000)))
@@ -124,18 +135,27 @@ def read(runtime_context, ref, offset=0, limit=4000):
         'total_chars': len(text), 'truncated': next_offset < len(text)}}
 
 
-def drop_conversation(conversation_id, user_id=None) -> None:
-    """删除某会话的外置结果；失败不影响主流程。"""
+def drop_conversation(conversation_id, user_id=None) -> bool:
+    """Delete only the authenticated owner's committed conversation result folder."""
+    if user_id is None:return False
     try:
-        if user_id is not None:
-            roots = [ROOT / str(int(user_id)) / str(int(conversation_id))]
-        else:
-            roots = list(ROOT.glob('*/%d' % int(conversation_id)))
-        for root in roots:
-            if not root.is_dir():
-                continue
-            for item in root.iterdir():
-                item.unlink(missing_ok=True)
-            root.rmdir()
-    except OSError:
-        pass
+        root=ROOT.resolve()
+        folder=root/str(int(user_id))/str(int(conversation_id))
+        if folder.resolve()!=folder or folder.is_symlink():return False
+        if not folder.exists():return True
+        if not folder.is_dir():return False
+        complete=True
+        for item in folder.iterdir():
+            if item.is_symlink() or item.resolve().parent!=folder or not item.is_file():
+                complete=False;continue
+            try:item.unlink(missing_ok=True)
+            except OSError:
+                time.sleep(.05)
+                try:
+                    if folder.resolve()!=folder or item.is_symlink() or item.resolve().parent!=folder:
+                        complete=False;continue
+                    item.unlink(missing_ok=True)
+                except OSError:complete=False
+        if complete:folder.rmdir()
+        return complete
+    except (OSError,ValueError,RuntimeError):return False
