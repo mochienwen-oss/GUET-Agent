@@ -1,6 +1,6 @@
 """User-edited campus settings, not credentials, access grants or inferred profile facts."""
 from fastapi import Depends, Request
-from campus.schemas import Change, MemoryKey
+from campus.schemas import Change, MemoryKey, OPTIONS
 from sqlalchemy import Column, ForeignKey, Integer, String, select
 from sqlalchemy.orm import Session
 
@@ -8,8 +8,6 @@ from core.errors import ApiError
 from database.base import Base
 from security.models import User
 
-OPTIONS = {"answer_style": ("brief", "detailed"), "timetable_view": ("day", "week"),
-           "notification_view": ("all", "unread"), "permission_reminder": ("ask_each_time", "show_scope")}
 ROUTES = {("GET", "/api/campus/memory"), ("PUT", "/api/campus/memory"), ("POST", "/api/campus/memory/forget")}
 
 

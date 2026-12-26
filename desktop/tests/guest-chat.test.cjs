@@ -237,3 +237,41 @@ test("guest streaming consumes the same trusted pinned draft and supports unpinn
   assert.equal((await api.request("cancelGuestChatStream",{streamId})).ok,true);
   assert.equal(calls.length,2);
 });
+
+test("guest histories supply only an opaque per-session header and replacement clears earlier text",async()=>{
+  const tokens=[],events=[];
+  const client=createCampusClient({...options,dashscopeLive:true,guestCloudToken:"ab".repeat(32),fetchImpl:async(url,init)=>{
+    if(url.endsWith("/health"))return Response.json({...health,model:true,dashscope_live:true,model_live:true,model_provider:"dashscope"});
+    assert.deepEqual(JSON.parse(init.body),{message:requested.message});
+    tokens.push(init.headers["X-GUET-Guest-Session"]);
+    assert.equal(init.headers.cookie,undefined);
+    return guestSse(guestSequence([{delta:"draft"},{replace:""},{delta:"final"},{result:{text:"final"}}]));
+  }});
+  try {
+    const sessionId="0af32228-b6d2-43a5-9dcf-6c00d75e0f20";
+    await client.guestChatStream({...requested,sessionId},e=>events.push(e));
+    await client.guestChatStream({...requested,sessionId},()=>{});
+    await client.guestChatStream({...requested,sessionId:"0af32228-b6d2-43a5-9dcf-6c00d75e0f21"},()=>{});
+    client.abandonRenderer();
+    await client.guestChatStream({...requested,sessionId},()=>{});
+    assert.match(tokens[0],/^[0-9a-f]{64}$/);
+    assert.equal(tokens[0],tokens[1]);assert.notEqual(tokens[0],tokens[2]);assert.notEqual(tokens[0],tokens[3]);
+    assert.deepEqual(events.map(e=>e.kind),["delta","replace","delta","guest_result","guest_done"]);
+    assert.equal(events[1].text,"");
+  }finally{client.dispose()}
+});
+
+test("32 unique full public cards fit one native terminal frame while oversized card counts fail",async()=>{
+  const cards=Array.from({length:32},(_,i)=>({title:"Policy "+i,text:"\u6761".repeat(4000),heading_path:["Section "+i],highlights:[],
+     doc_id:"doc",version_id:"v1",section_id:"section-"+i}));
+  const result={text:"final",regulation_cards:cards,regulations_status:"ok"};
+  const client=createCampusClient({...options,fetchImpl:async url=>url.endsWith("/health")?Response.json(health):guestSse(guestSequence([{delta:"final"},{result}]))});
+  try{
+    const receipt=await client.guestChatStream(requested,()=>{});
+    assert.equal(receipt.result.regulation_cards.length,32);
+    const {projectSourceCards}=require("../src/full-chat.cjs");
+    const fail=code=>{throw Error(code)};
+    assert.equal(projectSourceCards(cards,{fail}).length,32);
+    assert.throws(()=>projectSourceCards([...cards,{...cards[0],section_id:"extra"}],{fail}),/invalid_service_response/);
+  }finally{client.dispose()}
+});

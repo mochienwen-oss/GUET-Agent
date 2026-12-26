@@ -1,6 +1,6 @@
 """Loopback guest composer with optional public-only cloud interpretation."""
 
-from collections import deque
+from collections import deque, OrderedDict
 from dataclasses import dataclass
 from time import monotonic
 from hmac import compare_digest
@@ -21,6 +21,11 @@ METHOD_PATHS = (METHOD_PATH, ("POST", STREAM_PATH))
 MAX_BODY = 2048
 HEADER = "X-GUET-Guest-Composer"
 CLOUD_HEADER = "X-GUET-Guest-Cloud"
+SESSION_HEADER = "X-GUET-Guest-Session"
+GUEST_HISTORY_TTL = 1800
+GUEST_HISTORY_SESSIONS = 50
+GUEST_HISTORY_TURNS = 8
+GUEST_HISTORY_CHARS = 32000
 
 
 class GuestMessage(BaseModel):
@@ -78,7 +83,7 @@ def reply_to_guest(question,request):
     turn=desktop_turn.PublicReply.lookup(decision.public_part or question)
     return turn.display(application=decision.application),question if not decision.public_part and decision.application is None else None
 
-async def resolve_guest(question,request,*,admit_turn):
+async def resolve_guest(question,request,*,admit_turn,previous=(),remember=None):
     from conversations.campus_agent import is_native,run_native
     from llm.dashscope_live import scan_native_text
     model=guest_adapter(request) if not await request.is_disconnected() else None
@@ -86,7 +91,8 @@ async def resolve_guest(question,request,*,admit_turn):
         try:scan_native_text(question)
         except ApiError:return {"text":"为保护你的具体身份和凭据，本轮未发送信息。"},None,None
         if not admit_turn():return {"text":"游客查询较频繁，请稍后再试。"},None,None
-        answer,_,_=await run_native(question,provider=model,request=request)
+        answer,_,_=await run_native(question,provider=model,request=request,previous=previous)
+        if remember and not await request.is_disconnected():remember(question,answer)
         # Match the existing desktop guest wire contract; internal tool traces
         # and artifact fields are not part of the guest-facing response.
         allowed=("text","regulation_cards","regulations_status","answer_highlights","source_conflict")
@@ -131,6 +137,9 @@ async def maybe_interpret(request,question,answer,turn=None):
 def register(app):
     import asyncio
     import json
+    from contextlib import aclosing, suppress
+    from agent.core.request_control import bounded_stream, request_scope
+    from core.config import settings
 
     from starlette.background import BackgroundTask
     from starlette.responses import StreamingResponse
@@ -138,6 +147,65 @@ def register(app):
 
     lease = None
     planning_turns = deque()
+    histories = OrderedDict()
+
+    def history_for(request):
+        # Tokens originate in the private desktop client and are never model inputs.
+        # Unauthenticated/legacy callers cannot retrieve any other session history.
+        token=request.headers.get(SESSION_HEADER,"")
+        if not token or not guest_adapter(request):return (),None
+        now=monotonic()
+        for key,(stamp,_) in list(histories.items()):
+            if now-stamp>=GUEST_HISTORY_TTL:histories.pop(key,None)
+        prior=histories.get(token,(now,[]))[1]
+        def remember(question,answer):
+            text=answer.get("text")
+            if not isinstance(text,str) or not text:return
+            turns=[*prior,(question,text)][-GUEST_HISTORY_TURNS:]
+            while turns and sum(len(q)+len(a) for q,a in turns)>GUEST_HISTORY_CHARS:turns.pop(0)
+            histories[token]=(monotonic(),turns)
+            histories.move_to_end(token)
+            while len(histories)>GUEST_HISTORY_SESSIONS:histories.popitem(last=False)
+        previous=tuple(m for q,a in prior for m in ({"role":"user","content":q},{"role":"assistant","content":a}))
+        return previous,remember
+
+    class GuestDisconnected(InterruptedError):
+        pass
+
+    async def connected(request,awaitable):
+        # JSON responses have no SSE disconnect listener; a silent provider also
+        # needs explicit checks while awaiting its next delta. Cancel the actual
+        # coroutine, not merely the response renderer.
+        task=asyncio.ensure_future(awaitable)
+        try:
+            while not task.done():
+                if await request.is_disconnected():raise GuestDisconnected()
+                await asyncio.wait({task},timeout=.1)
+            return await task
+        finally:
+            if not task.done():task.cancel()
+            with suppress(asyncio.CancelledError,Exception):await task
+
+    async def json_connected(request,awaitable):
+        # FastAPI has already consumed and validated the request body. JSON has
+        # no Starlette streaming disconnect listener, so wait for the next ASGI
+        # disconnect message instead of polling a zero-time receive.
+        async def disconnected():
+            while True:
+                if (await request.receive()).get("type")=="http.disconnect":return
+        task=asyncio.ensure_future(awaitable)
+        watcher=asyncio.create_task(disconnected())
+        try:
+            done,_=await asyncio.wait({task,watcher},return_when=asyncio.FIRST_COMPLETED)
+            if watcher in done:
+                await watcher
+                raise GuestDisconnected()
+            return await task
+        finally:
+            for pending in (watcher,task):
+                if not pending.done():pending.cancel()
+            for pending in (watcher,task):
+                with suppress(asyncio.CancelledError,Exception):await pending
 
     def admit_turn():
         # Charge once per guest turn; independent from the public-interpretation quota.
@@ -153,6 +221,9 @@ def register(app):
         if (request.headers.get(HEADER) != "v1" or request.headers.get("authorization")
                 or request.headers.get("cookie")):
             raise ApiError(403, "access_denied")
+        token=request.headers.get(SESSION_HEADER,"")
+        if token and (not re.fullmatch(r"[a-f0-9]{64}",token) or not guest_adapter(request)):
+            raise ApiError(403,"access_denied")
         if not body.message.strip():
             raise ApiError(422, "invalid_request")
 
@@ -173,8 +244,17 @@ def register(app):
         validate(request, body)
         ticket = reserve()
         try:
-            answer,question,turn = await resolve_guest(body.message.strip(),request,admit_turn=admit_turn)
-            return await maybe_interpret(request,question,answer,turn)
+            previous,remember=history_for(request)
+            seconds=settings.agent_request_timeout_seconds
+            try:
+                with request_scope(seconds):
+                    async with asyncio.timeout(seconds):
+                        answer,question,turn = await json_connected(request,resolve_guest(body.message.strip(),request,admit_turn=admit_turn,previous=previous,remember=remember))
+                        return await json_connected(request,maybe_interpret(request,question,answer,turn))
+            except GuestDisconnected:
+                raise ApiError(499,"request_cancelled") from None
+            except TimeoutError:
+                raise ApiError(504,"request_timeout") from None
         finally:
             release(ticket)
 
@@ -192,8 +272,40 @@ def register(app):
         async def output():
             try:
                 yield frame({"status": "\u6b63\u5728\u5904\u7406\u672c\u673a\u6821\u56ed\u67e5\u8be2\u2026"})
+                native_stream=False
+                emitted=""
+                committed=None
                 try:
-                    answer,question,turn = await resolve_guest(body.message.strip(),request,admit_turn=admit_turn)
+                    from contextlib import aclosing
+                    from conversations.campus_agent import is_native,native_events
+                    from llm.dashscope_live import scan_native_text
+                    model=guest_adapter(request) if not await request.is_disconnected() else None
+                    previous,remember=history_for(request)
+                    prompt=body.message.strip()
+                    if is_native(model):
+                        native_stream=True
+                        scan_native_text(prompt)
+                        if not admit_turn():
+                            answer={"text":"游客查询太频繁，请稍后再试。"};question=turn=None
+                        else:
+                            answer=question=turn=None
+                            async with aclosing(native_events(prompt,provider=model,request=request,previous=previous)) as stream:
+                                while True:
+                                    try:kind,value=await connected(request,stream.__anext__())
+                                    except StopAsyncIteration:break
+                                    if await request.is_disconnected():return
+                                    if kind=="delta":
+                                        emitted+=value;yield frame({"delta":value})
+                                    elif kind=="replace":
+                                        emitted=value;yield frame({"replace":value})
+                                    elif kind=="result":
+                                        product,_,_=value
+                                        allowed=("text","regulation_cards","regulations_status","answer_highlights","source_conflict")
+                                        answer={key:product[key] for key in allowed if key in product}
+                            if not isinstance(answer,dict):raise RuntimeError("missing native result")
+                            if remember:committed=(remember,prompt,answer)
+                    else:
+                        answer,question,turn=await resolve_guest(prompt,request,admit_turn=admit_turn,previous=previous,remember=remember)
                 except Exception:
                     # Never log raw questions, exception details, or upstream payloads.
                     answer = {"text": "\u672c\u6b21\u672a\u80fd\u5b8c\u6210\u672c\u673a\u67e5\u8be2\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u3002"}
@@ -206,11 +318,13 @@ def register(app):
                     answer = await maybe_interpret(request,question,answer,turn)
                 if await request.is_disconnected():
                     return
-                for delta in answer_chunks(answer["text"]):
-                    if await request.is_disconnected():return
-                    yield frame({"delta": delta})
-                    # Deliver verified text in server batches; no renderer typewriter.
-                    await asyncio.sleep(0.025)
+                if native_stream:
+                    if emitted!=answer["text"]:yield frame({"replace":answer["text"]})
+                else:
+                    for delta in answer_chunks(answer["text"]):
+                        if await request.is_disconnected():return
+                        yield frame({"delta": delta})
+                        await asyncio.sleep(0.025)
                 if await request.is_disconnected():return
                 cards = answer.get("regulation_cards") or []
                 highlights = (answer_highlights(answer["text"], cards) if not any(
@@ -219,8 +333,20 @@ def register(app):
                     answer = {**answer, "answer_highlights": highlights}
                 yield frame({"result": answer})
                 yield "data: [DONE]\n\n"
+                if committed and not await request.is_disconnected():committed[0](committed[1],committed[2])
             finally:
                 release(ticket)
 
-        return StreamingResponse(output(), media_type="text/event-stream", background=BackgroundTask(release_on_exit),
+        async def controlled():
+            try:
+                async with aclosing(bounded_stream(output(),settings.agent_request_timeout_seconds)) as stream:
+                    async for item in stream:yield item
+            except TimeoutError:
+                if not await request.is_disconnected():
+                    answer={"text":"本次查询超时，未完成，请稍后再试。"}
+                    yield frame({"replace":answer["text"]})
+                    yield frame({"result":answer})
+                    yield "data: [DONE]\n\n"
+
+        return StreamingResponse(controlled(), media_type="text/event-stream", background=BackgroundTask(release_on_exit),
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

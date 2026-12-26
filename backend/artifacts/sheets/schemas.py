@@ -69,21 +69,31 @@ class Strict(BaseModel):
 
 
 class Describe(Strict):
-    sheet: str | None = Field(default=None, max_length=64)
+    sheet: str | None = Field(default=None, max_length=64, description=_SHEET_DESCRIPTION)
 
 
 class Compute(ComputeArgs):
     model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
     file_id: str = Field(default='', pattern=r'^(?:[0-9a-f]{32})?$')
-    sheet: str | None = Field(default=None, max_length=64)
-    group_by: list[str] = Field(default_factory=list, max_length=8, validate_default=True)
-    values: list[str] = Field(default_factory=list, max_length=16, validate_default=True)
-    weights: dict[str,float] = Field(default_factory=dict, max_length=16, validate_default=True)
+    sheet: str | None = Field(default=None, max_length=64, description=_SHEET_DESCRIPTION)
+    group_by: list[str] = Field(default_factory=list, max_length=8, validate_default=True,
+        description=ComputeArgs.model_fields['group_by'].description)
+    values: list[str] = Field(default_factory=list, max_length=16, validate_default=True,
+        description=ComputeArgs.model_fields['values'].description)
+    weights: dict[str,float] = Field(default_factory=dict, max_length=16, validate_default=True,
+        description=ComputeArgs.model_fields['weights'].description)
+
+    @field_validator('weights')
+    @classmethod
+    def unit_weight_total(cls, value, info: ValidationInfo):
+        if info.data.get('operation') == 'weighted' and abs(sum(value.values()) - 1.0) > 1e-6:
+            raise ValueError('加权计算的权重之和需为 1（容差 1e-6）')
+        return value
 
 
 class TableDescribe(Describe):
-    file_id: str = Field(pattern=r'^[0-9a-f]{32}$')
+    file_id: str = Field(pattern=r'^[0-9a-f]{32}$', description='当前会话已上传附件的文件标识，不使用文件名或本机路径。')
 
 
 class TableCompute(Compute):
-    file_id: str = Field(pattern=r'^[0-9a-f]{32}$')
+    file_id: str = Field(pattern=r'^[0-9a-f]{32}$', description='当前会话已上传附件的文件标识，不使用文件名或本机路径。')

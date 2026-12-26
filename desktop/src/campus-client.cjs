@@ -16,6 +16,7 @@ const PATHS = Object.freeze({
 const COOKIE = "sai_session";
 const MAX_SESSION_SECONDS = 259200;
 const MAX_BODY = 450_000;
+const MAX_GUEST_ANSWER = 16000;
 const HEX64 = /^[a-f0-9]{64}$/i;
 const MODES = new Set(["real-school", "synthetic-school"]);
 const HEALTH_KEYS = "mode,rag,schedule,school_auth,service,status";
@@ -106,7 +107,7 @@ function guestText(value, max, code="invalid_service_response", allowWhitespace=
 function guestProjection(raw) {
   if(!object(raw)||Object.keys(raw).some(key=>!["text","regulation_cards","regulations_status","answer_highlights","source_conflict"].includes(key)))
     fail("invalid_service_response");
-  const result={text:guestText(raw.text,1200)};
+  const result={text:guestText(raw.text,MAX_GUEST_ANSWER)};
   if(Object.hasOwn(raw,"source_conflict")){
     if(typeof raw.source_conflict!=="boolean")fail("invalid_service_response");
     result.source_conflict=raw.source_conflict;
@@ -285,6 +286,7 @@ function createCampusClient({
     portalKey=randomBytes(32);
   }
   function expiryReset(isExpired) {
+    guestSessions.clear();
     full.reset();
     resetPortalLinks();
     login=null;pending=null;portalMfaUntil=0;verifiedMailbox=null;mailPreview=null;mailVerification=null;currentTermScope=null;expired=isExpired;
@@ -307,11 +309,11 @@ function createCampusClient({
     if(dead || entry.controller.signal.aborted || authGeneration!==entry.version) fail("cancelled");
   }
 
-  async function readBody(response, controller,array=false) {
+  async function readBody(response, controller,array=false,maxBody=MAX_BODY) {
     const type=response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (type!=="application/json") fail("invalid_service_response");
     const declared=response.headers.get("content-length");
-    if (declared!==null && (!/^\d+$/.test(declared)||Number(declared)>MAX_BODY)) fail("response_too_large");
+    if (declared!==null && (!/^\d+$/.test(declared)||Number(declared)>maxBody)) fail("response_too_large");
     if (!response.body || typeof response.body.getReader!=="function") fail("invalid_service_response");
     const chunks=[];
     const reader=response.body.getReader();
@@ -323,7 +325,7 @@ function createCampusClient({
         if(chunk.done){done=true;break;}
         if (!(chunk.value instanceof Uint8Array)) fail("invalid_service_response");
         bytes+=chunk.value.byteLength;
-        if(bytes>MAX_BODY) fail("response_too_large");
+        if(bytes>maxBody) fail("response_too_large");
         chunks.push(chunk.value);
       }
     } finally {
@@ -340,7 +342,7 @@ function createCampusClient({
     }
   }
 
-  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null,guestComposer=false,form=null,binary=null,portalEvents=false}={}) {
+  async function send(endpoint,{method="POST",body={},auth=null,controller=new AbortController(),wait=timeoutMs,array=false,stream=null,guestComposer=false,guestSession=null,form=null,binary=null,portalEvents=false}={}) {
     ensureLive();
     if(controller.signal.aborted) fail("cancelled");
     if(new URL(endpoint).origin!==origin) fail("auth_unavailable");
@@ -350,7 +352,10 @@ function createCampusClient({
     if(guestComposer) {
       if(auth||method!=="POST"||![origin+PATHS.guestChat,origin+PATHS.guestChatStream].includes(endpoint))fail("invalid_operation");
       headers["X-GUET-Guest-Composer"]="v1";
-      if(guestCloud)headers["X-GUET-Guest-Cloud"]=guestCloudToken;
+      if(guestCloud){
+        headers["X-GUET-Guest-Cloud"]=guestCloudToken;
+        if(guestSession)headers["X-GUET-Guest-Session"]=guestSession;
+      }
     }
     if(auth) {
       headers.cookie=COOKIE+"="+auth.token;
@@ -449,7 +454,7 @@ function createCampusClient({
         }}finally{void reader.cancel().catch(()=>{});reader.releaseLock()}
       }
       if(binary){const mime=(resp.headers.get("content-type")||"").split(";")[0].trim();if(!binary.includes(mime)||!resp.body)fail("invalid_service_response");const parts=[];let total=0;for await(const chunk of resp.body){total+=chunk.length;if(total>16*1024*1024)fail("response_too_large");parts.push(chunk)}return {payload:Buffer.concat(parts),headers:resp.headers};}
-      const payload=stream?await readChatStream(resp,controller,stream,fail):await readBody(resp,controller,array);
+      const payload=stream?await readChatStream(resp,controller,stream,fail):await readBody(resp,controller,array,guestComposer?768*1024:MAX_BODY);
       return {payload,headers:resp.headers};
     } catch(error) {
       if(timedOut){offline=true;fail("timeout");}
@@ -550,6 +555,7 @@ function createCampusClient({
   }
 
   function acceptSchoolLogin(payload,headers,username){
+    guestSessions.clear();
     if(!object(payload.user) || payload.user.role!=="user" || !HEX64.test(payload.csrf_token||"")) fail("invalid_service_response");
     const cookie=cookieFrom(headers,now);
     const digest=accountDigest(username);
@@ -776,16 +782,18 @@ function createCampusClient({
       return result;
     }},input);
   }
-  let guestRun=null;
+  let guestRun=null,guestGeneration=-1;
+  const guestSessions=new Map();
   const guestId=id=>{
     if(typeof id!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
       fail("invalid_input");
     return id;
   };
   async function runGuest(input,emit,streamed=false) {
-    exactKeys(input,streamed?["message","streamId"]:["message"],
+    exactKeys(input,streamed?["message","streamId","sessionId"]:["message","sessionId"],
       streamed?["message","streamId"]:["message"]);
     const streamId=streamed?guestId(input.streamId):null;
+    const sessionId=Object.hasOwn(input,"sessionId")?guestId(input.sessionId):null;
     if(streamed&&typeof emit!=="function")fail("invalid_input");
     const message=guestText(input.message,480,"invalid_input");
     if(message!==message.trim()||[...message].length>240)fail("invalid_input");
@@ -798,29 +806,39 @@ function createCampusClient({
     const check=()=>{
       if(controller.signal.aborted||login||authOp||generation!==authGeneration)fail("cancelled");
     };
-    const entry={streamId,controller},wait=guestCloud?82000:60000;
+    if(guestGeneration!==generation){guestSessions.clear();guestGeneration=generation;}
+    let guestSession=null;
+    if(sessionId&&guestCloud){
+      guestSession=guestSessions.get(sessionId)??randomBytes(32).toString("hex");
+      guestSessions.delete(sessionId);guestSessions.set(sessionId,guestSession);
+      while(guestSessions.size>50)guestSessions.delete(guestSessions.keys().next().value);
+    }
+    const entry={streamId,controller},wait=guestCloud?185000:60000;
     guestRun=entry;
     privateOps.add(controller);
     try {
       await verifyService();check();
       if(!streamed){
-        const {payload}=await send(origin+PATHS.guestChat,{body,controller,guestComposer:true,wait});
+        const {payload}=await send(origin+PATHS.guestChat,{body,controller,guestComposer:true,guestSession,wait});
         check();
         return guestProjection(payload);
       }
       let result=null,answer="",statuses=0;
       const publish=(kind,value={})=>emit({streamId,kind,...value});
-      await send(origin+PATHS.guestChatStream,{body,controller,guestComposer:true,wait,stream:frame=>{
+      await send(origin+PATHS.guestChatStream,{body,controller,guestComposer:true,guestSession,wait,stream:frame=>{
         check();
         if(result||Object.keys(frame).length!==1)fail("invalid_service_response");
         if(Object.hasOwn(frame,"status")){
           if(++statuses>16)fail("invalid_service_response");
           publish("guest_status",{text:guestText(frame.status,160)});
         }else if(Object.hasOwn(frame,"delta")){
-          const text=guestText(frame.delta,1200,"invalid_service_response",true);
+          const text=guestText(frame.delta,MAX_GUEST_ANSWER,"invalid_service_response",true);
           answer+=text;
-          if(answer.length>1200)fail("response_too_large");
+          if(answer.length>MAX_GUEST_ANSWER)fail("response_too_large");
           publish("delta",{text});
+        }else if(Object.hasOwn(frame,"replace")){
+          answer=frame.replace===""?"":guestText(frame.replace,MAX_GUEST_ANSWER,"invalid_service_response",true);
+          publish("replace",{text:answer});
         }else if(Object.hasOwn(frame,"result")){
           result=guestProjection(frame.result);
           if(result.text!==answer)fail("invalid_service_response");
@@ -865,6 +883,7 @@ function createCampusClient({
     return serviceMode==="real-school"?{target,simulated:false}:{simulated:true};
   }
   function abandonRenderer() {
+    guestSessions.clear();
     full.reset();
     resetPortalLinks();
     authGeneration++;

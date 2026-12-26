@@ -85,6 +85,52 @@ class Registry(unittest.TestCase):
         self.assertEqual(catalog.campus_schemas(['choose_campus_step','read_scenario_examples','start_campus_service','local_shell']),[])
         self.assertEqual(self.dispatch('search_regulations',{'query':'政策来源是什么'},user=None)['items'],[1,2])
 
+    def test_classroom_contract_exposed_and_enforced(self):
+        from campus.classrooms import PERIOD_UNITS, ROOM_TYPES
+        schema=catalog.campus_schemas(['free_classrooms'])[0]['function']['parameters']
+        p=schema['properties']
+        self.assertEqual(schema['required'], ['date'])
+        self.assertEqual(set(p), {'date','end_date','weekdays','units','period','buildingId','campusId',
+                                  'roomId','seats','building','room','room_type'})
+        for key, allowed in [('period',PERIOD_UNITS), ('room_type',ROOM_TYPES)]:
+            enum=next((t.get('enum') for t in p[key]['anyOf'] if 'enum' in t), [])
+            self.assertEqual(set(enum),set(allowed))
+        for k,item,maximum in [('weekdays',p['weekdays'],7),
+                               ('units',next(x for x in p['units']['anyOf'] if x['type']=='array'),12)]:
+            self.assertEqual((item['items']['minimum'],item['items']['maximum']), (1,maximum), k)
+        date={'date':'2027-01-02'}
+        for extra in [{'units':[13]},{'units':[0]},{'weekdays':[8]},{'weekdays':[0]},
+                      {'period':'第七节'},{'room_type':'未知类别'},{'end_date':'2027-01-01'},
+                      {'room':'A210'},{'roomId':'435'}]:
+            with self.subTest(extra=extra):
+                self.assertEqual(self.dispatch('free_classrooms',date|extra)['error']['code'],'invalid_args')
+        self.assertFalse(self.hits)
+        for extra in [{'period':x} for x in PERIOD_UNITS]+[{'room_type':x} for x in ROOM_TYPES]+[
+                {'units':[],'weekdays':[]},{'period':'morning','units':[7]},
+                {'period':'','room_type':''},{'room':'A210','building':'A'},
+                {'units':[1,12],'weekdays':[1,7],'end_date':date['date']}]:
+            with self.subTest(extra=extra):
+                self.assertIn('source',self.dispatch('free_classrooms',date|extra))
+
+    def test_semantic_limits_already_required_by_services(self):
+        for name,args in [('get_course_table',{'end_date':'2027-02-02'}),
+                          ('get_course_table',{'start_date':'2027-02-03','end_date':'2027-02-02'}),
+                          ('set_campus_preference',{'key':'timetable_view','value':'brief'}),
+                          ('forget_campus_preference',{'key':'unregistered'}),
+                          ('compute_table',{'file_id':'0'*32,'operation':'weighted','weights':{'a':0.4}})]:
+            with self.subTest(name=name,args=args):
+                self.assertEqual(self.dispatch(name,args)['error']['code'],'invalid_args')
+        self.assertFalse(self.hits)
+        for key,values in campus_memory.OPTIONS.items():
+            schema=catalog.campus_schemas(['set_campus_preference'])[0]['function']['parameters']['properties']
+            self.assertIn(key,schema['key']['enum'])
+            for v in values:
+                self.assertIn(v,schema['value']['description'])
+                self.assertIn('source', self.dispatch('set_campus_preference',{'key':key,'value':v}))
+        self.assertIn('source',self.dispatch('compute_table',{'file_id':'0'*32,'operation':'weighted',
+                                                              'weights':{'a':0.4,'b':0.6}}))
+        self.assertIn('source',self.dispatch('get_course_table',{'start_date':'2027-02-03'}))
+
     def test_schema_loading_only_materializes_selected_visible_tool(self):
         selected = Mock()
         selected.schema.return_value = {'function': {'parameters': {}}}

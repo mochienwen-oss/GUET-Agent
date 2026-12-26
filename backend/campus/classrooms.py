@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from campus.schemas import FreeClassroomRequest
+from campus.schemas import FreeClassroomRequest, PERIOD_UNITS, ROOM_TYPES
 
 from core.errors import ApiError
 from database.db import User
@@ -29,18 +29,6 @@ router = APIRouter()
 BASE = 'https://bkjwtest.guet.edu.cn'
 FREE_LIST = BASE + '/student/ws/room-borrow/free-list'
 TIMEOUT = 20.0
-
-# 时段 → 节次。映射放在服务端：前端只传「上午/下午」这样的词，不用各自维护一份表。
-PERIOD_UNITS = {
-    'morning': [1, 2, 3, 4],
-    'noon': [5],
-    'afternoon': [6, 7, 8, 9],
-    'evening': [10, 11, 12],
-}
-
-# 与已抓包确认的桌面查询接口保持一致。
-ROOM_TYPES = {'普通': 1, '电教室': 2, '语音室': 3, '机房': 4, '实验室': 5,
-              '专业实验室': 21, '基础实验室': 22, '实验场所': 23, '其他': 24}
 
 
 def _cookie_jar(cookies):

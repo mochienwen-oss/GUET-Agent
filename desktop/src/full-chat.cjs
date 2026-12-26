@@ -7,7 +7,7 @@ async function readChatStream(response,controller,onFrame,fail){
   let total=0, buffer="", data=[], size=0, done=false, ended=false;
   function line(value){
     if(value.endsWith("\r"))value=value.slice(0,-1);
-    if(value.length>65536) fail("response_too_large");
+    if(value.length>786432) fail("response_too_large");
     if(value===""){
       if(!data.length)return;
       const text=data.join("\n"); data=[]; size=0;
@@ -20,7 +20,7 @@ async function readChatStream(response,controller,onFrame,fail){
     }else if(value==="data"||value.startsWith("data:")){
       const item=value.slice(5).replace(/^ /,"");
       size+=item.length+1;
-      if(size>262144)fail("response_too_large");
+      if(size>786432)fail("response_too_large");
       data.push(item);
     }
   }
@@ -39,7 +39,7 @@ async function readChatStream(response,controller,onFrame,fail){
         line(buffer.slice(0,pos));
         buffer=buffer.slice(pos+1);
       }
-      if(buffer.length>65536)fail("response_too_large");
+      if(buffer.length>786432)fail("response_too_large");
       if(ended)break;
     }
     if(!done||buffer||data.length)fail("invalid_service_response");
@@ -99,7 +99,7 @@ function safeAnswerHighlights(text, spans){
 const sourceIdKeys=["doc_id","version_id","section_id"];
 function projectSourceCards(rows,{guest=false,fail}){
   const invalid=()=>fail("invalid_service_response");
-  if(!Array.isArray(rows)||rows.length>8)invalid();
+  if(!Array.isArray(rows)||rows.length>32)invalid();
   const allowed=new Set(["title","text","heading_path","highlights","rank_group",...sourceIdKeys]);
   const seen=new Set();
   let bytes=0;
@@ -139,7 +139,7 @@ function projectSourceCards(rows,{guest=false,fail}){
         bytes+=Buffer.byteLength(s.text);
       }
     }
-    if(bytes>(guest?60:640)*1024)fail("response_too_large");
+    if(bytes>640*1024)fail("response_too_large");
     const group=["primary","related"].includes(row.rank_group)?{rank_group:row.rank_group}:{};
     return {title,text:body,heading_path,highlights,...group,...identity};
   });
@@ -182,7 +182,7 @@ function createFullChat({enabled,dashscopeProbe=false,dashscopeLive=false,direct
     if(!Object.hasOwn(source,"regulation_cards")&&!Object.hasOwn(source,"regulations_status"))return undefined;
     const statuses=["ok","partial","clarify","not_found","out_of_scope","unavailable"];
     const state=source.regulations_status, rows=source.regulation_cards;
-    if(!statuses.includes(state)||!Array.isArray(rows)||rows.length>8)fail("invalid_service_response");
+    if(!statuses.includes(state)||!Array.isArray(rows)||rows.length>32)fail("invalid_service_response");
     const regulationsStatus=state==="ok"&&source.reason==="partial_source_subsections"?"partial":state;
     if((regulationsStatus==="ok"||regulationsStatus==="partial")!==Boolean(rows.length))fail("invalid_service_response");
     const regulationCards=projectSourceCards(rows,{fail});

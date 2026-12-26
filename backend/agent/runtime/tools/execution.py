@@ -50,7 +50,13 @@ def execute(spec: ToolSpec, arguments: dict, *, runtime_context=None, scoped_inv
                 result = spec.handler(**clean)
         check_cancelled()
         return result
-    except (InterruptedError, TimeoutError):
+    except TimeoutError:
+        # Outside tool_deadline: an expired whole turn or explicit cancellation
+        # still propagates. A local timeout is a real observation, not "no data".
+        check_cancelled()
+        return {"status": "error", "error": {"code": "tool_timeout",
+                "detail": "工具未在时限内返回，不能据此判断是否有数据或写入是否完成。"}}
+    except InterruptedError:
         raise
     except ValueError as error:
         # Expected input and workspace errors tell the model how to recover.

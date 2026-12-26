@@ -119,7 +119,7 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
     """One owned conversation and native tool loop, never a task classifier."""
     from types import SimpleNamespace
     from conversations import desktop_context as ctx
-    from conversations.campus_agent import is_native,run_native,safe_history_text,tool_schemas
+    from conversations.campus_agent import is_native,native_events,request_bridge,safe_history_text,tool_schemas
     from llm.campus_prompt import REACT_PREFIX
     from llm.dashscope_live import scan_native_text
     from conversations.answer_stream import answer_chunks,answer_highlights
@@ -133,6 +133,7 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
     question=(body.message or "").strip()
     file_ids=body.attachments or []
     replacement_id=prompt_id=None
+    interrupted_meta={}
     if body.retry_message_id is not None:
         recent=db.query(Message).filter(Message.conversation_id==cid).order_by(Message.id.desc()).limit(2).all()
         if not recent or recent[0].id!=body.retry_message_id:raise ApiError(409,"会话已更新，请重新打开后再试")
@@ -141,6 +142,7 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
         if prompt.role!="user":raise ApiError(409,"找不到原始提问")
         replacement_id=latest.id if latest.role=="assistant" else None
         prompt_id=prompt.id;question=prompt.content.strip()
+        interrupted_meta=prompt.answer_json or {}
         file_ids=[ref["file_id"] for ref in prompt.files or []]
     if not question:raise ApiError(400,"请输入问题")
     native=is_native(dashscope_live) and request is not None
@@ -161,7 +163,7 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
         if request is None:return False
         try:request.app.state.desktop_school_token(request,viewer);return True
         except (ApiError,AttributeError):return False
-    def prepare_context(schemas):
+    def prepare_context(schemas,loop):
         authorized=current_school()
         with SessionLocal() as session:
             records=session.query(Message.id,Message.role,Message.content,Message.answer_json).join(
@@ -173,21 +175,83 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
         rows=ctx.signed_history(
             ({"id":r.id,"role":r.role,"content":safe_history_text(r.content,identity),"meta":r.answer_json}
              for r in records),seal) if authorized else []
-        return ctx.prepare(rows,question,seal,local_summarizer=local_context_summarizer,
+        def summary_bridge(aw):
+            if not current_school():
+                aw.close()
+                raise ApiError(401,"campus_session_expired")
+            from agent.runtime import run_store
+            return run_store.call_in_run(task="planning",purpose="context_summary",user_id=owner,
+                conversation_id=cid,fn=lambda:request_bridge(loop,aw))
+        summarizer=local_context_summarizer or (ctx.provider_summarizer(dashscope_live,summary_bridge,
+            sanitize=lambda v:safe_history_text(v,identity)) if authorized else None)
+        return ctx.prepare(rows,question,seal,local_summarizer=summarizer,
             tool_pairs=ctx.provider_pairs(rows,seal),now=int(time()),schemas=schemas,preferences=prefs,prefix=REACT_PREFIX)
     async def generate():
         yield frame({"user_message_id":prompt_id})
         window=None;tool_groups=[]
         if native:
             schemas=tool_schemas(request,viewer,tuple(file_ids),body.retry_message_id is not None)
-            window=await run_sync(prepare_context,schemas)
+            window=await run_sync(prepare_context,schemas,asyncio.get_running_loop())
             if window.used>ctx.MAX_TOKENS:raise ApiError(422,"campus_context_budget")
             history=window.local_messages[len(REACT_PREFIX):-1] if current_school() else []
-            product,round_messages,_=await run_native(question,provider=dashscope_live,request=request,viewer=viewer,
-                owner_identity=identity,conversation_id=cid,previous=history,attachments=tuple(file_ids),
-                retry=body.retry_message_id is not None)
-            tool_groups=ctx.record_provider_groups(round_messages,observed_at=int(time()))
             yield frame(window.event("estimated"))
+            received=[];product=None;provisional=""
+            recovered=[];observed_at={}
+            if interrupted_meta.get(ctx.SESSION_KEY)==seal and current_school():
+                # Same owner, login and original prompt. Reuse only unexpired
+                # results and their original model IDs; writes stay disabled on retry.
+                for group in interrupted_meta.get(ctx.TOOLS_KEY,[]):
+                    if not isinstance(group,dict) or not isinstance(group.get("at"),int) or group["at"]+600<int(time()):continue
+                    msgs=group.get("messages",[])
+                    if not msgs:continue
+                    recovered.extend(ctx.ToolPair(prompt_id,msgs[0],tuple(msgs[1:]),1).messages())
+                    observed_at[id(msgs[0])]=group["at"]
+
+            def receipt_groups(messages):
+                # Snapshot only completed call/result pairs, including partial batches.
+                # Never claim success for the remaining unexecuted calls.
+                retained=[];i=0
+                while i<len(messages):
+                    assistant=messages[i];i+=1
+                    calls=assistant.get("tool_calls") or []
+                    if not calls:continue
+                    pairs=messages[i:i+len(calls)]
+                    matched=[]
+                    for call,obs in zip(calls,pairs):
+                        if obs.get("role")!="tool" or obs.get("tool_call_id")!=call.get("id"):break
+                        matched.append(dict(obs))
+                    if matched:
+                        group=[{**assistant,"tool_calls":calls[:len(matched)]},*matched]
+                        # Preserve actual first observation time even after retry/recovery.
+                        at=observed_at.setdefault(id(assistant),int(time()))
+                        retained.extend(ctx.record_provider_groups(group,observed_at=at))
+                    i+=len(matched)
+                return retained
+            def save_receipts(messages):
+                received[:]=receipt_groups(messages)
+            try:
+                async with aclosing(native_events(question,provider=dashscope_live,request=request,viewer=viewer,
+                    owner_identity=identity,conversation_id=cid,previous=history,attachments=tuple(file_ids),
+                    retry=body.retry_message_id is not None,on_receipt=save_receipts,recovered=recovered)) as events:
+                    async for kind,payload in events:
+                        if kind=="delta":
+                            provisional+=payload
+                            yield frame({"content":payload})
+                        elif kind=="replace":
+                            provisional=payload
+                            yield frame({"replace":payload})
+                        elif kind=="result":product,round_messages,_=payload
+            finally:
+                if product is None and received and current_school():
+                    # Keep the confirmed observations under this account+conversation+login,
+                    # even after disconnection. Retry disables writes, never invents a final.
+                    with SessionLocal() as session:
+                        row=session.get(Message,prompt_id)
+                        if row and row.conversation_id==cid:
+                            row.answer_json={**(row.answer_json or {}),ctx.TOOLS_KEY:received,ctx.SESSION_KEY:seal}
+                            session.commit()
+            if provisional!=product["text"]:yield frame({"replace":product["text"]})
+            tool_groups=receipt_groups(round_messages)
         elif dashscope_live is not None and (getattr(dashscope_live,"_one_call",False) or getattr(dashscope_live,"_sai_check",False)):
             # Explicit connection diagnostics only, not a fallback workflow.
             if getattr(dashscope_live,"_sai_check",False):
@@ -206,7 +270,8 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
             product={"text":"本轮没有可用或已授权的模型，未查询校园数据。"}
             if not current_school():product["text"]+=" 当前校园登录态不可用；查看本人业务前，请重新登录。"
         answer={"status":"answer","contexts":[],**product}
-        for part in answer_chunks(product["text"]):yield frame({"content":part})
+        if not native:
+            for part in answer_chunks(product["text"]):yield frame({"content":part})
         for file in product.get("files") or []:yield frame({"file":file})
         cards=product.get("regulation_cards") or []
         if cards:
@@ -220,6 +285,9 @@ def _chat(body,user,db,lease,*,session_token='',dashscope_probe=False,
                 saved=session.get(Message,replacement_id)
                 if saved is None or saved.conversation_id!=cid:raise ApiError(409,"原回答已不存在，请重新打开会话")
             else:saved=Message(conversation_id=cid,role="assistant");session.add(saved)
+            if interrupted_meta:
+                original=session.get(Message,prompt_id)
+                if original is not None:original.answer_json=None
             saved.content=product["text"]
             meta={**answer,ctx.SESSION_KEY:seal}
             if tool_groups:meta[ctx.TOOLS_KEY]=tool_groups

@@ -9,11 +9,10 @@ class DocumentArgs(BaseModel):
     content: str = Field(description='文档完整 Markdown 正文；依据对话和真实来源，不编造')
 
 
-class Document(BaseModel):
+class Document(DocumentArgs):
     model_config = ConfigDict(extra='forbid', strict=True)
-    format: Literal['docx','md']
-    title: str = Field(min_length=1,max_length=100)
-    content: str = Field(min_length=1,max_length=100000)
+    title: str = Field(min_length=1, max_length=100, description=DocumentArgs.model_fields['title'].description)
+    content: str = Field(min_length=1, max_length=100000, description=DocumentArgs.model_fields['content'].description)
 
 
 def create_document(runtime_context, format: str, title: str, content: str):

@@ -120,6 +120,50 @@ class _ProtocolError(ValueError):
     pass
 
 
+async def _native_stream_result(response,on_delta):
+    from llm.llm_api_client import _StreamResult
+    from llm.campus_intent import _decode
+    if response.headers.get("content-type","").partition(";")[0].strip().lower()!="text/event-stream":
+        raise _ProtocolError()
+    collector=_StreamResult()
+    total=0;pending=b"";done=False
+    async for part in response.aiter_bytes():
+        check_cancelled()
+        total+=len(part)
+        if total>1048576:raise _ProtocolError()
+        pending+=part
+        while b"\n" in pending:
+            line,pending=pending.split(b"\n",1)
+            if not line.startswith(b"data:"):continue
+            raw=line[5:].strip()
+            if not raw:continue
+            if raw==b"[DONE]":
+                done=True
+                break
+            event=_decode(raw)
+            if not isinstance(event,dict) or event.get("error"):raise _ProtocolError()
+            if event.get("model") not in (None,MODEL):raise _ProtocolError()
+            if collector.id and event.get("id") not in (None,collector.id):raise _ProtocolError()
+            choices=event.get("choices")
+            if not isinstance(choices,list) or len(choices)>1:raise _ProtocolError()
+            for choice in choices:
+                if not isinstance(choice,dict) or choice.get("index",0)!=0 or collector.finished:raise _ProtocolError()
+                delta=choice.get("delta") or {}
+                if (not isinstance(delta,dict) or delta.get("role") not in (None,"assistant")
+                        or delta.get("function_call") or delta.get("refusal")):raise _ProtocolError()
+                if delta.get("content") is not None and not isinstance(delta["content"],str):raise _ProtocolError()
+                if delta.get("reasoning_content") is not None and not isinstance(delta["reasoning_content"],str):raise _ProtocolError()
+                for item in delta.get("tool_calls") or []:
+                    if not isinstance(item,dict) or type(item.get("index")) is not int or item["index"]<0:raise _ProtocolError()
+                    slot=collector.calls.get(item["index"])
+                    if item.get("id") and slot and slot["id"] and slot["id"]!=item["id"]:raise _ProtocolError()
+            text=collector.feed(raw.decode("utf-8"))
+            if text:on_delta(text)
+        if done:break
+    if not done or collector.model!=MODEL:raise _ProtocolError()
+    return collector.finish(),collector.usage
+
+
 class LiveModel:
     def __init__(self, key, *, one_call=False, sai_check=False, observe=None, transport=None):
         self._key = key
@@ -214,20 +258,29 @@ class LiveModel:
         return draft
 
 
-    async def complete_agent(self, messages, *, task="planning", tools=None, tool_choice="auto"):
-        """Actual provider-native tool_calls and natural stop using the common response parser."""
+    async def complete_agent(self, messages, *, task="planning", tools=None, tool_choice="auto",
+                             on_delta=None, purpose="campus_react"):
+        """One real provider call; stream native content and assemble tool calls before returning."""
         from llm.llm_api_client import _result
         from llm.campus_intent import _decode
         from llm.campus_tokenizer import count
-        from agent.runtime import run_store
+        from agent.runtime import run_store, cost_budget
         if self._one_call or self._sai_check:
-            raise ApiError(409,"native_campus_unavailable_in_probe")
-        body={"model":MODEL,"messages":messages,"temperature":0,"enable_thinking":False,
-              "stream":False,"max_tokens":4096}
-        if tools:
-            body.update(tools=tools,tool_choice=tool_choice)
-        if count(json.dumps(body,ensure_ascii=False))+body["max_tokens"]>258000:
+            raise ApiError(409, "native_campus_unavailable_in_probe")
+        from llm.native_request import native_body, NATIVE_CONTEXT_LIMIT, NATIVE_OUTPUT_RESERVE
+        body=native_body(messages,tools,tool_choice,streaming=on_delta is not None)
+        estimated=count(json.dumps(body,ensure_ascii=False))
+        if estimated+NATIVE_OUTPUT_RESERVE>NATIVE_CONTEXT_LIMIT:
             raise ApiError(422,"campus_context_budget")
+        check_cancelled()
+        handle=run_store.current()
+        # The optional daily ledger is per authenticated account, not the
+        # separate admitted guest rate-limit. Guest usage still belongs to its run.
+        reservation=cost_budget.reserve_call(
+            purpose=purpose,estimated_input=estimated,max_output=body["max_tokens"],
+            user_id=getattr(handle,"user_id",None),run_id=getattr(handle,"run_id",None)) if handle is None or handle.user_id is not None else None
+        if reservation is not None and not reservation.allowed:
+            raise ApiError(429,"校园模型调用预算已达上限。")
         outcome="error";usage=None;started=monotonic()
         try:
             check_cancelled()
@@ -239,28 +292,44 @@ class LiveModel:
                                              headers={"Authorization":"Bearer "+self._key,"Accept-Encoding":"identity"}) as response:
                         if response.status_code!=200:
                             raise ApiError(503,"校园模型请求失败，本次未自动重试。")
-                        raw=bytearray()
-                        async for chunk in response.aiter_bytes():
-                            check_cancelled()
-                            if len(raw)+len(chunk)>1048576:raise _ProtocolError()
-                            raw.extend(chunk)
-            payload=_decode(raw);choices=payload["choices"]
-            if payload.get("model")!=MODEL or len(choices)!=1 or choices[0]["message"].get("role")!="assistant":
-                raise _ProtocolError()
-            parsed=_result(payload)
+                        if on_delta is not None:
+                            parsed,usage=await _native_stream_result(response,on_delta)
+                        else:
+                            raw=bytearray()
+                            async for chunk in response.aiter_bytes():
+                                check_cancelled()
+                                if len(raw)+len(chunk)>1048576:raise _ProtocolError()
+                                raw.extend(chunk)
+                            payload=_decode(raw);choices=payload["choices"]
+                            if payload.get("model")!=MODEL or len(choices)!=1 or choices[0]["message"].get("role")!="assistant":
+                                raise _ProtocolError()
+                            usage=payload.get("usage")
+                            parsed=_result(payload)
             ids=[item["id"] for item in parsed["calls"]]
-            if len(ids)!=len(set(ids)) or (bool(ids)!=(parsed["finish_reason"]=="tool_calls")):
+            if (parsed.get("model")!=MODEL or not isinstance(parsed.get("text"),str)
+                    or parsed["finish_reason"] not in ("stop","tool_calls")
+                    or len(ids)!=len(set(ids)) or (bool(ids)!=(parsed["finish_reason"]=="tool_calls"))
+                    or (tool_choice=="none" and ids)):
                 raise _ProtocolError()
-            if tool_choice=="none" and ids:raise _ProtocolError()
             parsed["message"].pop("reasoning_content",None)
-            usage=payload.get("usage");outcome="returned"
+            outcome="returned"
             return parsed
-        except (KeyError,TypeError,ValueError,httpx.HTTPError,TimeoutError) as error:
+        except (KeyError,TypeError,ValueError,httpx.HTTPError,TimeoutError):
             raise ApiError(503,"校园模型回复未完成或格式无法识别。") from None
         finally:
-            run_store.record_llm_call(task=task,purpose="campus_react",attempt=1,status="success" if outcome=="returned" else "failed",
+            run_store.record_llm_call(task=task,purpose=purpose,attempt=1,status="success" if outcome=="returned" else "failed",
                                       latency_ms=1000*(monotonic()-started),raw_usage=usage)
-            if self._observe:self._observe({"task":"campus_react","outcome":outcome,**(usage or {})})
+            # A failed/cancelled request with unknown usage remains a conservative reservation.
+            # It is not treated as a free call or retried automatically.
+            if reservation is not None and usage is not None:
+                cost_budget.settle_call(reservation,usage)
+            if self._observe:self._observe({"task":purpose,"outcome":outcome,**(usage or {})})
+
+    async def summarize_context(self,messages):
+        result=await self.complete_agent(messages,task="planning",tool_choice="none",purpose="campus_context_summary")
+        if result["finish_reason"]!="stop" or result["calls"] or not result["text"].strip():
+            raise _ProtocolError()
+        return result["text"]
 
     async def stream(self, question, *, verified_tool_result=False):
         # Only the current validated text and a trusted static prefix leave this adapter.

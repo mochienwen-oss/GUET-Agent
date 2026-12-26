@@ -157,7 +157,12 @@ async def run_request(function, request, *args, timeout_seconds=None, **kwargs):
 
 
 async def run_sync(function, *args, **kwargs):
-    event = _CANCEL.get() or Event()
+    parent = _CANCEL.get()
+    # Cancelling one bridged worker must not cancel unrelated work in this turn.
+    class ChildEvent(Event):
+        def is_set(self):
+            return super().is_set() or (parent is not None and parent.is_set())
+    event = ChildEvent()
 
     def invoke():
         token = _CANCEL.set(event)

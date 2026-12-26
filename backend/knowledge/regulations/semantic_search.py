@@ -21,7 +21,7 @@ async def generate(provider,question):
     from llm.business_response import _call
     return await _call(provider,"rewrite_public_question",Questions,
         REWRITE_PROMPT,
-        {"question":question},360)
+        {"question":question},360,account=True)
 
 async def rewrite(question,provider,*,selection=None):
     from .dashscope_sai import eligible_question
@@ -50,6 +50,8 @@ async def rewrite(question,provider,*,selection=None):
         raise
     except Exception:
         # A provider or protocol error is not a refusal to search the original.
+        from agent.core.request_control import check_cancelled
+        check_cancelled()
         variants=();state="fallback"
     log.info("public_query_rewrite state=%s alternatives=%d seconds=%.3f",state,len(variants),monotonic()-start)
     return variants,state

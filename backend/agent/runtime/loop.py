@@ -35,7 +35,7 @@ def _diagnostic(error):
 
 def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
              on_progress=None, requests_left=None, on_tool_result=None, on_output=None, on_usage=None,
-             prepare=None, complete_request=None):
+             prepare=None, complete_request=None, prefetch_read=None):
     complete_request = complete_request or complete_sync
     calls, results, usage = [], [], []
     for step in range(max_steps):
@@ -108,8 +108,15 @@ def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
                 on_progress("message", text)
             return {"text": text, "paused": False, "calls": calls,
                     "results": results, "usage": usage}
+        # Only the owning adapter can attest that both already-selected calls
+        # read independent resources. Never prefetch past a budget or early-stop hook.
+        pending_read=None
+        if (prefetch_read and len(proposed)==2 and not on_tool_result
+                and (max_calls is None or len(calls)+2<=max_calls)):
+            check_cancelled()
+            pending_read=prefetch_read(proposed)
         for index, call in enumerate(proposed):
-            started = time.monotonic()
+            started = pending_read[1] if index==1 and pending_read else time.monotonic()
             logger.info('agent_tool_start task=%s tool=%s', task, call['name'])
             try:
                 check_cancelled()
@@ -119,7 +126,8 @@ def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
                 else:
                     if on_progress:
                         on_progress('tool_start', {'name': call['name']})
-                    result = execute(call["name"], call["arguments"])
+                    result = (pending_read[0].result() if index==1 and pending_read else
+                              execute(call["name"], call["arguments"]))
                 if not isinstance(result, dict):
                     raise TypeError("工具必须返回结果对象")
                 error = result.get('error') if isinstance(result.get('error'), dict) else {}
@@ -128,6 +136,10 @@ def run_turn(messages, *, task, tools, execute, max_steps, max_calls,
                                            latency_ms=(time.monotonic() - started) * 1000,
                                            error_code=error.get('code'))
             except BaseException as error:
+                if pending_read:
+                    # Best effort for not-yet-started work. In-flight reads still
+                    # observe the same turn's cancellation/deadline at the bridge.
+                    pending_read[0].cancel()
                 run_store.record_tool_call(name=call['name'], status='error',
                                            latency_ms=(time.monotonic() - started) * 1000,
                                            error_code='interrupted')

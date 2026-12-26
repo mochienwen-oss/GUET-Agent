@@ -308,13 +308,14 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
             stack.enter_context(patch.object(tronclass, 'session_cookies', portal.session_cookies))
             local_tables = [User.__table__, DbSession.__table__, campus_desktop_profile.SchoolLoginStamp.__table__]
             if full_profile is not None:
-                from database.db import AgentRun, AgentCall, Conversation, Message, ChatFile
+                from database.db import AgentRun, AgentCall, AgentBudgetDay, AgentBudgetReservation, Conversation, Message, ChatFile, _migrate_budget
                 from application import campus_artifacts
                 local_tables.append(ChatFile.__table__)
                 campus_artifacts.scope(stack,full_profile.state_dir)
                 from agent.runtime.tools import results as tool_results
                 stack.enter_context(patch.object(tool_results,"ROOT",full_profile.state_dir/"tool_results"))
-                local_tables.extend([Conversation.__table__, Message.__table__, AgentRun.__table__, AgentCall.__table__, campus_memory.Memory.__table__])
+                local_tables.extend([Conversation.__table__, Message.__table__, AgentRun.__table__, AgentCall.__table__,
+                    AgentBudgetDay.__table__, AgentBudgetReservation.__table__, campus_memory.Memory.__table__])
                 if not synthetic:
                     from notifications.models import (EmailNotificationPreference,EmailNotificationDelivery,
                         EmailNotificationEvent,EmailNotificationDailyCheck)
@@ -323,6 +324,7 @@ def create_app(origin, *, synthetic=False, audit=None, challenge_seconds=120, fu
                 full_profile.scope(stack, synthetic_rooms=campus_chat_tool._fixture_rooms,
                                    synthetic_table=_synthetic_table)
             Base.metadata.create_all(engine, tables=local_tables)
+            if full_profile is not None:_migrate_budget()
             mail_worker=None
             if full_profile and not synthetic:
                 from notifications import mail

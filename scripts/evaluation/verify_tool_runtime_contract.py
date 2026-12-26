@@ -77,8 +77,19 @@ class ToolContract(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 execute(spec, {"number": 1})
         expired = ToolSpec("example", "fixture", Input, thrown(TimeoutError()), timeout_seconds=1)
-        with self.assertRaises(TimeoutError):
-            execute(expired, {"number": 1})
+        # A local timeout is a model-visible tool observation. An expired
+        # whole request is still a stop, not an observation or an empty result.
+        with request_scope(10):
+            self.assertEqual(execute(expired, {"number": 1})["error"]["code"], "tool_timeout")
+        with request_scope(0):
+            with self.assertRaises(TimeoutError):
+                execute(expired, {"number": 1})
+        import time
+        slow=ToolSpec("example","fixture",Input,lambda **_:time.sleep(.02),timeout_seconds=.005)
+        with request_scope(1):
+            self.assertEqual(execute(slow,{"number":1})["error"]["code"],"tool_timeout")
+        with request_scope(.005):
+            with self.assertRaises(TimeoutError):execute(slow,{"number":1})
 
 
 class LoopContract(unittest.TestCase):

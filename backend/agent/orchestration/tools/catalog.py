@@ -25,7 +25,7 @@ from notifications.campus import CampusAlertArgs, read_campus_alerts
 
 
 class ListMemoriesArgs(BaseModel):
-    offset: int = 0
+    offset: int = Field(default=0, description='列表起点；首批为 0，继续读取用上一批 next_offset。')
 
 
 class ReadToolResultArgs(BaseModel):
@@ -36,8 +36,8 @@ class ReadToolResultArgs(BaseModel):
 
 
 class ForgetMemoriesArgs(BaseModel):
-    ids: list[str] | None = None
-    all_memories: bool = False
+    ids: list[str] | None = Field(default=None, description='明确要删除的已列出记忆 ID；不清空全部时至少需要一个。')
+    all_memories: bool = Field(default=False, description='仅在用户明确要求清空全部记忆时使用，优先于 ids。')
 
 
 # FastAPI query parameters in campus_parity.notifications/bulletins, not extra planning fields.

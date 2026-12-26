@@ -30,7 +30,7 @@ type ChatReply = { kind:'message'; text:string; simulation:boolean }
 type ChatTurn = { id:number; question:string; reply?:ChatReply; error?:string; retryId?:string; retryable?:boolean; statusText?:string }
 type SavedConversation = { id:string; title:string; updatedAt:string }
 type SavedMessage = { id:string; role:'user'|'assistant'; content:string; campusResult?:CampusResult; regulationCards?:RegulationCard[]; regulationsStatus?:RegulationsStatus; answerHighlights?:AnswerHighlight[] }
-type Session = { serverId?:string; attached?:{name:string;handle:string}; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[]; contextUsage?:ContextUsage }
+type Session = { guestSessionId?:string; serverId?:string; attached?:{name:string;handle:string}; id:number; title:string; pinned:boolean; draft:string; turns:ChatTurn[]; contextUsage?:ContextUsage }
 
 const router=useRouter(), route=useRoute()
 const loginOpen=computed(()=>route.name==='campus-login')
@@ -356,7 +356,8 @@ async function sendTurn(approved?:{owner:number;epoch:number;text:string}, event
       const run:ChatRun={streamId:crypto.randomUUID(),epoch,owner,turn:id,received:false,guest:true}
       runRef.value=run
       try {
-        const receipt=await campusRequest<{completed:true;result?:GuestReply}>('guestChatStream',{streamId:run.streamId,message:text})
+        session.guestSessionId??=crypto.randomUUID()
+        const receipt=await campusRequest<{completed:true;result?:GuestReply}>('guestChatStream',{streamId:run.streamId,message:text,sessionId:session.guestSessionId})
         const recent=current()
         if(!recent||runRef.value!==run)return
         // Native IPC invoke replies and delivered events use distinct channels.
@@ -562,8 +563,8 @@ onMounted(()=>{
     if(run.guest) {
       if(run.done)return
       if(event.kind==='guest_status')turn.statusText=event.text
-      else if(event.kind==='delta'&&typeof event.text==='string') {
-        turn.reply={kind:'message',text:(turn.reply?.text??'')+event.text,simulation:false}
+      else if((event.kind==='delta'||event.kind==='replace')&&typeof event.text==='string') {
+        turn.reply={kind:'message',text:event.kind==='replace'?event.text:(turn.reply?.text??'')+event.text,simulation:false}
       } else if(event.kind==='guest_result')run.guestFinal=event.result
       else if(event.kind==='guest_done'&&run.guestFinal)finalizeGuest(run,turn,run.guestFinal)
       if(run.owner===selected.value)scrollToReply()
